@@ -190,3 +190,95 @@ async def test_ai_analyze_anamnesis_quota_and_errors(
     me = await client.get("/v1/auth/me", headers=headers)
     assert me.json()["aiQuotaUsedThisMonth"] == 2
     assert me.json()["aiQuotaRemaining"] == 3
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_fallback_on_transient_errors(monkeypatch):
+    import httpx
+    from app.ai.providers import GeminiProvider
+    from app.config import Settings
+    from app.errors import AppError
+
+    settings = Settings(
+        ai_provider="gemini",
+        ai_api_key="dummy-test-key",
+        ai_model="gemini-primary",
+        ai_fallback_models="gemini-primary, gemini-fb-1, gemini-fb-2, gemini-fb-1",
+    )
+    assert settings.parsed_ai_fallback_models == ["gemini-fb-1", "gemini-fb-2"]
+    provider = GeminiProvider(settings)
+
+    # 1. 503 -> 429 -> 200 succeeds on gemini-fb-2
+    called_urls: list[str] = []
+
+    class FakeClientSequence:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            called_urls.append(url)
+            item = self._responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    ok_resp = httpx.Response(
+        200,
+        json={"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]},
+    )
+    seq_client = FakeClientSequence([
+        httpx.Response(503),
+        httpx.Response(429),
+        ok_resp,
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: seq_client)
+    out = await provider._generate_json("sys", [{"text": "hi"}])
+    assert out == '{"ok": true}'
+    assert len(called_urls) == 3
+    assert "gemini-primary" in called_urls[0]
+    assert "gemini-fb-1" in called_urls[1]
+    assert "gemini-fb-2" in called_urls[2]
+
+    # 2. ReadTimeout -> ConnectTimeout -> 200 falls back cleanly
+    called_urls.clear()
+    timeout_client = FakeClientSequence([
+        httpx.ReadTimeout("read timeout"),
+        httpx.ConnectTimeout("connect timeout"),
+        ok_resp,
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: timeout_client)
+    out2 = await provider._generate_json("sys", [{"text": "hi"}])
+    assert out2 == '{"ok": true}'
+    assert len(called_urls) == 3
+
+    # 3. All models return 503 -> raises 503 AI_PROVIDER_OVERLOADED
+    called_urls.clear()
+    overload_client = FakeClientSequence([
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(503),
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: overload_client)
+    with pytest.raises(AppError) as exc_info:
+        await provider._generate_json("sys", [{"text": "hi"}])
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "AI_PROVIDER_OVERLOADED"
+    assert len(called_urls) == 3
+
+    # 4. Non-transient 400 fails immediately without fallback
+    called_urls.clear()
+    bad_req_client = FakeClientSequence([
+        httpx.Response(400),
+        ok_resp,
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: bad_req_client)
+    with pytest.raises(AppError) as exc_400:
+        await provider._generate_json("sys", [{"text": "hi"}])
+    assert exc_400.value.status_code == 502
+    assert len(called_urls) == 1

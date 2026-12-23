@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -23,7 +24,10 @@ from app.errors import AppError
 
 T = TypeVar("T", bound=BaseModel)
 
+logger = logging.getLogger(__name__)
+
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 503})
 
 
 @dataclass(frozen=True)
@@ -126,9 +130,16 @@ class _BaseHttpAIProvider(AIProvider):
 class GeminiProvider(_BaseHttpAIProvider):
     DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
 
-    def _endpoint_url(self) -> str:
+    def _candidate_models(self) -> list[str]:
+        primary = self._settings.ai_model.strip() or "gemini-2.5-flash"
+        candidates = [primary]
+        for fallback in self._settings.parsed_ai_fallback_models:
+            if fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
+
+    def _endpoint_url(self, model: str) -> str:
         base = (self._settings.ai_base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
-        model = self._settings.ai_model.strip() or "gemini-2.5-flash"
         return f"{base}/v1beta/models/{model}:generateContent"
 
     async def _generate_json(self, system_prompt: str, parts: list[dict[str, Any]]) -> str:
@@ -145,27 +156,87 @@ class GeminiProvider(_BaseHttpAIProvider):
             "Content-Type": "application/json",
             "x-goog-api-key": self._settings.ai_api_key.strip(),
         }
-        try:
-            async with self._make_client() as client:
-                resp = await client.post(self._endpoint_url(), json=body, headers=headers)
-        except httpx.TimeoutException as exc:
-            raise AppError(
-                status.HTTP_504_GATEWAY_TIMEOUT,
-                "AI_TIMEOUT",
-                "Превышено время ожидания ответа от ИИ-провайдера",
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise AppError(
-                status.HTTP_502_BAD_GATEWAY,
-                "AI_PROVIDER_ERROR",
-                f"Ошибка сетевого запроса к Gemini: {exc.__class__.__name__}",
-            ) from exc
+        models = self._candidate_models()
+        last_transient_status: int | None = None
+        last_was_timeout = False
+        resp: httpx.Response | None = None
 
-        if resp.status_code >= 400:
+        async with self._make_client() as client:
+            for idx, model in enumerate(models):
+                has_next = idx < len(models) - 1
+                try:
+                    resp = await client.post(self._endpoint_url(model), json=body, headers=headers)
+                except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+                    last_was_timeout = True
+                    last_transient_status = None
+                    logger.warning(
+                        "Gemini model %s timed out (%s); fallback=%s",
+                        model,
+                        exc.__class__.__name__,
+                        has_next,
+                    )
+                    if has_next:
+                        continue
+                    raise AppError(
+                        status.HTTP_504_GATEWAY_TIMEOUT,
+                        "AI_TIMEOUT",
+                        "Превышено время ожидания ответа от ИИ-провайдера",
+                    ) from exc
+                except httpx.TimeoutException as exc:
+                    raise AppError(
+                        status.HTTP_504_GATEWAY_TIMEOUT,
+                        "AI_TIMEOUT",
+                        "Превышено время ожидания ответа от ИИ-провайдера",
+                    ) from exc
+                except httpx.HTTPError as exc:
+                    raise AppError(
+                        status.HTTP_502_BAD_GATEWAY,
+                        "AI_PROVIDER_ERROR",
+                        f"Ошибка сетевого запроса к Gemini: {exc.__class__.__name__}",
+                    ) from exc
+
+                if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+                    last_transient_status = resp.status_code
+                    last_was_timeout = False
+                    logger.warning(
+                        "Gemini model %s returned HTTP %s; fallback=%s",
+                        model,
+                        resp.status_code,
+                        has_next,
+                    )
+                    if has_next:
+                        continue
+                    raise AppError(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "AI_PROVIDER_OVERLOADED",
+                        "ИИ-сервис временно перегружен. Попробуйте ещё раз через минуту.",
+                    )
+
+                if resp.status_code >= 400:
+                    raise AppError(
+                        status.HTTP_502_BAD_GATEWAY,
+                        "AI_PROVIDER_ERROR",
+                        f"Gemini вернул ошибку HTTP {resp.status_code}",
+                    )
+                break
+
+        if resp is None:
+            if last_was_timeout:
+                raise AppError(
+                    status.HTTP_504_GATEWAY_TIMEOUT,
+                    "AI_TIMEOUT",
+                    "Превышено время ожидания ответа от ИИ-провайдера",
+                )
+            if last_transient_status is not None:
+                raise AppError(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "AI_PROVIDER_OVERLOADED",
+                    "ИИ-сервис временно перегружен. Попробуйте ещё раз через минуту.",
+                )
             raise AppError(
                 status.HTTP_502_BAD_GATEWAY,
                 "AI_PROVIDER_ERROR",
-                f"Gemini вернул ошибку HTTP {resp.status_code}",
+                "Не удалось получить ответ от Gemini",
             )
 
         payload = resp.json()

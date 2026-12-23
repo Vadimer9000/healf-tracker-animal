@@ -181,3 +181,61 @@ async def test_delta_sync_lww_conflicts_and_isolation(client: AsyncClient, app_i
     )
     assert r_stranger.status_code == 200
     assert r_stranger.json()["changes"] == []
+
+
+@pytest.mark.asyncio
+async def test_delta_sync_accepts_v6_food_and_portion_fields(client: AsyncClient, app_instance):
+    user = await register_user(client, "v6sync@example.com", display_name="V6")
+    await grant_premium_for_email(app_instance.state.db, "v6sync@example.com", days=30)
+    headers = auth_headers(user["accessToken"])
+
+    resp = await client.post(
+        "/v1/sync",
+        json={
+            "sinceServerTs": 0,
+            "changes": [
+                {
+                    "entityType": "foodProfiles",
+                    "uuid": "food-temp-1",
+                    "updatedAt": 3000,
+                    "isDeleted": False,
+                    "payload": {
+                        "uuid": "food-temp-1",
+                        "petUuid": "pet-1",
+                        "brandName": "Gastrointestinal",
+                        "dailyAmount": 180.0,
+                        "isTemporary": True,
+                        "overridesFoodUuid": "food-main-1",
+                        "endDateEpochDay": 20800,
+                        "episodeUuid": "ep-1",
+                        "autoDeductEnabled": True,
+                        "autoDeductBufferMinutes": 60,
+                        "updatedAt": 3000,
+                    },
+                },
+                {
+                    "entityType": "taskActionLogs",
+                    "uuid": "log-portion-1",
+                    "updatedAt": 3001,
+                    "isDeleted": False,
+                    "payload": {
+                        "uuid": "log-portion-1",
+                        "petUuid": "pet-1",
+                        "occurrenceKey": "food_day:food-temp-1:20795",
+                        "sourceType": "FOOD_FEEDING",
+                        "sourceUuid": "food-temp-1",
+                        "scheduledAt": 3000,
+                        "status": "COMPLETED",
+                        "actedAt": 3001,
+                        "actualAmountGrams": 70.0,
+                        "portionFraction": 0.3333,
+                        "isAutoLogged": True,
+                        "updatedAt": 3001,
+                    },
+                },
+            ],
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert set(resp.json()["acceptedUuids"]) == {"food-temp-1", "log-portion-1"}

@@ -58,12 +58,28 @@ class Settings(BaseSettings):
     ai_provider: Literal["gemini", "openai_compatible"] = Field(default="gemini")
     ai_api_key: str = Field(default="")
     ai_model: str = Field(default="gemini-2.5-flash")
+    ai_fallback_models: str = Field(
+        default="gemini-3.1-flash-lite,gemini-flash-lite-latest,gemini-3.5-flash-lite"
+    )
     ai_base_url: str = Field(default="")
     ai_proxy_url: str = Field(default="")
     ai_timeout_seconds: int = Field(default=60, ge=5, le=300)
 
     default_ai_monthly_quota: int = Field(default=50, ge=0)
     max_upload_mb: int = Field(default=10, ge=1, le=50)
+
+    @property
+    def parsed_ai_fallback_models(self) -> list[str]:
+        primary = self.ai_model.strip()
+        seen: set[str] = {primary} if primary else set()
+        out: list[str] = []
+        for raw in self.ai_fallback_models.split(","):
+            model = raw.strip()
+            if not model or model in seen:
+                continue
+            seen.add(model)
+            out.append(model)
+        return out
 
     @property
     def max_upload_bytes(self) -> int:
