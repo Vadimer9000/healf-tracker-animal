@@ -78,6 +78,20 @@ private class VitalsTestPetDao : PetDao {
         val current = store.value[petUuid] ?: return
         upsertPet(current.copy(latestTempCelsius = tempCelsius, updatedAt = updatedAt, syncStatus = syncStatus))
     }
+
+    override suspend fun getPendingPets(): List<PetEntity> =
+        store.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markPetsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(store.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        store.value = next
+    }
+
+    override suspend fun updateLatestVitalsLocalOnly(petUuid: String, weightGrams: Float?, tempCelsius: Float?) {
+        val current = store.value[petUuid] ?: return
+        upsertPet(current.copy(latestWeightGrams = weightGrams, latestTempCelsius = tempCelsius))
+    }
 }
 
 private class FakeVitalsDao : VitalsDao {
@@ -228,6 +242,42 @@ private class FakeVitalsDao : VitalsDao {
     override suspend fun setSymptomDeleted(uuid: String, isDeleted: Boolean, updatedAt: Long, syncStatus: SyncStatus) {
         val cur = symptoms.value[uuid] ?: return
         upsertSymptom(cur.copy(isDeleted = isDeleted, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun getPendingWeights(): List<WeightRecordEntity> =
+        weights.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markWeightsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(weights.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        weights.value = next
+    }
+
+    override suspend fun getPendingTemperatures(): List<TemperatureRecordEntity> =
+        temps.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markTemperaturesSynced(uuids: List<String>) {
+        val next = LinkedHashMap(temps.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        temps.value = next
+    }
+
+    override suspend fun getPendingBreathings(): List<BreathingRecordEntity> =
+        breathings.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markBreathingsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(breathings.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        breathings.value = next
+    }
+
+    override suspend fun getPendingSymptoms(): List<SymptomLogEntity> =
+        symptoms.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markSymptomsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(symptoms.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        symptoms.value = next
     }
 }
 

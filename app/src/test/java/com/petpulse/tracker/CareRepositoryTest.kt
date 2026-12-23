@@ -209,6 +209,62 @@ private class FakeCareDao : CareDao {
     override suspend fun deleteAllTaskActionLogs() {
         taskLogs.value = linkedMapOf()
     }
+
+    override suspend fun getPendingEpisodes(): List<TreatmentEpisodeEntity> =
+        episodes.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markEpisodesSynced(uuids: List<String>) {
+        val next = LinkedHashMap(episodes.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        episodes.value = next
+    }
+
+    override suspend fun getPendingMedicationSchedules(): List<MedicationScheduleEntity> =
+        schedules.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markMedicationSchedulesSynced(uuids: List<String>) {
+        val next = LinkedHashMap(schedules.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        schedules.value = next
+    }
+
+    override suspend fun getPendingPreventatives(): List<PreventativeRecordEntity> =
+        preventatives.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markPreventativesSynced(uuids: List<String>) {
+        val next = LinkedHashMap(preventatives.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        preventatives.value = next
+    }
+
+    override suspend fun getPendingFoodProfiles(): List<FoodProfileEntity> =
+        foods.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markFoodProfilesSynced(uuids: List<String>) {
+        val next = LinkedHashMap(foods.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        foods.value = next
+    }
+
+    override suspend fun getPendingFoodTransitions(): List<FoodTransitionEntity> =
+        transitions.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markFoodTransitionsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(transitions.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        transitions.value = next
+    }
+
+    override suspend fun getPendingTaskActionLogs(): List<TaskActionLogEntity> =
+        taskLogs.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markTaskActionLogsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(taskLogs.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        taskLogs.value = next
+    }
+
+    override suspend fun getTaskActionLogById(uuid: String): TaskActionLogEntity? = taskLogs.value[uuid]
 }
 
 class CareRepositoryTest {

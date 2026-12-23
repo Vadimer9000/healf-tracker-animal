@@ -79,6 +79,20 @@ private class FakePetDao : PetDao {
         val current = store.value[petUuid] ?: return
         upsertPet(current.copy(latestTempCelsius = tempCelsius, updatedAt = updatedAt, syncStatus = syncStatus))
     }
+
+    override suspend fun getPendingPets(): List<PetEntity> =
+        store.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markPetsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(store.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        store.value = next
+    }
+
+    override suspend fun updateLatestVitalsLocalOnly(petUuid: String, weightGrams: Float?, tempCelsius: Float?) {
+        val current = store.value[petUuid] ?: return
+        upsertPet(current.copy(latestWeightGrams = weightGrams, latestTempCelsius = tempCelsius))
+    }
 }
 
 class PetRepositoryTest {

@@ -136,6 +136,33 @@ private class FakeClinicDao : ClinicDao {
     override suspend fun deleteCachedClinicsForCity(cityKey: String) {
         cache.value = cache.value.filterNot { it.cityKey == cityKey }
     }
+
+    override suspend fun getPendingClinics(): List<VetClinicEntity> =
+        clinics.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markClinicsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(clinics.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        clinics.value = next
+    }
+
+    override suspend fun getPendingDoctors(): List<VetDoctorEntity> =
+        doctors.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markDoctorsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(doctors.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        doctors.value = next
+    }
+
+    override suspend fun getPendingVisits(): List<VetVisitEntity> =
+        visits.value.values.filter { it.syncStatus == SyncStatus.PENDING_UPLOAD }
+
+    override suspend fun markVisitsSynced(uuids: List<String>) {
+        val next = LinkedHashMap(visits.value)
+        uuids.forEach { id -> next[id]?.let { next[id] = it.copy(syncStatus = SyncStatus.SYNCED) } }
+        visits.value = next
+    }
 }
 
 class ClinicRepositoryTest {
