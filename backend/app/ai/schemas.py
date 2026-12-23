@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+DEFAULT_DISCLAIMER = (
+    "Ответ сформирован ИИ исключительно в справочных целях и не заменяет очный осмотр, "
+    "диагностику и назначения ветеринарного врача. Любые изменения дозировок или схемы лечения "
+    "обязательно согласуйте со специалистом."
+)
+
+DocumentType = Literal[
+    "LAB_RESULTS",
+    "PRESCRIPTION",
+    "CLINIC_SUMMARY",
+    "ULTRASOUND_XRAY",
+    "OTHER",
+]
+LabParameterStatus = Literal["NORMAL", "LOW", "HIGH", "CRITICAL", "UNKNOWN"]
+# Exact enum names from Android MicroDosageLogic.kt (singular DROP and GRAM!)
+DosageUnitName = Literal["ML", "TABLET", "DROP", "GRAM"]
+# Exact enum names from Android CareModels.kt
+MedicationRouteName = Literal[
+    "ORAL",
+    "INJECTION",
+    "DROPS_EYES_EARS",
+    "TOPICAL",
+    "INHALATION",
+    "OTHER",
+]
+SchedulePatternName = Literal[
+    "DAILY_FIXED_TIMES",
+    "INTERVAL_HOURS",
+    "EVERY_N_DAYS",
+]
+ReminderPriorityName = Literal["CRITICAL", "REGULAR", "ADVANCE"]
+RiskSeverity = Literal["INFO", "WARNING", "CRITICAL"]
+
+
+class PetContext(BaseModel):
+    name: str | None = Field(default=None, max_length=100)
+    species: str = Field(default="CUSTOM", max_length=40)
+    customSpeciesName: str | None = Field(default=None, max_length=80)
+    breed: str | None = Field(default=None, max_length=100)
+    sex: str | None = Field(default=None, max_length=20)
+    isNeutered: bool | None = None
+    ageText: str | None = Field(default=None, max_length=80)
+    weightGrams: float | None = Field(default=None, gt=0)
+    allergies: str | None = Field(default=None, max_length=1000)
+    chronicConditions: str | None = Field(default=None, max_length=1000)
+    currentMedications: list[str] = Field(default_factory=list, max_length=50)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class LabParameterItem(BaseModel):
+    name: str
+    value: str
+    unit: str | None = None
+    referenceRange: str | None = None
+    status: LabParameterStatus = "UNKNOWN"
+    comment: str | None = None
+
+
+class ProposedMedicationDraft(BaseModel):
+    medicationName: str = Field(..., min_length=1, max_length=200)
+    dosageValue: float = Field(..., gt=0)
+    dosageUnitName: DosageUnitName
+    dosageDisplay: str = Field(..., min_length=1, max_length=80)
+    route: MedicationRouteName = "ORAL"
+    pattern: SchedulePatternName = "DAILY_FIXED_TIMES"
+    timesOfDayMinutes: list[int] = Field(default_factory=list)
+    intervalHours: int | None = Field(default=None, ge=1, le=168)
+    intervalDays: int | None = Field(default=None, ge=1, le=365)
+    durationDays: int | None = Field(default=None, ge=1, le=365)
+    priority: ReminderPriorityName = "REGULAR"
+    instructions: str | None = None
+
+    @field_validator("timesOfDayMinutes")
+    @classmethod
+    def validate_minutes(cls, values: list[int]) -> list[int]:
+        for v in values:
+            if v < 0 or v > 1439:
+                raise ValueError("timesOfDayMinutes must be in 0..1439")
+        return values
+
+
+class SpeciesRiskItem(BaseModel):
+    severity: RiskSeverity = "WARNING"
+    title: str
+    detail: str
+
+
+class AnalyzeDocumentResult(BaseModel):
+    documentType: DocumentType = "OTHER"
+    summary: str
+    diagnosis: str | None = None
+    labParameters: list[LabParameterItem] = Field(default_factory=list)
+    proposedMedications: list[ProposedMedicationDraft] = Field(default_factory=list)
+    speciesRisks: list[SpeciesRiskItem] = Field(default_factory=list)
+    watchFor48h: list[str] = Field(default_factory=list)
+    questionsForVet: list[str] = Field(default_factory=list)
+    disclaimer: str = DEFAULT_DISCLAIMER
+
+    @field_validator("disclaimer")
+    @classmethod
+    def ensure_disclaimer(cls, v: str) -> str:
+        text = (v or "").strip()
+        return text if text else DEFAULT_DISCLAIMER
+
+
+class AnalyzeDocumentResponse(AnalyzeDocumentResult):
+    quotaRemaining: int = Field(..., ge=0)
+
+
+class AnamnesisRequest(BaseModel):
+    pet: PetContext
+    periodDays: int = Field(default=30, ge=1, le=730)
+    weightSummary: str | None = Field(default=None, max_length=2000)
+    temperatureSummary: str | None = Field(default=None, max_length=2000)
+    breathingSummary: str | None = Field(default=None, max_length=2000)
+    symptoms: list[str] = Field(default_factory=list, max_length=100)
+    medications: list[str] = Field(default_factory=list, max_length=100)
+    foodSummary: str | None = Field(default=None, max_length=2000)
+    recentVisits: list[str] = Field(default_factory=list, max_length=50)
+    ownerQuestion: str | None = Field(default=None, max_length=1000)
+
+
+class AnamnesisResult(BaseModel):
+    clinicalSummary: str
+    keyTrends: list[str] = Field(default_factory=list)
+    redFlags: list[str] = Field(default_factory=list)
+    questionsForVet: list[str] = Field(default_factory=list)
+    disclaimer: str = DEFAULT_DISCLAIMER
+
+    @field_validator("disclaimer")
+    @classmethod
+    def ensure_disclaimer(cls, v: str) -> str:
+        text = (v or "").strip()
+        return text if text else DEFAULT_DISCLAIMER
+
+
+class AnamnesisResponse(AnamnesisResult):
+    quotaRemaining: int = Field(..., ge=0)

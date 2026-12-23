@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import base64
+import json
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+import httpx
+from fastapi import status
+from pydantic import BaseModel, ValidationError
+
+from app.ai.prompts import (
+    ANALYZE_DOCUMENT_SYSTEM_PROMPT,
+    ANAMNESIS_SYSTEM_PROMPT,
+    build_analyze_user_text,
+    build_anamnesis_user_text,
+)
+from app.ai.schemas import AnamnesisRequest, AnamnesisResult, AnalyzeDocumentResult, PetContext
+from app.config import Settings, get_settings
+from app.errors import AppError
+
+T = TypeVar("T", bound=BaseModel)
+
+_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class DocumentAttachment:
+    filename: str
+    mime_type: str
+    data: bytes
+
+
+def extract_json_object(raw_text: str) -> dict[str, Any]:
+    text = (raw_text or "").strip()
+    if not text:
+        raise AppError(
+            status.HTTP_502_BAD_GATEWAY,
+            "AI_INVALID_RESPONSE",
+            "ИИ-провайдер вернул пустой ответ",
+        )
+
+    candidates: list[str] = [text]
+    fence_match = _CODE_FENCE_RE.search(text)
+    if fence_match:
+        candidates.insert(0, fence_match.group(1).strip())
+
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        candidates.append(text[first_brace : last_brace + 1])
+
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    raise AppError(
+        status.HTTP_502_BAD_GATEWAY,
+        "AI_INVALID_RESPONSE",
+        "Не удалось разобрать JSON-ответ ИИ-провайдера",
+    )
+
+
+def _parse_model(raw_text: str, model_cls: type[T]) -> T:
+    data = extract_json_object(raw_text)
+    try:
+        return model_cls.model_validate(data)
+    except ValidationError as exc:
+        raise AppError(
+            status.HTTP_502_BAD_GATEWAY,
+            "AI_SCHEMA_MISMATCH",
+            f"Ответ ИИ не соответствует ожидаемой схеме: {exc.errors()[0].get('loc', ())}",
+        ) from exc
+
+
+class AIProvider(ABC):
+    @property
+    @abstractmethod
+    def is_configured(self) -> bool:
+        ...
+
+    @abstractmethod
+    async def analyze_document(
+        self,
+        pet_context: PetContext,
+        attachments: list[DocumentAttachment],
+    ) -> AnalyzeDocumentResult:
+        ...
+
+    @abstractmethod
+    async def build_anamnesis(self, request: AnamnesisRequest) -> AnamnesisResult:
+        ...
+
+
+class _BaseHttpAIProvider(AIProvider):
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._settings.ai_api_key.strip())
+
+    def _make_client(self) -> httpx.AsyncClient:
+        proxy = self._settings.ai_proxy_url.strip() or None
+        timeout = httpx.Timeout(float(self._settings.ai_timeout_seconds))
+        kwargs: dict[str, Any] = {"timeout": timeout}
+        if proxy:
+            kwargs["proxy"] = proxy
+        return httpx.AsyncClient(**kwargs)
+
+    def _ensure_configured(self) -> None:
+        if not self.is_configured:
+            raise AppError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "AI_NOT_CONFIGURED",
+                "ИИ-сервис не настроен на сервере (отсутствует AI_API_KEY)",
+            )
+
+
+class GeminiProvider(_BaseHttpAIProvider):
+    DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+
+    def _endpoint_url(self) -> str:
+        base = (self._settings.ai_base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
+        model = self._settings.ai_model.strip() or "gemini-2.5-flash"
+        return f"{base}/v1beta/models/{model}:generateContent"
+
+    async def _generate_json(self, system_prompt: str, parts: list[dict[str, Any]]) -> str:
+        self._ensure_configured()
+        body = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.2,
+            },
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self._settings.ai_api_key.strip(),
+        }
+        try:
+            async with self._make_client() as client:
+                resp = await client.post(self._endpoint_url(), json=body, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise AppError(
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                "AI_TIMEOUT",
+                "Превышено время ожидания ответа от ИИ-провайдера",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_PROVIDER_ERROR",
+                f"Ошибка сетевого запроса к Gemini: {exc.__class__.__name__}",
+            ) from exc
+
+        if resp.status_code >= 400:
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_PROVIDER_ERROR",
+                f"Gemini вернул ошибку HTTP {resp.status_code}",
+            )
+
+        payload = resp.json()
+        try:
+            text_parts = payload["candidates"][0]["content"]["parts"]
+            return "".join(str(p.get("text", "")) for p in text_parts)
+        except (KeyError, IndexError, TypeError) as exc:
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_INVALID_RESPONSE",
+                "Неожиданный формат ответа Gemini",
+            ) from exc
+
+    async def analyze_document(
+        self,
+        pet_context: PetContext,
+        attachments: list[DocumentAttachment],
+    ) -> AnalyzeDocumentResult:
+        parts: list[dict[str, Any]] = [{"text": build_analyze_user_text(pet_context)}]
+        for att in attachments:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": att.mime_type,
+                        "data": base64.b64encode(att.data).decode("ascii"),
+                    }
+                }
+            )
+        raw = await self._generate_json(ANALYZE_DOCUMENT_SYSTEM_PROMPT, parts)
+        return _parse_model(raw, AnalyzeDocumentResult)
+
+    async def build_anamnesis(self, request: AnamnesisRequest) -> AnamnesisResult:
+        parts = [{"text": build_anamnesis_user_text(request)}]
+        raw = await self._generate_json(ANAMNESIS_SYSTEM_PROMPT, parts)
+        return _parse_model(raw, AnamnesisResult)
+
+
+class OpenAICompatibleProvider(_BaseHttpAIProvider):
+    DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+    def _endpoint_url(self) -> str:
+        base = (self._settings.ai_base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
+        return f"{base}/chat/completions"
+
+    async def _generate_json(self, system_prompt: str, user_content: Any) -> str:
+        self._ensure_configured()
+        body = {
+            "model": self._settings.ai_model.strip() or "gpt-4o-mini",
+            "temperature": 0.2,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self._settings.ai_api_key.strip()}",
+        }
+        try:
+            async with self._make_client() as client:
+                resp = await client.post(self._endpoint_url(), json=body, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise AppError(
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                "AI_TIMEOUT",
+                "Превышено время ожидания ответа от ИИ-провайдера",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_PROVIDER_ERROR",
+                f"Ошибка сетевого запроса к AI-провайдеру: {exc.__class__.__name__}",
+            ) from exc
+
+        if resp.status_code >= 400:
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_PROVIDER_ERROR",
+                f"AI-провайдер вернул ошибку HTTP {resp.status_code}",
+            )
+
+        payload = resp.json()
+        try:
+            return str(payload["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, TypeError) as exc:
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_INVALID_RESPONSE",
+                "Неожиданный формат ответа OpenAI-совместимого провайдера",
+            ) from exc
+
+    async def analyze_document(
+        self,
+        pet_context: PetContext,
+        attachments: list[DocumentAttachment],
+    ) -> AnalyzeDocumentResult:
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": build_analyze_user_text(pet_context)}
+        ]
+        for att in attachments:
+            b64 = base64.b64encode(att.data).decode("ascii")
+            data_url = f"data:{att.mime_type};base64,{b64}"
+            if att.mime_type == "application/pdf":
+                content.append(
+                    {
+                        "type": "file",
+                        "file": {"filename": att.filename, "file_data": data_url},
+                    }
+                )
+            else:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": data_url},
+                    }
+                )
+        raw = await self._generate_json(ANALYZE_DOCUMENT_SYSTEM_PROMPT, content)
+        return _parse_model(raw, AnalyzeDocumentResult)
+
+    async def build_anamnesis(self, request: AnamnesisRequest) -> AnamnesisResult:
+        raw = await self._generate_json(
+            ANAMNESIS_SYSTEM_PROMPT,
+            build_anamnesis_user_text(request),
+        )
+        return _parse_model(raw, AnamnesisResult)
+
+
+def build_ai_provider(settings: Settings) -> AIProvider:
+    if settings.ai_provider == "openai_compatible":
+        return OpenAICompatibleProvider(settings)
+    return GeminiProvider(settings)
+
+
+def get_ai_provider() -> AIProvider:
+    return build_ai_provider(get_settings())

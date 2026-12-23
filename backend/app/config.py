@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Strict whitelist matching all 14 record lists in Android PetPulseBackupPayload
+SYNC_ENTITY_TYPES: tuple[str, ...] = (
+    "pets",
+    "weightRecords",
+    "temperatureRecords",
+    "breathingRecords",
+    "symptomLogs",
+    "treatmentEpisodes",
+    "medicationSchedules",
+    "preventativeRecords",
+    "foodProfiles",
+    "foodTransitions",
+    "taskActionLogs",
+    "vetClinics",
+    "vetDoctors",
+    "vetVisits",
+)
+SYNC_ENTITY_TYPES_SET: frozenset[str] = frozenset(SYNC_ENTITY_TYPES)
+
+ALLOWED_MIME_EXTENSIONS: dict[str, str] = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+}
+
+INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+INVITE_CODE_LENGTH = 6
+INVITE_TTL_MS = 24 * 60 * 60 * 1000
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    jwt_secret: str = Field(default="dev-insecure-change-me-in-production")
+    admin_token: str = Field(default="")
+
+    database_path: str = Field(default="/data/petpulse.db")
+    uploads_dir: str = Field(default="/data/uploads")
+
+    access_token_minutes: int = Field(default=60, ge=1)
+    refresh_token_days: int = Field(default=30, ge=1)
+
+    ai_provider: Literal["gemini", "openai_compatible"] = Field(default="gemini")
+    ai_api_key: str = Field(default="")
+    ai_model: str = Field(default="gemini-2.5-flash")
+    ai_base_url: str = Field(default="")
+    ai_proxy_url: str = Field(default="")
+    ai_timeout_seconds: int = Field(default=60, ge=5, le=300)
+
+    default_ai_monthly_quota: int = Field(default=50, ge=0)
+    max_upload_mb: int = Field(default=10, ge=1, le=50)
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def db_path(self) -> Path:
+        return Path(self.database_path)
+
+    @property
+    def uploads_path(self) -> Path:
+        return Path(self.uploads_dir)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

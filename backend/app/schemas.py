@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ErrorResponse(BaseModel):
+    code: str
+    message: str
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    db: Literal["ok"] = "ok"
+    serverTime: int
+
+
+# ---------- Auth & Profile ----------
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=8, max_length=128)
+    displayName: str = Field(..., min_length=1, max_length=80)
+    householdName: str | None = Field(default=None, max_length=100)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        email = v.strip().lower()
+        if "@" not in email or "." not in email.split("@", 1)[-1]:
+            raise ValueError("Некорректный формат email")
+        return email
+
+    @field_validator("displayName")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        name = v.strip()
+        if not name:
+            raise ValueError("Имя не может быть пустым")
+        return name
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class RefreshRequest(BaseModel):
+    refreshToken: str = Field(..., min_length=16, max_length=256)
+
+
+class LogoutRequest(BaseModel):
+    refreshToken: str = Field(..., min_length=16, max_length=256)
+
+
+class PremiumStatus(BaseModel):
+    isPremium: bool
+    hasOwnPremium: bool
+    inheritedFromHouseholdOwner: bool
+    premiumUntil: int | None
+    aiQuotaLimit: int
+    aiQuotaUsedThisMonth: int
+    aiQuotaRemaining: int
+    quotaScope: Literal["USER", "HOUSEHOLD"]
+
+
+class HouseholdMemberDto(BaseModel):
+    id: str
+    displayName: str
+    email: str
+    isOwner: bool
+
+
+class HouseholdSummary(BaseModel):
+    id: str
+    name: str
+    ownerUserId: str
+    members: list[HouseholdMemberDto]
+    activeInviteCode: str | None = None
+    activeInviteExpiresAt: int | None = None
+
+
+class UserProfile(BaseModel):
+    id: str
+    email: str
+    displayName: str
+    householdId: str
+    createdAt: int
+    updatedAt: int
+    premiumStatus: PremiumStatus
+    isPremium: bool
+    premiumUntil: int | None
+    aiQuotaLimit: int
+    aiQuotaUsedThisMonth: int
+    aiQuotaRemaining: int
+    household: HouseholdSummary | None = None
+
+
+class AuthTokensResponse(BaseModel):
+    accessToken: str
+    refreshToken: str
+    tokenType: Literal["bearer"] = "bearer"
+    expiresInSeconds: int
+    user: UserProfile
+
+
+# ---------- Admin ----------
+
+class AdminGrantPremiumRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    days: int | None = Field(default=None, ge=1, le=3650)
+    lifetime: bool = False
+    aiQuota: int | None = Field(default=None, ge=0, le=100000)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class AdminRevokePremiumRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class AdminUserItem(BaseModel):
+    id: str
+    email: str
+    displayName: str
+    householdId: str
+    isPremium: bool
+    premiumUntil: int | None
+    isPremiumActive: bool
+    aiQuotaLimit: int
+    aiQuotaUsedThisMonth: int
+    createdAt: int
+
+
+class AdminUsersResponse(BaseModel):
+    users: list[AdminUserItem]
+
+
+# ---------- Households ----------
+
+class HouseholdInviteResponse(BaseModel):
+    code: str
+    householdId: str
+    expiresAt: int
+
+
+class HouseholdJoinRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, v: str) -> str:
+        return v.strip().upper()
+
+
+# ---------- Delta-Sync ----------
+
+class SyncChangeItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entityType: str
+    uuid: str = Field(..., min_length=1, max_length=128)
+    updatedAt: int = Field(..., ge=0)
+    isDeleted: bool = False
+    payload: dict[str, Any]
+    serverModifiedAt: int | None = None
+
+
+class SyncRequest(BaseModel):
+    sinceServerTs: int = Field(default=0, ge=0)
+    changes: list[SyncChangeItem] = Field(default_factory=list, max_length=2000)
+
+
+class SyncResponse(BaseModel):
+    serverTime: int
+    acceptedUuids: list[str]
+    changes: list[SyncChangeItem]
+
+
+# ---------- Files ----------
+
+class FileUploadResponse(BaseModel):
+    fileId: str
+    sha256: str
+    mimeType: str
+    sizeBytes: int
+    originalName: str
+    deduplicated: bool
+    createdAt: int

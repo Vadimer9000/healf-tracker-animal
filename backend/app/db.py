@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from pathlib import Path
+import aiosqlite
+from fastapi import Request
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS households (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    household_id TEXT NOT NULL,
+    is_premium INTEGER NOT NULL DEFAULT 0 CHECK (is_premium IN (0, 1)),
+    premium_until INTEGER,
+    ai_quota_limit INTEGER NOT NULL DEFAULT 50,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (household_id) REFERENCES households(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_household_id ON users(household_id);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_id ON refresh_tokens(user_id);
+
+CREATE TABLE IF NOT EXISTS household_invites (
+    code TEXT PRIMARY KEY,
+    household_id TEXT NOT NULL,
+    created_by_user_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_by_user_id TEXT,
+    used_at INTEGER,
+    FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (used_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_household_invites_household_id
+    ON household_invites(household_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS sync_records (
+    household_id TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    uuid TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    payload_json TEXT NOT NULL,
+    server_modified_at INTEGER NOT NULL,
+    updated_by_user_id TEXT NOT NULL,
+    PRIMARY KEY (household_id, entity_type, uuid),
+    FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+    FOREIGN KEY (updated_by_user_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_records_household_cursor
+    ON sync_records(household_id, server_modified_at);
+
+CREATE TABLE IF NOT EXISTS stored_files (
+    file_id TEXT PRIMARY KEY,
+    household_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    original_name TEXT NOT NULL,
+    storage_rel_path TEXT NOT NULL,
+    uploaded_by_user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+    FOREIGN KEY (uploaded_by_user_id) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stored_files_household_sha256
+    ON stored_files(household_id, sha256);
+
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    household_id TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    month_key TEXT NOT NULL,
+    pet_species TEXT,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_user_month_status
+    ON ai_usage_logs(user_id, month_key, status);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_household_month_status
+    ON ai_usage_logs(household_id, month_key, status);
+"""
+
+
+async def open_db(db_path: Path) -> aiosqlite.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = await aiosqlite.connect(str(db_path), isolation_level=None)
+    conn.row_factory = aiosqlite.Row
+    await conn.execute("PRAGMA journal_mode=WAL;")
+    await conn.execute("PRAGMA foreign_keys=ON;")
+    await conn.execute("PRAGMA busy_timeout=5000;")
+    await conn.execute("PRAGMA synchronous=NORMAL;")
+    return conn
+
+
+async def init_schema(conn: aiosqlite.Connection) -> None:
+    await conn.executescript(SCHEMA_SQL)
+    await conn.commit()
+
+
+async def get_db(request: Request) -> aiosqlite.Connection:
+    return request.app.state.db
