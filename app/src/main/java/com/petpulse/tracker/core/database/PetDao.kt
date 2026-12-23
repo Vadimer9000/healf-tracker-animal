@@ -21,8 +21,17 @@ interface PetDao {
     @Query("SELECT * FROM pets WHERE uuid = :uuid LIMIT 1")
     suspend fun getPetById(uuid: String): PetEntity?
 
+    @Query("SELECT * FROM pets")
+    suspend fun getAllPetsIncludingDeleted(): List<PetEntity>
+
     @Upsert
     suspend fun upsertPet(entity: PetEntity)
+
+    @Upsert
+    suspend fun upsertPets(entities: List<PetEntity>)
+
+    @Query("DELETE FROM pets")
+    suspend fun deleteAllPets()
 
     @Query(
         "UPDATE pets SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus " +

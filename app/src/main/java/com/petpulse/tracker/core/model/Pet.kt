@@ -1,10 +1,12 @@
 package com.petpulse.tracker.core.model
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 import java.util.Locale
 import kotlin.math.roundToInt
 
 @Immutable
+@Serializable
 data class Pet(
     val uuid: String,
     val createdAt: Long,

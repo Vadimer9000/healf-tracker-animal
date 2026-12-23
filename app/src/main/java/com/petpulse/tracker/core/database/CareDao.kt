@@ -27,8 +27,17 @@ interface CareDao {
     @Query("SELECT * FROM treatment_episodes WHERE uuid = :uuid LIMIT 1")
     suspend fun getEpisodeById(uuid: String): TreatmentEpisodeEntity?
 
+    @Query("SELECT * FROM treatment_episodes")
+    suspend fun getAllEpisodesIncludingDeleted(): List<TreatmentEpisodeEntity>
+
     @Upsert
     suspend fun upsertEpisode(entity: TreatmentEpisodeEntity)
+
+    @Upsert
+    suspend fun upsertEpisodes(entities: List<TreatmentEpisodeEntity>)
+
+    @Query("DELETE FROM treatment_episodes")
+    suspend fun deleteAllEpisodes()
 
     @Query(
         "UPDATE treatment_episodes SET status = :status, endedAt = :endedAt, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -73,8 +82,17 @@ interface CareDao {
     @Query("SELECT * FROM medication_schedules WHERE uuid = :uuid LIMIT 1")
     suspend fun getMedicationScheduleById(uuid: String): MedicationScheduleEntity?
 
+    @Query("SELECT * FROM medication_schedules")
+    suspend fun getAllMedicationSchedulesIncludingDeleted(): List<MedicationScheduleEntity>
+
     @Upsert
     suspend fun upsertMedicationSchedule(entity: MedicationScheduleEntity)
+
+    @Upsert
+    suspend fun upsertMedicationSchedules(entities: List<MedicationScheduleEntity>)
+
+    @Query("DELETE FROM medication_schedules")
+    suspend fun deleteAllMedicationSchedules()
 
     @Query(
         "UPDATE medication_schedules SET isActive = :isActive, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -129,8 +147,17 @@ interface CareDao {
     @Query("SELECT * FROM preventative_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getPreventativeById(uuid: String): PreventativeRecordEntity?
 
+    @Query("SELECT * FROM preventative_records")
+    suspend fun getAllPreventativesIncludingDeleted(): List<PreventativeRecordEntity>
+
     @Upsert
     suspend fun upsertPreventative(entity: PreventativeRecordEntity)
+
+    @Upsert
+    suspend fun upsertPreventatives(entities: List<PreventativeRecordEntity>)
+
+    @Query("DELETE FROM preventative_records")
+    suspend fun deleteAllPreventatives()
 
     @Query(
         "UPDATE preventative_records SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -163,8 +190,17 @@ interface CareDao {
     @Query("SELECT * FROM food_profiles WHERE uuid = :uuid LIMIT 1")
     suspend fun getFoodProfileById(uuid: String): FoodProfileEntity?
 
+    @Query("SELECT * FROM food_profiles")
+    suspend fun getAllFoodProfilesIncludingDeleted(): List<FoodProfileEntity>
+
     @Upsert
     suspend fun upsertFoodProfile(entity: FoodProfileEntity)
+
+    @Upsert
+    suspend fun upsertFoodProfiles(entities: List<FoodProfileEntity>)
+
+    @Query("DELETE FROM food_profiles")
+    suspend fun deleteAllFoodProfiles()
 
     @Query(
         "UPDATE food_profiles SET isCurrent = 0, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -219,8 +255,17 @@ interface CareDao {
     @Query("SELECT * FROM food_transitions WHERE uuid = :uuid LIMIT 1")
     suspend fun getFoodTransitionById(uuid: String): FoodTransitionEntity?
 
+    @Query("SELECT * FROM food_transitions")
+    suspend fun getAllFoodTransitionsIncludingDeleted(): List<FoodTransitionEntity>
+
     @Upsert
     suspend fun upsertFoodTransition(entity: FoodTransitionEntity)
+
+    @Upsert
+    suspend fun upsertFoodTransitions(entities: List<FoodTransitionEntity>)
+
+    @Query("DELETE FROM food_transitions")
+    suspend fun deleteAllFoodTransitions()
 
     @Query(
         "UPDATE food_transitions SET isActive = 0, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -274,8 +319,17 @@ interface CareDao {
     )
     suspend fun getLatestTaskActionByKey(occurrenceKey: String): TaskActionLogEntity?
 
+    @Query("SELECT * FROM task_action_logs")
+    suspend fun getAllTaskActionLogsIncludingDeleted(): List<TaskActionLogEntity>
+
     @Upsert
     suspend fun upsertTaskActionLog(entity: TaskActionLogEntity)
+
+    @Upsert
+    suspend fun upsertTaskActionLogs(entities: List<TaskActionLogEntity>)
+
+    @Query("DELETE FROM task_action_logs")
+    suspend fun deleteAllTaskActionLogs()
 
     @Query(
         "UPDATE task_action_logs SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus " +

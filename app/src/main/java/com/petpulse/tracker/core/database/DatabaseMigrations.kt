@@ -295,3 +295,109 @@ val MIGRATION_2_3: Migration = object : Migration(2, 3) {
         )
     }
 }
+
+val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `vet_clinics` (
+                `uuid` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `city` TEXT NOT NULL,
+                `address` TEXT,
+                `phone` TEXT,
+                `workingHours` TEXT,
+                `is24Hours` INTEGER NOT NULL,
+                `specializations` TEXT NOT NULL,
+                `osmId` TEXT,
+                `latitude` REAL,
+                `longitude` REAL,
+                `isFavorite` INTEGER NOT NULL,
+                `note` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_vet_clinics_city` ON `vet_clinics` (`city`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `vet_doctors` (
+                `uuid` TEXT NOT NULL,
+                `clinicUuid` TEXT,
+                `fullName` TEXT NOT NULL,
+                `specialization` TEXT NOT NULL,
+                `phone` TEXT,
+                `note` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_vet_doctors_clinicUuid` ON `vet_doctors` (`clinicUuid`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `vet_visits` (
+                `uuid` TEXT NOT NULL,
+                `petUuid` TEXT NOT NULL,
+                `episodeUuid` TEXT,
+                `clinicUuid` TEXT,
+                `doctorUuid` TEXT,
+                `visitedAt` INTEGER NOT NULL,
+                `reason` TEXT NOT NULL,
+                `diagnosis` TEXT,
+                `prescriptionSummary` TEXT,
+                `weightGramsAtVisit` REAL,
+                `tempCelsiusAtVisit` REAL,
+                `costAmount` REAL,
+                `attachmentPaths` TEXT NOT NULL,
+                `note` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_vet_visits_petUuid` ON `vet_visits` (`petUuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_vet_visits_visitedAt` ON `vet_visits` (`visitedAt`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `city_clinic_cache` (
+                `osmId` TEXT NOT NULL,
+                `cityKey` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `address` TEXT,
+                `phone` TEXT,
+                `workingHours` TEXT,
+                `is24Hours` INTEGER NOT NULL,
+                `latitude` REAL,
+                `longitude` REAL,
+                `fetchedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`osmId`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_city_clinic_cache_cityKey` ON `city_clinic_cache` (`cityKey`)"
+        )
+    }
+}

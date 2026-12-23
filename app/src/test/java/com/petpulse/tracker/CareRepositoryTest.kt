@@ -1,0 +1,285 @@
+package com.petpulse.tracker
+
+import com.petpulse.tracker.core.database.CareDao
+import com.petpulse.tracker.core.database.CareRepositoryImpl
+import com.petpulse.tracker.core.database.FoodProfileEntity
+import com.petpulse.tracker.core.database.FoodTransitionEntity
+import com.petpulse.tracker.core.database.MedicationScheduleEntity
+import com.petpulse.tracker.core.database.PreventativeRecordEntity
+import com.petpulse.tracker.core.database.ReminderRescheduler
+import com.petpulse.tracker.core.database.TaskActionLogEntity
+import com.petpulse.tracker.core.database.TreatmentEpisodeEntity
+import com.petpulse.tracker.core.model.EpisodeStatus
+import com.petpulse.tracker.core.model.MedicationSchedule
+import com.petpulse.tracker.core.model.SyncStatus
+import com.petpulse.tracker.core.model.TaskSourceType
+import com.petpulse.tracker.core.model.TreatmentEpisode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeCareDao : CareDao {
+    private val episodes = MutableStateFlow<LinkedHashMap<String, TreatmentEpisodeEntity>>(linkedMapOf())
+    private val schedules = MutableStateFlow<LinkedHashMap<String, MedicationScheduleEntity>>(linkedMapOf())
+    private val preventatives = MutableStateFlow<LinkedHashMap<String, PreventativeRecordEntity>>(linkedMapOf())
+    private val foods = MutableStateFlow<LinkedHashMap<String, FoodProfileEntity>>(linkedMapOf())
+    private val transitions = MutableStateFlow<LinkedHashMap<String, FoodTransitionEntity>>(linkedMapOf())
+    private val taskLogs = MutableStateFlow<LinkedHashMap<String, TaskActionLogEntity>>(linkedMapOf())
+
+    fun rawEpisode(uuid: String) = episodes.value[uuid]
+    fun rawSchedule(uuid: String) = schedules.value[uuid]
+    fun rawTaskLogs() = taskLogs.value.values.toList()
+
+    override fun observeAllEpisodes(): Flow<List<TreatmentEpisodeEntity>> =
+        episodes.map { m -> m.values.filter { !it.isDeleted } }
+
+    override fun observeEpisodesForPet(petUuid: String): Flow<List<TreatmentEpisodeEntity>> =
+        episodes.map { m -> m.values.filter { it.petUuid == petUuid && !it.isDeleted } }
+
+    override suspend fun getEpisodeById(uuid: String) = episodes.value[uuid]
+    override suspend fun getAllEpisodesIncludingDeleted() = episodes.value.values.toList()
+    override suspend fun upsertEpisode(entity: TreatmentEpisodeEntity) {
+        episodes.value = LinkedHashMap(episodes.value).apply { put(entity.uuid, entity) }
+    }
+
+    override suspend fun upsertEpisodes(entities: List<TreatmentEpisodeEntity>) {
+        episodes.value = LinkedHashMap(episodes.value).apply { entities.forEach { put(it.uuid, it) } }
+    }
+
+    override suspend fun updateEpisodeStatus(uuid: String, status: EpisodeStatus, endedAt: Long?, updatedAt: Long, syncStatus: SyncStatus) {
+        val cur = episodes.value[uuid] ?: return
+        upsertEpisode(cur.copy(status = status, endedAt = endedAt, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun softDeleteEpisode(uuid: String, updatedAt: Long, syncStatus: SyncStatus) {
+        val cur = episodes.value[uuid] ?: return
+        upsertEpisode(cur.copy(isDeleted = true, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun deleteAllEpisodes() {
+        episodes.value = linkedMapOf()
+    }
+
+    override fun observeAllMedicationSchedules(): Flow<List<MedicationScheduleEntity>> =
+        schedules.map { m -> m.values.filter { !it.isDeleted } }
+
+    override fun observeMedicationSchedulesForPet(petUuid: String): Flow<List<MedicationScheduleEntity>> =
+        schedules.map { m -> m.values.filter { it.petUuid == petUuid && !it.isDeleted } }
+
+    override suspend fun getActiveMedicationSchedules() = schedules.value.values.filter { !it.isDeleted && it.isActive }
+    override suspend fun getMedicationScheduleById(uuid: String) = schedules.value[uuid]
+    override suspend fun getAllMedicationSchedulesIncludingDeleted() = schedules.value.values.toList()
+    override suspend fun upsertMedicationSchedule(entity: MedicationScheduleEntity) {
+        schedules.value = LinkedHashMap(schedules.value).apply { put(entity.uuid, entity) }
+    }
+
+    override suspend fun upsertMedicationSchedules(entities: List<MedicationScheduleEntity>) {
+        schedules.value = LinkedHashMap(schedules.value).apply { entities.forEach { put(it.uuid, it) } }
+    }
+
+    override suspend fun setSchedulesActiveForEpisode(episodeUuid: String, isActive: Boolean, updatedAt: Long, syncStatus: SyncStatus) {
+        val next = LinkedHashMap(schedules.value)
+        next.values.filter { it.episodeUuid == episodeUuid && !it.isDeleted }.forEach { s ->
+            next[s.uuid] = s.copy(isActive = isActive, updatedAt = updatedAt, syncStatus = syncStatus)
+        }
+        schedules.value = next
+    }
+
+    override suspend fun setScheduleActive(uuid: String, isActive: Boolean, updatedAt: Long, syncStatus: SyncStatus) {
+        val cur = schedules.value[uuid] ?: return
+        upsertMedicationSchedule(cur.copy(isActive = isActive, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun softDeleteMedicationSchedule(uuid: String, updatedAt: Long, syncStatus: SyncStatus) {
+        val cur = schedules.value[uuid] ?: return
+        upsertMedicationSchedule(cur.copy(isDeleted = true, isActive = false, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun deleteAllMedicationSchedules() {
+        schedules.value = linkedMapOf()
+    }
+
+    override fun observeAllPreventatives(): Flow<List<PreventativeRecordEntity>> =
+        preventatives.map { m -> m.values.filter { !it.isDeleted } }
+
+    override fun observePreventativesForPet(petUuid: String): Flow<List<PreventativeRecordEntity>> =
+        preventatives.map { m -> m.values.filter { it.petUuid == petUuid && !it.isDeleted } }
+
+    override suspend fun getAllPreventatives() = preventatives.value.values.filter { !it.isDeleted }
+    override suspend fun getPreventativeById(uuid: String) = preventatives.value[uuid]
+    override suspend fun getAllPreventativesIncludingDeleted() = preventatives.value.values.toList()
+    override suspend fun upsertPreventative(entity: PreventativeRecordEntity) {
+        preventatives.value = LinkedHashMap(preventatives.value).apply { put(entity.uuid, entity) }
+    }
+
+    override suspend fun upsertPreventatives(entities: List<PreventativeRecordEntity>) {
+        preventatives.value = LinkedHashMap(preventatives.value).apply { entities.forEach { put(it.uuid, it) } }
+    }
+
+    override suspend fun softDeletePreventative(uuid: String, updatedAt: Long, syncStatus: SyncStatus) {
+        val cur = preventatives.value[uuid] ?: return
+        upsertPreventative(cur.copy(isDeleted = true, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun deleteAllPreventatives() {
+        preventatives.value = linkedMapOf()
+    }
+
+    override fun observeAllFoodProfiles(): Flow<List<FoodProfileEntity>> =
+        foods.map { m -> m.values.filter { !it.isDeleted } }
+
+    override fun observeFoodProfilesForPet(petUuid: String): Flow<List<FoodProfileEntity>> =
+        foods.map { m -> m.values.filter { it.petUuid == petUuid && !it.isDeleted } }
+
+    override suspend fun getCurrentFoodProfiles() = foods.value.values.filter { !it.isDeleted && it.isCurrent }
+    override suspend fun getFoodProfileById(uuid: String) = foods.value[uuid]
+    override suspend fun getAllFoodProfilesIncludingDeleted() = foods.value.values.toList()
+    override suspend fun upsertFoodProfile(entity: FoodProfileEntity) {
+        foods.value = LinkedHashMap(foods.value).apply { put(entity.uuid, entity) }
+    }
+
+    override suspend fun upsertFoodProfiles(entities: List<FoodProfileEntity>) {
+        foods.value = LinkedHashMap(foods.value).apply { entities.forEach { put(it.uuid, it) } }
+    }
+
+    override suspend fun clearOtherCurrentFoodProfiles(petUuid: String, excludeUuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun updateFoodRemainingGrams(uuid: String, remainingGrams: Float, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun softDeleteFoodProfile(uuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun deleteAllFoodProfiles() {
+        foods.value = linkedMapOf()
+    }
+
+    override fun observeAllFoodTransitions(): Flow<List<FoodTransitionEntity>> =
+        transitions.map { m -> m.values.filter { !it.isDeleted } }
+
+    override fun observeFoodTransitionsForPet(petUuid: String): Flow<List<FoodTransitionEntity>> =
+        transitions.map { m -> m.values.filter { it.petUuid == petUuid && !it.isDeleted } }
+
+    override suspend fun getActiveFoodTransitions() = transitions.value.values.filter { !it.isDeleted && it.isActive }
+    override suspend fun getFoodTransitionById(uuid: String) = transitions.value[uuid]
+    override suspend fun getAllFoodTransitionsIncludingDeleted() = transitions.value.values.toList()
+    override suspend fun upsertFoodTransition(entity: FoodTransitionEntity) {
+        transitions.value = LinkedHashMap(transitions.value).apply { put(entity.uuid, entity) }
+    }
+
+    override suspend fun upsertFoodTransitions(entities: List<FoodTransitionEntity>) {
+        transitions.value = LinkedHashMap(transitions.value).apply { entities.forEach { put(it.uuid, it) } }
+    }
+
+    override suspend fun deactivateOtherFoodTransitions(petUuid: String, excludeUuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun finishFoodTransition(uuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun softDeleteFoodTransition(uuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun deleteAllFoodTransitions() {
+        transitions.value = linkedMapOf()
+    }
+
+    override fun observeAllTaskActionLogs(): Flow<List<TaskActionLogEntity>> =
+        taskLogs.map { m -> m.values.filter { !it.isDeleted } }
+
+    override suspend fun getTaskActionLogsSince(sinceMillis: Long) =
+        taskLogs.value.values.filter { !it.isDeleted && it.scheduledAt >= sinceMillis }
+
+    override suspend fun getLatestTaskActionByKey(occurrenceKey: String) =
+        taskLogs.value.values.filter { it.occurrenceKey == occurrenceKey && !it.isDeleted }
+            .maxByOrNull { it.actedAt }
+
+    override suspend fun getAllTaskActionLogsIncludingDeleted() = taskLogs.value.values.toList()
+    override suspend fun upsertTaskActionLog(entity: TaskActionLogEntity) {
+        taskLogs.value = LinkedHashMap(taskLogs.value).apply { put(entity.uuid, entity) }
+    }
+
+    override suspend fun upsertTaskActionLogs(entities: List<TaskActionLogEntity>) {
+        taskLogs.value = LinkedHashMap(taskLogs.value).apply { entities.forEach { put(it.uuid, it) } }
+    }
+
+    override suspend fun softDeleteTaskActionsByKey(occurrenceKey: String, updatedAt: Long, syncStatus: SyncStatus) {
+        val next = LinkedHashMap(taskLogs.value)
+        next.values.filter { it.occurrenceKey == occurrenceKey && !it.isDeleted }.forEach { log ->
+            next[log.uuid] = log.copy(isDeleted = true, updatedAt = updatedAt, syncStatus = syncStatus)
+        }
+        taskLogs.value = next
+    }
+
+    override suspend fun deleteAllTaskActionLogs() {
+        taskLogs.value = linkedMapOf()
+    }
+}
+
+class CareRepositoryTest {
+
+    @Test
+    fun saveEpisodeAndMedicationSetsPendingUploadAndReschedules() = runTest {
+        var rescheduleCount = 0
+        val dao = FakeCareDao()
+        val repo = CareRepositoryImpl(
+            careDao = dao,
+            rescheduler = ReminderRescheduler { rescheduleCount += 1 },
+            clock = { 10_000L }
+        )
+
+        val ep = repo.saveEpisode(
+            TreatmentEpisode(
+                uuid = "ep-1",
+                petUuid = "pet-1",
+                title = "Отит",
+                startedAt = 10_000L
+            )
+        )
+        assertEquals(SyncStatus.PENDING_UPLOAD, ep.syncStatus)
+        assertEquals(1, rescheduleCount)
+
+        val med = repo.saveMedicationSchedule(
+            MedicationSchedule(
+                uuid = "med-1",
+                petUuid = "pet-1",
+                episodeUuid = "ep-1",
+                medicationName = "Байтрил",
+                dosageDisplay = "0.05 мл",
+                dosageValue = 0.05f,
+                dosageUnitName = "мл",
+                timesOfDayMinutes = listOf(1260, 540),
+                startDateEpochDay = 20_000L
+            )
+        )
+        assertEquals(SyncStatus.PENDING_UPLOAD, med.syncStatus)
+        assertEquals(listOf(540, 1260), med.timesOfDayMinutes)
+        assertEquals(2, rescheduleCount)
+
+        repo.softDeleteEpisode("ep-1")
+        assertTrue(dao.rawEpisode("ep-1")!!.isDeleted)
+        assertFalse(dao.rawSchedule("med-1")!!.isActive)
+        assertEquals(3, rescheduleCount)
+    }
+
+    @Test
+    fun markTaskCompletedAndUndoSoftDeletesLogAndReschedules() = runTest {
+        var rescheduleCount = 0
+        val dao = FakeCareDao()
+        val repo = CareRepositoryImpl(
+            careDao = dao,
+            rescheduler = ReminderRescheduler { rescheduleCount += 1 },
+            clock = { 5_000L }
+        )
+
+        repo.markTaskCompleted(
+            petUuid = "pet-1",
+            occurrenceKey = "med-1_20000_540",
+            sourceType = TaskSourceType.MEDICATION,
+            sourceUuid = "med-1",
+            scheduledAt = 4_000L
+        )
+        assertEquals(1, repo.observeAllTaskActionLogs().first().size)
+        assertEquals(1, rescheduleCount)
+
+        repo.undoTaskAction("med-1_20000_540")
+        assertTrue(repo.observeAllTaskActionLogs().first().isEmpty())
+        assertTrue(dao.rawTaskLogs().single().isDeleted)
+        assertEquals(2, rescheduleCount)
+    }
+}

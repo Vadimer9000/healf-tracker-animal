@@ -25,7 +25,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MedicalServices
+import androidx.compose.material.icons.rounded.Medication
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.Vaccines
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,13 +50,18 @@ import com.petpulse.tracker.core.domain.vitals.BreathingCounterLogic
 import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
+import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.model.SchedulePattern
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.feature.vitals.breathingStatusBg
 import com.petpulse.tracker.feature.vitals.breathingStatusText
@@ -62,6 +70,10 @@ import com.petpulse.tracker.feature.vitals.severityBg
 import com.petpulse.tracker.feature.vitals.severityText
 import com.petpulse.tracker.feature.vitals.weightStatusBg
 import com.petpulse.tracker.feature.vitals.weightStatusText
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -72,8 +84,11 @@ fun VetEmergencyCardSheet(
     weightAnalysis: WeightAnalysisResult? = null,
     latestBreathing: BreathingRecord? = null,
     recentSymptoms: List<SymptomLog> = emptyList(),
+    activeSchedules: List<MedicationSchedule> = emptyList(),
+    preventatives: List<PreventativeRecord> = emptyList(),
     onDismiss: () -> Unit,
-    onChipCopied: () -> Unit
+    onChipCopied: () -> Unit,
+    onExportPdfClick: (() -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -437,36 +452,166 @@ fun VetEmergencyCardSheet(
                 )
             }
 
-            // Active medications & rabies vaccination placeholder
+            // Active medications & rabies / latest vaccination from CareRepository
+            val runningSchedules = remember(activeSchedules) {
+                activeSchedules.filter { it.isActive && !it.isDeleted }
+            }
+            val latestRabies = remember(preventatives) {
+                preventatives.filter { it.isRabies && !it.isDeleted }.maxByOrNull { it.administeredAt }
+            }
+            val latestVaccination = remember(preventatives) {
+                preventatives.filter { it.type == PreventativeType.VACCINATION && !it.isDeleted }
+                    .maxByOrNull { it.administeredAt }
+            }
+            val shownVaccine = latestRabies ?: latestVaccination
+            val ruDateFmt = remember {
+                DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.forLanguageTag("ru"))
+            }
+
+            // Active medications block
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                    .background(colors.secondarySurface)
+                    .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Medication,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Активные препараты (${runningSchedules.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                }
+                if (runningSchedules.isEmpty()) {
+                    Text(
+                        text = "Нет активных курсов или препаратов.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    runningSchedules.forEach { sched ->
+                        val timing = when (sched.pattern) {
+                            SchedulePattern.INTERVAL_HOURS -> "каждые ${sched.intervalHours ?: 12} ч"
+                            SchedulePattern.EVERY_N_DAYS -> {
+                                val t = sched.timesOfDayMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
+                                "раз в ${sched.intervalDays ?: 2} дн" + if (t.isNotEmpty()) " ($t)" else ""
+                            }
+                            SchedulePattern.DAILY_FIXED_TIMES -> {
+                                val t = sched.timesOfDayMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
+                                if (t.isNotEmpty()) "в $t" else "ежедневно"
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                .background(colors.canvas.copy(alpha = if (colors.isDark) 0.4f else 0.72f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "${sched.medicationName} · ${sched.dosageDisplay}",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "${sched.route.labelRu} · $timing",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Rabies / latest vaccination block
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                    .background(colors.secondarySurface.copy(alpha = 0.72f))
-                    .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                    .background(
+                        if (latestRabies != null) colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.09f)
+                        else colors.secondarySurface.copy(alpha = 0.78f)
+                    )
+                    .border(
+                        1.dp,
+                        if (latestRabies != null) colors.primary.copy(alpha = 0.4f) else colors.glassBorder,
+                        RoundedCornerShape(PetPulseRadii.Medium)
+                    )
                     .padding(14.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Info,
+                    imageVector = if (shownVaccine != null) Icons.Rounded.Vaccines else Icons.Rounded.Info,
                     contentDescription = null,
-                    tint = colors.textSecondary,
+                    tint = if (shownVaccine != null) colors.primary else colors.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Активные препараты и бешенство",
+                        text = if (latestRabies != null) "Последняя прививка от бешенства" else "Последняя вакцинация",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "Данные появятся после добавления курсов и прививок.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
-                    )
+                    if (shownVaccine != null) {
+                        val dateStr = Instant.ofEpochMilli(shownVaccine.administeredAt)
+                            .atZone(ZoneId.systemDefault())
+                            .toLocalDate()
+                            .format(ruDateFmt)
+                        val titleStr = buildString {
+                            append(shownVaccine.brandOrVaccine?.takeIf { it.isNotBlank() } ?: shownVaccine.title)
+                            append(" · ")
+                            append(dateStr)
+                        }
+                        Text(
+                            text = titleStr,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        val meta = buildList {
+                            shownVaccine.batchNumber?.takeIf { it.isNotBlank() }?.let { add("Серия: $it") }
+                            shownVaccine.nextDueDateEpochDay?.let {
+                                add("След.: ${LocalDate.ofEpochDay(it).format(ruDateFmt)}")
+                            }
+                        }.joinToString(" · ")
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Прививки ещё не добавлены.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                    }
                 }
+            }
+
+            if (onExportPdfClick != null) {
+                GlassPrimaryButton(
+                    text = "PDF для врача",
+                    leadingIcon = Icons.Rounded.PictureAsPdf,
+                    onClick = {
+                        haptics.confirm()
+                        onExportPdfClick()
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(4.dp))

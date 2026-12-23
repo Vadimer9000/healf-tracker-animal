@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MedicalServices
 import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -93,6 +94,8 @@ fun PetProfileScreen(
     onEditPetClick: (Pet) -> Unit,
     onOpenEmergencyCard: (Pet) -> Unit,
     onOpenVitalSheet: (VitalSheetType, Pet) -> Unit = { _, _ -> },
+    onOpenCareModule: (PetModule, Pet) -> Unit = { _, _ -> },
+    onExportPdfClick: (Pet) -> Unit = {},
     onArchivePetClick: (Pet) -> Unit,
     onDeletePetClick: (Pet) -> Unit,
     modifier: Modifier = Modifier
@@ -272,6 +275,8 @@ fun PetProfileScreen(
                 onEditClick = { onEditPetClick(pet) },
                 onEmergencyClick = { onOpenEmergencyCard(pet) },
                 onOpenVitalSheet = { sheetType -> onOpenVitalSheet(sheetType, pet) },
+                onOpenCareModule = { module -> onOpenCareModule(module, pet) },
+                onExportPdfClick = { onExportPdfClick(pet) },
                 onArchiveClick = { onArchivePetClick(pet) },
                 onDeleteClick = { onDeletePetClick(pet) },
                 onAddAnotherClick = onAddPetClick
@@ -288,6 +293,8 @@ private fun SinglePetPage(
     onEditClick: () -> Unit,
     onEmergencyClick: () -> Unit,
     onOpenVitalSheet: (VitalSheetType) -> Unit,
+    onOpenCareModule: (PetModule) -> Unit,
+    onExportPdfClick: () -> Unit,
     onArchiveClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onAddAnotherClick: () -> Unit
@@ -658,17 +665,31 @@ private fun SinglePetPage(
                             PetModule.SYMPTOMS -> VitalSheetType.SYMPTOM
                             else -> null
                         }
+                        val isCareModule = module in setOf(
+                            PetModule.MEDICATIONS,
+                            PetModule.VACCINATIONS,
+                            PetModule.ANTIPARASITIC,
+                            PetModule.FOOD,
+                            PetModule.VITAMIN_C,
+                            PetModule.CAGE_CLEANING,
+                            PetModule.TEETH_CLAWS_BEAK,
+                            PetModule.MOLTING_DROPPINGS,
+                            PetModule.VET_VISITS
+                        )
                         GlassSurface(
                             modifier = Modifier
                                 .weight(1f)
                                 .then(
-                                    if (linkedSheet != null) {
-                                        Modifier.clickable {
+                                    when {
+                                        linkedSheet != null -> Modifier.clickable {
                                             haptics.tick()
                                             onOpenVitalSheet(linkedSheet)
                                         }
-                                    } else {
-                                        Modifier
+                                        isCareModule -> Modifier.clickable {
+                                            haptics.tick()
+                                            onOpenCareModule(module)
+                                        }
+                                        else -> Modifier
                                     }
                                 ),
                             cornerRadius = PetPulseRadii.Card
@@ -772,6 +793,14 @@ private fun SinglePetPage(
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    GlassSecondaryButton(
+                        text = "PDF для врача",
+                        leadingIcon = Icons.Rounded.PictureAsPdf,
+                        tintColor = colors.primary,
+                        onClick = onExportPdfClick,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     GlassSecondaryButton(
                         text = "Добавить ещё питомца",

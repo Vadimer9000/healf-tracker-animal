@@ -36,10 +36,22 @@ private class VitalsTestPetDao : PetDao {
 
     override suspend fun getPetById(uuid: String): PetEntity? = store.value[uuid]
 
+    override suspend fun getAllPetsIncludingDeleted(): List<PetEntity> = store.value.values.toList()
+
     override suspend fun upsertPet(entity: PetEntity) {
         val next = LinkedHashMap(store.value)
         next[entity.uuid] = entity
         store.value = next
+    }
+
+    override suspend fun upsertPets(entities: List<PetEntity>) {
+        val next = LinkedHashMap(store.value)
+        entities.forEach { next[it.uuid] = it }
+        store.value = next
+    }
+
+    override suspend fun deleteAllPets() {
+        store.value = linkedMapOf()
     }
 
     override suspend fun softDeletePet(uuid: String, updatedAt: Long, syncStatus: SyncStatus) {
@@ -92,10 +104,22 @@ private class FakeVitalsDao : VitalsDao {
 
     override suspend fun getWeightById(uuid: String): WeightRecordEntity? = weights.value[uuid]
 
+    override suspend fun getAllWeightsIncludingDeleted(): List<WeightRecordEntity> = weights.value.values.toList()
+
     override suspend fun upsertWeight(entity: WeightRecordEntity) {
         val next = LinkedHashMap(weights.value)
         next[entity.uuid] = entity
         weights.value = next
+    }
+
+    override suspend fun upsertWeights(entities: List<WeightRecordEntity>) {
+        val next = LinkedHashMap(weights.value)
+        entities.forEach { next[it.uuid] = it }
+        weights.value = next
+    }
+
+    override suspend fun deleteAllWeights() {
+        weights.value = linkedMapOf()
     }
 
     override suspend fun setWeightDeleted(uuid: String, isDeleted: Boolean, updatedAt: Long, syncStatus: SyncStatus) {
@@ -121,10 +145,22 @@ private class FakeVitalsDao : VitalsDao {
 
     override suspend fun getTemperatureById(uuid: String): TemperatureRecordEntity? = temps.value[uuid]
 
+    override suspend fun getAllTemperaturesIncludingDeleted(): List<TemperatureRecordEntity> = temps.value.values.toList()
+
     override suspend fun upsertTemperature(entity: TemperatureRecordEntity) {
         val next = LinkedHashMap(temps.value)
         next[entity.uuid] = entity
         temps.value = next
+    }
+
+    override suspend fun upsertTemperatures(entities: List<TemperatureRecordEntity>) {
+        val next = LinkedHashMap(temps.value)
+        entities.forEach { next[it.uuid] = it }
+        temps.value = next
+    }
+
+    override suspend fun deleteAllTemperatures() {
+        temps.value = linkedMapOf()
     }
 
     override suspend fun setTemperatureDeleted(uuid: String, isDeleted: Boolean, updatedAt: Long, syncStatus: SyncStatus) {
@@ -140,10 +176,22 @@ private class FakeVitalsDao : VitalsDao {
 
     override suspend fun getBreathingById(uuid: String): BreathingRecordEntity? = breathings.value[uuid]
 
+    override suspend fun getAllBreathingsIncludingDeleted(): List<BreathingRecordEntity> = breathings.value.values.toList()
+
     override suspend fun upsertBreathing(entity: BreathingRecordEntity) {
         val next = LinkedHashMap(breathings.value)
         next[entity.uuid] = entity
         breathings.value = next
+    }
+
+    override suspend fun upsertBreathings(entities: List<BreathingRecordEntity>) {
+        val next = LinkedHashMap(breathings.value)
+        entities.forEach { next[it.uuid] = it }
+        breathings.value = next
+    }
+
+    override suspend fun deleteAllBreathings() {
+        breathings.value = linkedMapOf()
     }
 
     override suspend fun setBreathingDeleted(uuid: String, isDeleted: Boolean, updatedAt: Long, syncStatus: SyncStatus) {
@@ -159,10 +207,22 @@ private class FakeVitalsDao : VitalsDao {
 
     override suspend fun getSymptomById(uuid: String): SymptomLogEntity? = symptoms.value[uuid]
 
+    override suspend fun getAllSymptomsIncludingDeleted(): List<SymptomLogEntity> = symptoms.value.values.toList()
+
     override suspend fun upsertSymptom(entity: SymptomLogEntity) {
         val next = LinkedHashMap(symptoms.value)
         next[entity.uuid] = entity
         symptoms.value = next
+    }
+
+    override suspend fun upsertSymptoms(entities: List<SymptomLogEntity>) {
+        val next = LinkedHashMap(symptoms.value)
+        entities.forEach { next[it.uuid] = it }
+        symptoms.value = next
+    }
+
+    override suspend fun deleteAllSymptoms() {
+        symptoms.value = linkedMapOf()
     }
 
     override suspend fun setSymptomDeleted(uuid: String, isDeleted: Boolean, updatedAt: Long, syncStatus: SyncStatus) {

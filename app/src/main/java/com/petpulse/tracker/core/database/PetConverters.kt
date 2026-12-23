@@ -1,6 +1,7 @@
 package com.petpulse.tracker.core.database
 
 import androidx.room.TypeConverter
+import com.petpulse.tracker.core.model.ClinicSpecialization
 import com.petpulse.tracker.core.model.EpisodeStatus
 import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodReaction
@@ -196,4 +197,19 @@ class PetConverters {
     @TypeConverter
     fun toSkipReason(raw: String?): SkipReason? =
         raw?.let { name -> SkipReason.entries.firstOrNull { it.name == name } }
+
+    @TypeConverter
+    fun fromClinicSpecializations(specs: Set<ClinicSpecialization>): String =
+        specs.joinToString(separator = ",") { it.name }
+
+    @TypeConverter
+    fun toClinicSpecializations(raw: String): Set<ClinicSpecialization> {
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',')
+            .mapNotNull { name ->
+                val trimmed = name.trim()
+                ClinicSpecialization.entries.firstOrNull { it.name == trimmed }
+            }
+            .toCollection(linkedSetOf())
+    }
 }

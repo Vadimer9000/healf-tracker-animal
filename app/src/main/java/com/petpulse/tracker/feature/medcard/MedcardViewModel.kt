@@ -3,6 +3,8 @@ package com.petpulse.tracker.feature.medcard
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.petpulse.tracker.core.database.CareRepository
+import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.VitalsRepository
 import com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer
@@ -12,6 +14,10 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.TemperatureRecord
+import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.model.VetDoctor
+import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,7 +33,8 @@ private const val MILLIS_PER_DAY = 86_400_000L
 
 enum class MedcardMode(val labelRu: String) {
     GRAPHS("Графики"),
-    TIMELINE("Таймлайн")
+    TIMELINE("Таймлайн"),
+    VISITS("Приёмы")
 }
 
 enum class VitalsMetric(val labelRu: String) {
@@ -48,7 +55,8 @@ enum class TimelineFilter(val labelRu: String) {
     WEIGHT("Вес"),
     TEMPERATURE("Температура"),
     BREATHING("ЧДД"),
-    SYMPTOMS("Симптомы")
+    SYMPTOMS("Симптомы"),
+    VISITS("Приёмы")
 }
 
 @Immutable
@@ -75,6 +83,11 @@ sealed interface TimelineEntry {
         override val uuid: String = log.uuid
         override val recordedAt: Long = log.recordedAt
     }
+
+    data class Visit(val visit: VetVisit) : TimelineEntry {
+        override val uuid: String = visit.uuid
+        override val recordedAt: Long = visit.visitedAt
+    }
 }
 
 @Immutable
@@ -89,6 +102,10 @@ data class MedcardUiState(
     val temperatures: List<TemperatureRecord> = emptyList(),
     val breathings: List<BreathingRecord> = emptyList(),
     val symptoms: List<SymptomLog> = emptyList(),
+    val treatmentEpisodes: List<TreatmentEpisode> = emptyList(),
+    val visits: List<VetVisit> = emptyList(),
+    val clinicsById: Map<String, VetClinic> = emptyMap(),
+    val doctorsById: Map<String, VetDoctor> = emptyMap(),
     val weightAnalysis: WeightAnalysisResult? = null
 ) {
     fun filteredWeights(nowMillis: Long): List<WeightRecord> = filterByPeriod(weights, period, nowMillis) { it.recordedAt }
@@ -110,6 +127,9 @@ data class MedcardUiState(
                 if (timelineFilter == TimelineFilter.ALL || timelineFilter == TimelineFilter.SYMPTOMS) {
                     symptoms.forEach { add(TimelineEntry.Symptom(it)) }
                 }
+                if (timelineFilter == TimelineFilter.ALL || timelineFilter == TimelineFilter.VISITS) {
+                    visits.forEach { add(TimelineEntry.Visit(it)) }
+                }
             }
             return all.sortedByDescending { it.recordedAt }
         }
@@ -130,7 +150,9 @@ private fun <T> filterByPeriod(
 class MedcardViewModel @Inject constructor(
     petRepository: PetRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val vitalsRepository: VitalsRepository
+    private val vitalsRepository: VitalsRepository,
+    private val careRepository: CareRepository,
+    private val clinicRepository: ClinicRepository
 ) : ViewModel() {
 
     private val mode = MutableStateFlow(MedcardMode.GRAPHS)
@@ -152,6 +174,13 @@ class MedcardViewModel @Inject constructor(
         val symptoms: List<SymptomLog>
     )
 
+    private data class AllClinicData(
+        val episodes: List<TreatmentEpisode>,
+        val visits: List<VetVisit>,
+        val clinics: List<VetClinic>,
+        val doctors: List<VetDoctor>
+    )
+
     private val controlsFlow = combine(mode, metric, period, timelineFilter) { m, met, p, f ->
         ControlState(m, met, p, f)
     }
@@ -165,12 +194,22 @@ class MedcardViewModel @Inject constructor(
         AllVitals(w, t, b, s)
     }
 
+    private val clinicDataFlow = combine(
+        careRepository.observeAllEpisodes(),
+        clinicRepository.observeAllVisits(),
+        clinicRepository.observeClinics(),
+        clinicRepository.observeDoctors()
+    ) { episodes, visits, clinics, doctors ->
+        AllClinicData(episodes, visits, clinics, doctors)
+    }
+
     val uiState: StateFlow<MedcardUiState> = combine(
         petRepository.observeActivePets(),
         preferencesRepository.preferences,
         controlsFlow,
-        vitalsFlow
-    ) { pets, prefs, controls, vitals ->
+        vitalsFlow,
+        clinicDataFlow
+    ) { pets, prefs, controls, vitals, clinicData ->
         val activePet = prefs.lastSelectedPetUuid
             ?.let { id -> pets.firstOrNull { it.uuid == id } }
             ?: pets.firstOrNull()
@@ -180,6 +219,8 @@ class MedcardViewModel @Inject constructor(
         val petTemps = if (petUuid != null) vitals.temperatures.filter { it.petUuid == petUuid } else emptyList()
         val petBreathings = if (petUuid != null) vitals.breathings.filter { it.petUuid == petUuid } else emptyList()
         val petSymptoms = if (petUuid != null) vitals.symptoms.filter { it.petUuid == petUuid } else emptyList()
+        val petEpisodes = if (petUuid != null) clinicData.episodes.filter { it.petUuid == petUuid } else emptyList()
+        val petVisits = if (petUuid != null) clinicData.visits.filter { it.petUuid == petUuid } else emptyList()
 
         val analysis = activePet?.let { pet ->
             WeightAlertAnalyzer.analyze(
@@ -200,6 +241,10 @@ class MedcardViewModel @Inject constructor(
             temperatures = petTemps,
             breathings = petBreathings,
             symptoms = petSymptoms,
+            treatmentEpisodes = petEpisodes,
+            visits = petVisits,
+            clinicsById = clinicData.clinics.associateBy { it.uuid },
+            doctorsById = clinicData.doctors.associateBy { it.uuid },
             weightAnalysis = analysis
         )
     }.stateIn(
@@ -250,6 +295,7 @@ class MedcardViewModel @Inject constructor(
                 is TimelineEntry.Temperature -> vitalsRepository.softDeleteTemperature(entry.uuid)
                 is TimelineEntry.Breathing -> vitalsRepository.softDeleteBreathing(entry.uuid)
                 is TimelineEntry.Symptom -> vitalsRepository.softDeleteSymptom(entry.uuid)
+                is TimelineEntry.Visit -> clinicRepository.softDeleteVisit(entry.uuid)
             }
             onDeleted()
         }
@@ -262,6 +308,7 @@ class MedcardViewModel @Inject constructor(
                 is TimelineEntry.Temperature -> vitalsRepository.restoreTemperature(entry.uuid)
                 is TimelineEntry.Breathing -> vitalsRepository.restoreBreathing(entry.uuid)
                 is TimelineEntry.Symptom -> vitalsRepository.restoreSymptom(entry.uuid)
+                is TimelineEntry.Visit -> clinicRepository.restoreVisit(entry.uuid)
             }
         }
     }

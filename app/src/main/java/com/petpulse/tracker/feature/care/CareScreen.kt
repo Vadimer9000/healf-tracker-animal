@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,9 +79,15 @@ import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.SchedulePattern
 import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.model.CachedCityClinic
+import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastState
+import com.petpulse.tracker.feature.clinics.ClinicsSubTab
+import com.petpulse.tracker.feature.clinics.ClinicsViewModel
+import com.petpulse.tracker.feature.clinics.clinicsTabItems
 import com.petpulse.tracker.feature.vitals.formatShortDateRu
 import java.io.File
 import java.time.Instant
@@ -97,14 +104,28 @@ fun CareScreen(
     onOpenAddPreventative: (initialType: PreventativeType?) -> Unit,
     onOpenAddFood: (editingProfile: FoodProfile?) -> Unit,
     onOpenStartTransition: () -> Unit,
+    onOpenAddClinic: (VetClinic?) -> Unit = {},
+    onOpenAddDoctor: (editingDoctor: VetDoctor?, preselectedClinicUuid: String?) -> Unit = { _, _ -> },
+    onOpenCityPicker: () -> Unit = {},
+    clinicsViewModel: ClinicsViewModel = hiltViewModel(),
     modifier: Modifier = Modifier,
     viewModel: CareViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val clinicsState by clinicsViewModel.uiState.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
 
     var showArchivedEpisodes by remember { mutableStateOf(false) }
+    var clinicsSubTab by remember { mutableStateOf(ClinicsSubTab.MY_CLINICS) }
+    var osmSearchQuery by remember { mutableStateOf("") }
+    var osmOnly24Hours by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.segment, clinicsSubTab, clinicsState.selectedCity) {
+        if (state.segment == CareSegment.CLINICS && clinicsSubTab == ClinicsSubTab.CITY_SEARCH) {
+            clinicsViewModel.preloadCachedCityIfNeeded(clinicsState.selectedCity)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -542,6 +563,43 @@ fun CareScreen(
                                 }
                             }
                         }
+                    }
+
+                    CareSegment.CLINICS -> {
+                        clinicsTabItems(
+                            state = clinicsState,
+                            subTab = clinicsSubTab,
+                            onSubTabChange = { clinicsSubTab = it },
+                            searchQuery = osmSearchQuery,
+                            onSearchQueryChange = { osmSearchQuery = it },
+                            only24Hours = osmOnly24Hours,
+                            onToggleOnly24Hours = { osmOnly24Hours = !osmOnly24Hours },
+                            onOpenCityPicker = onOpenCityPicker,
+                            onLoadOsmClinics = { force ->
+                                clinicsViewModel.loadOsmClinics(clinicsState.selectedCity, forceRefresh = force)
+                            },
+                            onAddClinicClick = { onOpenAddClinic(null) },
+                            onEditClinicClick = { clinic -> onOpenAddClinic(clinic) },
+                            onToggleFavoriteClinic = clinicsViewModel::toggleClinicFavorite,
+                            onDeleteClinic = { clinic ->
+                                clinicsViewModel.deleteClinic(clinic.uuid) {
+                                    toastState.show("Клиника «${clinic.name}» удалена")
+                                }
+                            },
+                            onAddDoctorClick = { clinicUuid -> onOpenAddDoctor(null, clinicUuid) },
+                            onEditDoctorClick = { doctor -> onOpenAddDoctor(doctor, doctor.clinicUuid) },
+                            onDeleteDoctor = { doctor ->
+                                clinicsViewModel.deleteDoctor(doctor.uuid) {
+                                    toastState.show("Врач «${doctor.fullName}» удалён")
+                                }
+                            },
+                            onSaveOsmClinic = { cached: CachedCityClinic ->
+                                clinicsViewModel.saveCachedClinicToMine(cached, clinicsState.selectedCity) { saved ->
+                                    toastState.show("Сохранено: ${saved.name}")
+                                }
+                            },
+                            toastState = toastState
+                        )
                     }
                 }
             }

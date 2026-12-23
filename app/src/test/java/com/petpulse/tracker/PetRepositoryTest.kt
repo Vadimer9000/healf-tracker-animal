@@ -37,10 +37,22 @@ private class FakePetDao : PetDao {
 
     override suspend fun getPetById(uuid: String): PetEntity? = store.value[uuid]
 
+    override suspend fun getAllPetsIncludingDeleted(): List<PetEntity> = store.value.values.toList()
+
     override suspend fun upsertPet(entity: PetEntity) {
         val next = LinkedHashMap(store.value)
         next[entity.uuid] = entity
         store.value = next
+    }
+
+    override suspend fun upsertPets(entities: List<PetEntity>) {
+        val next = LinkedHashMap(store.value)
+        entities.forEach { next[it.uuid] = it }
+        store.value = next
+    }
+
+    override suspend fun deleteAllPets() {
+        store.value = linkedMapOf()
     }
 
     override suspend fun softDeletePet(uuid: String, updatedAt: Long, syncStatus: SyncStatus) {

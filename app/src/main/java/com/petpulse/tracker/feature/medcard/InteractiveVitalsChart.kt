@@ -50,6 +50,7 @@ import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.model.SymptomSeverity
 import com.petpulse.tracker.core.model.SymptomTag
+import com.petpulse.tracker.feature.vitals.epochMillisToLocalDateTime
 import com.petpulse.tracker.feature.vitals.formatAxisDateRu
 import com.petpulse.tracker.feature.vitals.formatDateTimeCompactRu
 import kotlin.math.abs
@@ -76,6 +77,7 @@ fun InteractiveVitalsChart(
     unitSuffix: String,
     valueFormatter: (Float) -> String,
     normalRange: ClosedFloatingPointRange<Float>? = null,
+    treatmentStartEvents: List<Pair<Long, String>> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
@@ -87,6 +89,14 @@ fun InteractiveVitalsChart(
     var selectedIndex by remember(points) { mutableIntStateOf(points.lastIndex) }
     val safeIndex = selectedIndex.coerceIn(0, points.lastIndex)
     val activePoint = points[safeIndex]
+    val activeDate = remember(activePoint.timestampMillis) {
+        epochMillisToLocalDateTime(activePoint.timestampMillis).toLocalDate()
+    }
+    val matchingTreatments = remember(treatmentStartEvents, activeDate) {
+        treatmentStartEvents.filter { (ts, _) ->
+            epochMillisToLocalDateTime(ts).toLocalDate() == activeDate
+        }
+    }
 
     val axisStyle = TextStyle(
         fontSize = 10.sp,
@@ -188,12 +198,47 @@ fun InteractiveVitalsChart(
                         }
                     }
                 }
+                if (matchingTreatments.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        matchingTreatments.take(3).forEach { (_, title) ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .border(
+                                        0.8.dp,
+                                        colors.primary.copy(alpha = 0.45f),
+                                        RoundedCornerShape(PetPulseRadii.Pill)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primary)
+                                )
+                                Text(
+                                    text = "Курс: $title",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.primary
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
         // Pure Compose Canvas chart with scrubbing gesture
         val gridLineColor = colors.glassBorder.copy(alpha = if (colors.isDark) 0.65f else 0.9f)
         val normalBandColor = colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.11f)
+        val treatmentMarkerColor = colors.primary
         val cursorColor = colors.textSecondary.copy(alpha = 0.55f)
         val severeDotColor = colors.terracotta
         val mildDotColor = colors.honey
@@ -393,6 +438,43 @@ fun InteractiveVitalsChart(
                     )
                 }
 
+                // Treatment episode start markers (sage vertical dashed line + top badge dot)
+                if (treatmentStartEvents.isNotEmpty()) {
+                    val treatmentDash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+                    treatmentStartEvents.forEach { (eventTs, _) ->
+                        val inRange = if (maxT == minT) {
+                            epochMillisToLocalDateTime(eventTs).toLocalDate() ==
+                                epochMillisToLocalDateTime(minT).toLocalDate()
+                        } else {
+                            eventTs in minT..maxT
+                        }
+                        if (inRange) {
+                            val markerX = if (maxT == minT) {
+                                leftPad + chartW / 2f
+                            } else {
+                                leftPad + chartW * ((eventTs - minT).toFloat() / spanT)
+                            }
+                            drawLine(
+                                color = treatmentMarkerColor.copy(alpha = 0.62f),
+                                start = Offset(markerX, topPad + 6.dp.toPx()),
+                                end = Offset(markerX, topPad + chartH),
+                                strokeWidth = 1.4.dp.toPx(),
+                                pathEffect = treatmentDash
+                            )
+                            drawCircle(
+                                color = pointBorderColor,
+                                radius = 5.dp.toPx(),
+                                center = Offset(markerX, topPad + 4.dp.toPx())
+                            )
+                            drawCircle(
+                                color = treatmentMarkerColor,
+                                radius = 3.6.dp.toPx(),
+                                center = Offset(markerX, topPad + 4.dp.toPx())
+                            )
+                        }
+                    }
+                }
+
                 // Vertical scrubbing cursor line
                 val activeCoord = coords[safeIndex]
                 drawLine(
@@ -437,23 +519,48 @@ fun InteractiveVitalsChart(
             }
         }
 
-        if (normalRange != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        if (normalRange != null || treatmentStartEvents.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 14.dp, height = 8.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.28f else 0.20f))
-                        .border(0.8.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
-                )
-                Text(
-                    text = "Норма вида: ${valueFormatter(normalRange.start)}–${valueFormatter(normalRange.endInclusive)} $unitSuffix",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
+                if (normalRange != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 14.dp, height = 8.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.28f else 0.20f))
+                                .border(0.8.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+                        )
+                        Text(
+                            text = "Норма вида: ${valueFormatter(normalRange.start)}–${valueFormatter(normalRange.endInclusive)} $unitSuffix",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+                if (treatmentStartEvents.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                        )
+                        Text(
+                            text = "Начало курса лечения",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
             }
         }
     }

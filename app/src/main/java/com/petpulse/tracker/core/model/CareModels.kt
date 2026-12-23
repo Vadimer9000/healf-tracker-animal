@@ -123,6 +123,7 @@ enum class SkipReason(val labelRu: String) {
 }
 
 @Immutable
+@Serializable
 data class TreatmentEpisode(
     val uuid: String,
     val petUuid: String,
@@ -138,6 +139,7 @@ data class TreatmentEpisode(
 )
 
 @Immutable
+@Serializable
 data class MedicationSchedule(
     val uuid: String,
     val petUuid: String,
@@ -163,6 +165,7 @@ data class MedicationSchedule(
 )
 
 @Immutable
+@Serializable
 data class PreventativeRecord(
     val uuid: String,
     val petUuid: String,
@@ -183,6 +186,7 @@ data class PreventativeRecord(
 )
 
 @Immutable
+@Serializable
 data class FoodProfile(
     val uuid: String,
     val petUuid: String,
@@ -206,6 +210,7 @@ data class FoodProfile(
 )
 
 @Immutable
+@Serializable
 data class FoodTransition(
     val uuid: String,
     val petUuid: String,
@@ -222,6 +227,7 @@ data class FoodTransition(
 )
 
 @Immutable
+@Serializable
 data class TaskActionLog(
     val uuid: String,
     val petUuid: String,

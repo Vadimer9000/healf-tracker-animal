@@ -4,16 +4,23 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.VitalsRepository
 import com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
+import com.petpulse.tracker.core.export.backup.BackupImportMode
+import com.petpulse.tracker.core.export.backup.BackupSummary
+import com.petpulse.tracker.core.export.backup.LocalBackupManager
+import com.petpulse.tracker.core.export.backup.PetPulseBackupPayload
 import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PetSex
 import com.petpulse.tracker.core.model.PetSpecies
+import com.petpulse.tracker.core.model.PreventativeRecord
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.SymptomSeverity
@@ -77,7 +84,9 @@ data class MainAppUiState(
     val weightsByPet: Map<String, List<WeightRecord>> = emptyMap(),
     val weightAnalysesByPet: Map<String, WeightAnalysisResult> = emptyMap(),
     val latestBreathingByPet: Map<String, BreathingRecord> = emptyMap(),
-    val recentSymptomsByPet: Map<String, List<SymptomLog>> = emptyMap()
+    val recentSymptomsByPet: Map<String, List<SymptomLog>> = emptyMap(),
+    val activeSchedulesByPet: Map<String, List<MedicationSchedule>> = emptyMap(),
+    val preventativesByPet: Map<String, List<PreventativeRecord>> = emptyMap()
 ) {
     val activePet: Pet?
         get() = pets.firstOrNull { it.uuid == selectedPetUuid } ?: pets.firstOrNull()
@@ -96,8 +105,10 @@ data class MainAppUiState(
 class MainAppViewModel @Inject constructor(
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
+    private val careRepository: CareRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val photoStorage: PetPhotoStorage
+    private val photoStorage: PetPhotoStorage,
+    private val backupManager: LocalBackupManager
 ) : ViewModel() {
 
     private val selectedTab = MutableStateFlow(DockTab.TODAY)
@@ -106,15 +117,25 @@ class MainAppViewModel @Inject constructor(
     private data class VitalsSnapshot(
         val weights: List<WeightRecord>,
         val breathings: List<BreathingRecord>,
-        val symptoms: List<SymptomLog>
+        val symptoms: List<SymptomLog>,
+        val schedules: List<MedicationSchedule>,
+        val preventatives: List<PreventativeRecord>
     )
 
     private val vitalsSnapshotFlow = combine(
         vitalsRepository.observeAllWeights(),
         vitalsRepository.observeAllBreathings(),
-        vitalsRepository.observeAllSymptoms()
-    ) { weights, breathings, symptoms ->
-        VitalsSnapshot(weights = weights, breathings = breathings, symptoms = symptoms)
+        vitalsRepository.observeAllSymptoms(),
+        careRepository.observeAllMedicationSchedules(),
+        careRepository.observeAllPreventatives()
+    ) { weights, breathings, symptoms, schedules, preventatives ->
+        VitalsSnapshot(
+            weights = weights,
+            breathings = breathings,
+            symptoms = symptoms,
+            schedules = schedules,
+            preventatives = preventatives
+        )
     }
 
     val uiState: StateFlow<MainAppUiState> = combine(
@@ -149,6 +170,12 @@ class MainAppViewModel @Inject constructor(
             .filter { it.recordedAt >= sevenDaysAgo }
             .groupBy { it.petUuid }
             .mapValues { (_, list) -> list.sortedByDescending { it.recordedAt } }
+        val activeSchedulesByPet = vitals.schedules
+            .filter { it.isActive && !it.isDeleted }
+            .groupBy { it.petUuid }
+        val preventativesByPet = vitals.preventatives
+            .filter { !it.isDeleted }
+            .groupBy { it.petUuid }
 
         MainAppUiState(
             isLoaded = true,
@@ -160,7 +187,9 @@ class MainAppViewModel @Inject constructor(
             weightsByPet = weightsByPet,
             weightAnalysesByPet = weightAnalysesByPet,
             latestBreathingByPet = latestBreathingByPet,
-            recentSymptomsByPet = recentSymptomsByPet
+            recentSymptomsByPet = recentSymptomsByPet,
+            activeSchedulesByPet = activeSchedulesByPet,
+            preventativesByPet = preventativesByPet
         )
     }.stateIn(
         scope = viewModelScope,
@@ -379,6 +408,36 @@ class MainAppViewModel @Inject constructor(
     fun setSelectedCity(city: String) {
         viewModelScope.launch {
             preferencesRepository.setSelectedCity(city)
+        }
+    }
+
+    fun exportBackup(
+        uri: Uri,
+        appVersion: String,
+        onResult: (Result<BackupSummary>) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(backupManager.exportToUri(uri, appVersion))
+        }
+    }
+
+    fun parseBackup(
+        uri: Uri,
+        onResult: (Result<PetPulseBackupPayload>) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(backupManager.parseFromUri(uri))
+        }
+    }
+
+    fun importBackup(
+        payload: PetPulseBackupPayload,
+        mode: BackupImportMode,
+        appVersion: String,
+        onResult: (Result<BackupSummary>) -> Unit
+    ) {
+        viewModelScope.launch {
+            onResult(backupManager.importPayload(payload, mode, appVersion))
         }
     }
 }

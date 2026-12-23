@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -31,6 +32,11 @@ class PetPhotoStorage @Inject constructor(
 
     private val vaccineStickersDir: File
         get() = File(context.filesDir, VACCINE_STICKERS_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+        }
+
+    private val visitAttachmentsDir: File
+        get() = File(context.filesDir, VISIT_ATTACHMENTS_DIR_NAME).apply {
             if (!exists()) mkdirs()
         }
 
@@ -56,6 +62,38 @@ class PetPhotoStorage @Inject constructor(
             targetFile = File(vaccineStickersDir, "$recordUuid.jpg"),
             maxDimensionPx = STICKER_MAX_DIMENSION_PX
         )
+    }
+
+    suspend fun saveVisitPhoto(sourceUri: Uri, visitUuid: String, index: Int): String? = withContext(Dispatchers.IO) {
+        saveCompressedImage(
+            sourceUri = sourceUri,
+            targetFile = File(visitAttachmentsDir, "${visitUuid}_${index}_${UUID.randomUUID().toString().take(8)}.jpg"),
+            maxDimensionPx = VISIT_PHOTO_MAX_DIMENSION_PX
+        )
+    }
+
+    suspend fun saveVisitPdf(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val targetFile = File(visitAttachmentsDir, "$fileUuid.pdf")
+                val input = context.contentResolver.openInputStream(sourceUri) ?: return@runCatching null
+                input.use { src ->
+                    FileOutputStream(targetFile).use { dst ->
+                        src.copyTo(dst)
+                        dst.flush()
+                    }
+                }
+                if (targetFile.length() <= 0L) {
+                    targetFile.delete()
+                    null
+                } else {
+                    targetFile.absolutePath
+                }
+            }.getOrNull()
+        }
+
+    suspend fun deleteVisitAttachment(path: String?) = withContext(Dispatchers.IO) {
+        deleteFileSafely(path, visitAttachmentsDir)
     }
 
     suspend fun deletePetPhoto(photoPath: String?) = withContext(Dispatchers.IO) {
@@ -177,9 +215,11 @@ class PetPhotoStorage @Inject constructor(
         private const val PHOTOS_DIR_NAME = "pet_photos"
         private const val SYMPTOM_PHOTOS_DIR_NAME = "symptom_photos"
         private const val VACCINE_STICKERS_DIR_NAME = "vaccine_stickers"
+        private const val VISIT_ATTACHMENTS_DIR_NAME = "visit_attachments"
         private const val MAX_DIMENSION_PX = 1024
         private const val SYMPTOM_MAX_DIMENSION_PX = 1280
         private const val STICKER_MAX_DIMENSION_PX = 1280
+        private const val VISIT_PHOTO_MAX_DIMENSION_PX = 1600
         private const val JPEG_QUALITY = 85
     }
 }

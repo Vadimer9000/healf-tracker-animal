@@ -1,5 +1,8 @@
 package com.petpulse.tracker.feature.medcard
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,8 +34,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.MedicalInformation
 import androidx.compose.material.icons.rounded.MonitorWeight
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -51,9 +57,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -68,6 +76,9 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.SymptomSeverity
+import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.model.VetDoctor
+import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
@@ -99,12 +110,15 @@ fun MedcardScreen(
     onAddPetClick: () -> Unit,
     onOpenVitalSheet: (VitalSheetType, Pet) -> Unit,
     onViewPhoto: (String) -> Unit,
+    onOpenAddVisit: (Pet, VetVisit?) -> Unit = { _, _ -> },
+    onExportPdfClick: (Pet) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: MedcardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val context = LocalContext.current
 
     var showPetPicker by remember { mutableStateOf(false) }
     var entryPendingAction by remember { mutableStateOf<TimelineEntry?>(null) }
@@ -462,12 +476,20 @@ fun MedcardScreen(
                                         )
                                     }
                                 } else {
+                                    val treatmentMarkers = remember(state.metric, state.treatmentEpisodes) {
+                                        if (state.metric == VitalsMetric.WEIGHT || state.metric == VitalsMetric.TEMPERATURE) {
+                                            state.treatmentEpisodes.map { it.startedAt to it.title }
+                                        } else {
+                                            emptyList()
+                                        }
+                                    }
                                     InteractiveVitalsChart(
                                         points = chartBundle.points,
                                         accentColor = accent.tint,
                                         unitSuffix = chartBundle.unitSuffix,
                                         valueFormatter = chartBundle.axisFormatter,
-                                        normalRange = chartBundle.normalRange
+                                        normalRange = chartBundle.normalRange,
+                                        treatmentStartEvents = treatmentMarkers
                                     )
                                 }
                             }
@@ -500,17 +522,32 @@ fun MedcardScreen(
                         }
 
                         item {
-                            GlassPrimaryButton(
-                                text = chartBundle.addButtonLabel,
-                                leadingIcon = Icons.Rounded.Add,
-                                onClick = {
-                                    haptics.tick()
-                                    onOpenVitalSheet(chartBundle.sheetType, activePet)
-                                }
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GlassPrimaryButton(
+                                    text = chartBundle.addButtonLabel,
+                                    leadingIcon = Icons.Rounded.Add,
+                                    onClick = {
+                                        haptics.tick()
+                                        onOpenVitalSheet(chartBundle.sheetType, activePet)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                GlassSecondaryButton(
+                                    text = "PDF",
+                                    leadingIcon = Icons.Rounded.PictureAsPdf,
+                                    tintColor = colors.primary,
+                                    onClick = {
+                                        haptics.tick()
+                                        onExportPdfClick(activePet)
+                                    }
+                                )
+                            }
                         }
                     }
-                } else {
+                } else if (state.mode == MedcardMode.TIMELINE) {
                     // TIMELINE MODE
                     item {
                         Row(
@@ -577,13 +614,104 @@ fun MedcardScreen(
                                     entry = entry,
                                     pet = activePet,
                                     preset = preset,
+                                    clinicsById = state.clinicsById,
+                                    doctorsById = state.doctorsById,
                                     onPhotoClick = onViewPhoto,
+                                    onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
+                                    onEditVisit = { visit -> onOpenAddVisit(activePet, visit) },
                                     onLongPress = {
                                         haptics.heavyAction()
                                         entryPendingAction = entry
                                     }
                                 )
                             }
+                        }
+                    }
+                } else {
+                    // VISITS MODE
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassPrimaryButton(
+                                text = "Новый приём",
+                                leadingIcon = Icons.Rounded.Add,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenAddVisit(activePet, null)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassSecondaryButton(
+                                text = "PDF",
+                                leadingIcon = Icons.Rounded.PictureAsPdf,
+                                tintColor = colors.primary,
+                                onClick = {
+                                    haptics.tick()
+                                    onExportPdfClick(activePet)
+                                }
+                            )
+                        }
+                    }
+
+                    if (state.visits.isEmpty()) {
+                        item {
+                            GlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = PetPulseRadii.Card
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.secondarySurface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalHospital,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "Приёмов пока нет",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Фиксируйте визиты, диагнозы, назначения, фото анализов и PDF-выписки.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(state.visits, key = { "visit_${it.uuid}" }) { visit ->
+                            val visitEntry = TimelineEntry.Visit(visit)
+                            TimelineEntryCard(
+                                entry = visitEntry,
+                                pet = activePet,
+                                preset = preset,
+                                clinicsById = state.clinicsById,
+                                doctorsById = state.doctorsById,
+                                onPhotoClick = onViewPhoto,
+                                onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
+                                onEditVisit = { onOpenAddVisit(activePet, visit) },
+                                onLongPress = {
+                                    haptics.heavyAction()
+                                    entryPendingAction = visitEntry
+                                }
+                            )
                         }
                     }
                 }
@@ -674,6 +802,7 @@ fun MedcardScreen(
                         is TimelineEntry.Temperature -> "Температура ${String.format(Locale.US, "%.1f °C", target.record.tempCelsius)}"
                         is TimelineEntry.Breathing -> "ЧДД ${target.record.breathsPerMinute}/мин"
                         is TimelineEntry.Symptom -> "Запись симптома"
+                        is TimelineEntry.Visit -> "Приём: ${target.visit.reason}"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary
@@ -892,7 +1021,11 @@ private fun TimelineEntryCard(
     entry: TimelineEntry,
     pet: Pet,
     preset: com.petpulse.tracker.core.model.SpeciesPreset,
+    clinicsById: Map<String, VetClinic> = emptyMap(),
+    doctorsById: Map<String, VetDoctor> = emptyMap(),
     onPhotoClick: (String) -> Unit,
+    onOpenPdf: (String) -> Unit = {},
+    onEditVisit: (VetVisit) -> Unit = {},
     onLongPress: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
@@ -1207,6 +1340,211 @@ private fun TimelineEntryCard(
                     }
                 }
             }
+
+            is TimelineEntry.Visit -> {
+                val visit = entry.visit
+                val clinicName = visit.clinicUuid?.let { clinicsById[it]?.name }
+                val doctorName = visit.doctorUuid?.let { doctorsById[it]?.fullName }
+                val placeText = listOfNotNull(clinicName, doctorName).joinToString(" · ")
+                val photoAttachments = remember(visit.attachmentPaths) {
+                    visit.attachmentPaths.filterNot { it.endsWith(".pdf", ignoreCase = true) }
+                }
+                val pdfAttachments = remember(visit.attachmentPaths) {
+                    visit.attachmentPaths.filter { it.endsWith(".pdf", ignoreCase = true) }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocalHospital,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = visit.reason,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = buildString {
+                                    append(formatShortDateRu(epochMillisToLocalDateTime(visit.visitedAt).toLocalDate()))
+                                    append(", ")
+                                    append(timeText)
+                                    if (placeText.isNotEmpty()) {
+                                        append(" · ")
+                                        append(placeText)
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Редактировать приём",
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .clickable { onEditVisit(visit) }
+                        )
+                    }
+
+                    if (!visit.diagnosis.isNullOrBlank()) {
+                        Text(
+                            text = "Диагноз: ${visit.diagnosis}",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textPrimary
+                        )
+                    }
+                    if (!visit.prescriptionSummary.isNullOrBlank()) {
+                        Text(
+                            text = "Назначения: ${visit.prescriptionSummary}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary
+                        )
+                    }
+
+                    val metaBadges = buildList {
+                        visit.weightGramsAtVisit?.let { add("Вес: ${WeightFormatter.formatFromGrams(it, pet.weightUnit)}") }
+                        visit.tempCelsiusAtVisit?.let { add("t: ${String.format(Locale.US, "%.1f °C", it)}") }
+                        visit.costAmount?.let { add("${String.format(Locale.US, "%.0f ₽", it)}") }
+                    }
+                    if (metaBadges.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            metaBadges.forEach { badge ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                        .background(colors.secondarySurface)
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = badge,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (photoAttachments.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            photoAttachments.forEach { path ->
+                                val file = remember(path) { File(path) }
+                                if (file.exists()) {
+                                    AsyncImage(
+                                        model = file,
+                                        contentDescription = "Фото приёма",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(58.dp)
+                                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Small))
+                                            .clickable { onPhotoClick(path) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (pdfAttachments.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            pdfAttachments.forEach { path ->
+                                val fileName = remember(path) { File(path).name.take(22) }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                        .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                                        .border(
+                                            1.dp,
+                                            colors.terracotta.copy(alpha = 0.4f),
+                                            RoundedCornerShape(PetPulseRadii.Pill)
+                                        )
+                                        .clickable { onOpenPdf(path) }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureAsPdf,
+                                        contentDescription = null,
+                                        tint = colors.terracotta,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = fileName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.terracotta
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!visit.note.isNullOrBlank()) {
+                        Text(
+                            text = visit.note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+private fun openPdfWithFileProvider(
+    context: Context,
+    path: String,
+    toastState: GlassToastState
+) {
+    val file = File(path)
+    if (!file.exists()) {
+        toastState.show("Файл PDF не найден")
+        return
+    }
+    try {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        toastState.show("Не установлено приложение для просмотра PDF")
+    } catch (_: Throwable) {
+        toastState.show("Не удалось открыть PDF-файл")
     }
 }

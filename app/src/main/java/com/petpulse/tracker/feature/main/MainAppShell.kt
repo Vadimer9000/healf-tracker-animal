@@ -1,5 +1,7 @@
 package com.petpulse.tracker.feature.main
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.Pets
@@ -39,19 +42,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.OrganicMeshBackground
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.export.backup.PetPulseBackupPayload
 import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.model.VetDoctor
+import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -61,16 +71,24 @@ import com.petpulse.tracker.core.ui.components.RadialQuickAction
 import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
 import com.petpulse.tracker.feature.care.CareScreen
+import com.petpulse.tracker.feature.care.CareSegment
 import com.petpulse.tracker.feature.care.CareViewModel
 import com.petpulse.tracker.feature.care.sheets.AddFoodProfileSheet
 import com.petpulse.tracker.feature.care.sheets.AddPreventativeSheet
 import com.petpulse.tracker.feature.care.sheets.AddTreatmentSheet
 import com.petpulse.tracker.feature.care.sheets.SkipReasonSheet
 import com.petpulse.tracker.feature.care.sheets.StartFoodTransitionSheet
+import com.petpulse.tracker.feature.clinics.ClinicsViewModel
+import com.petpulse.tracker.feature.clinics.sheets.AddEditClinicSheet
+import com.petpulse.tracker.feature.clinics.sheets.AddEditDoctorSheet
+import com.petpulse.tracker.feature.clinics.sheets.AddEditVisitSheet
+import com.petpulse.tracker.feature.clinics.sheets.CityPickerSheet
+import com.petpulse.tracker.feature.clinics.sheets.PdfExportSheet
 import com.petpulse.tracker.feature.medcard.MedcardScreen
 import com.petpulse.tracker.feature.pet.PetProfileScreen
 import com.petpulse.tracker.feature.pet.VetEmergencyCardSheet
 import com.petpulse.tracker.feature.pet.wizard.AddEditPetSheet
+import com.petpulse.tracker.feature.settings.BackupImportPreviewSheet
 import com.petpulse.tracker.feature.settings.SettingsSheet
 import com.petpulse.tracker.feature.today.PetFilterPillBar
 import com.petpulse.tracker.feature.today.TodayScreen
@@ -81,6 +99,9 @@ import com.petpulse.tracker.feature.vitals.AddWeightSheet
 import com.petpulse.tracker.feature.vitals.BreathingCounterSheet
 import com.petpulse.tracker.feature.vitals.PhotoViewerSheet
 import com.petpulse.tracker.feature.vitals.VitalSheetType
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun MainAppShell(
@@ -91,8 +112,11 @@ fun MainAppShell(
     val todayViewModel: TodayViewModel = hiltViewModel()
     val careViewModel: CareViewModel = hiltViewModel()
     val careState by careViewModel.uiState.collectAsStateWithLifecycle()
+    val clinicsViewModel: ClinicsViewModel = hiltViewModel()
+    val clinicsState by clinicsViewModel.uiState.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val context = LocalContext.current
     val toastState = rememberGlassToastState()
 
     var showQuickAddSheet by remember { mutableStateOf(false) }
@@ -113,6 +137,52 @@ fun MainAppShell(
     var showFoodSheet by remember { mutableStateOf(false) }
     var editingFoodProfile by remember { mutableStateOf<FoodProfile?>(null) }
     var showTransitionSheet by remember { mutableStateOf(false) }
+    var showClinicSheet by remember { mutableStateOf(false) }
+    var editingClinic by remember { mutableStateOf<VetClinic?>(null) }
+    var showDoctorSheet by remember { mutableStateOf(false) }
+    var editingDoctor by remember { mutableStateOf<VetDoctor?>(null) }
+    var preselectedDoctorClinicUuid by remember { mutableStateOf<String?>(null) }
+    var showVisitSheet by remember { mutableStateOf(false) }
+    var editingVisit by remember { mutableStateOf<VetVisit?>(null) }
+    var visitTargetPet by remember { mutableStateOf<Pet?>(null) }
+    var showCityPickerSheet by remember { mutableStateOf(false) }
+    var pdfExportPet by remember { mutableStateOf<Pet?>(null) }
+    var pendingBackupPayload by remember { mutableStateOf<PetPulseBackupPayload?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackup(uri, BuildConfig.VERSION_NAME) { result ->
+                result.fold(
+                    onSuccess = { summary ->
+                        toastState.show("Бэкап сохранён (${summary.petsCount} пит., ${summary.totalRecordsCount} зап.)")
+                    },
+                    onFailure = {
+                        toastState.show("Ошибка экспорта бэкапа")
+                    }
+                )
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.parseBackup(uri) { result ->
+                result.fold(
+                    onSuccess = { payload ->
+                        showSettingsSheet = false
+                        pendingBackupPayload = payload
+                    },
+                    onFailure = {
+                        toastState.show("Не удалось прочитать JSON-бэкап")
+                    }
+                )
+            }
+        }
+    }
 
     val openAddWizard: () -> Unit = {
         editingPet = null
@@ -176,6 +246,18 @@ fun MainAppShell(
                         onEditPetClick = openEditWizard,
                         onOpenEmergencyCard = { pet -> emergencyCardPet = pet },
                         onOpenVitalSheet = { sheetType, pet -> openVitalForPet(sheetType, pet) },
+                        onOpenCareModule = { module, pet ->
+                            viewModel.selectPet(pet.uuid)
+                            val targetSegment = when (module) {
+                                PetModule.MEDICATIONS -> CareSegment.TREATMENT
+                                PetModule.FOOD -> CareSegment.FOOD
+                                PetModule.VET_VISITS -> CareSegment.CLINICS
+                                else -> CareSegment.PREVENTATIVES
+                            }
+                            careViewModel.selectSegment(targetSegment)
+                            viewModel.selectTab(DockTab.CARE)
+                        },
+                        onExportPdfClick = { pet -> pdfExportPet = pet },
                         onArchivePetClick = { pet -> petPendingArchive = pet },
                         onDeletePetClick = { pet -> petPendingDelete = pet }
                     )
@@ -184,7 +266,13 @@ fun MainAppShell(
                         toastState = toastState,
                         onAddPetClick = openAddWizard,
                         onOpenVitalSheet = { sheetType, pet -> openVitalForPet(sheetType, pet) },
-                        onViewPhoto = { path -> viewingPhotoPath = path }
+                        onViewPhoto = { path -> viewingPhotoPath = path },
+                        onOpenAddVisit = { pet, visit ->
+                            visitTargetPet = pet
+                            editingVisit = visit
+                            showVisitSheet = true
+                        },
+                        onExportPdfClick = { pet -> pdfExportPet = pet }
                     )
 
                     DockTab.CARE -> CareScreen(
@@ -204,6 +292,17 @@ fun MainAppShell(
                             showFoodSheet = true
                         },
                         onOpenStartTransition = { showTransitionSheet = true },
+                        onOpenAddClinic = { clinic ->
+                            editingClinic = clinic
+                            showClinicSheet = true
+                        },
+                        onOpenAddDoctor = { doctor, clinicUuid ->
+                            editingDoctor = doctor
+                            preselectedDoctorClinicUuid = clinicUuid
+                            showDoctorSheet = true
+                        },
+                        onOpenCityPicker = { showCityPickerSheet = true },
+                        clinicsViewModel = clinicsViewModel,
                         viewModel = careViewModel
                     )
                 }
@@ -283,6 +382,18 @@ fun MainAppShell(
                         preselectedEpisodeUuid = null
                         showTreatmentSheet = true
                     }
+                },
+                onAddVisit = {
+                    showQuickAddSheet = false
+                    val target = state.activePet
+                    if (target == null) {
+                        toastState.show("Сначала добавьте питомца")
+                        openAddWizard()
+                    } else {
+                        visitTargetPet = target
+                        editingVisit = null
+                        showVisitSheet = true
+                    }
                 }
             )
 
@@ -297,6 +408,13 @@ fun MainAppShell(
                     viewModel.setSelectedCity(city)
                     toastState.show("Город сохранён: $city")
                 },
+                onExportBackupClick = {
+                    val dateSlug = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US))
+                    exportBackupLauncher.launch("petpulse_backup_$dateSlug.json")
+                },
+                onImportBackupClick = {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
                 onOpenShowcase = onOpenShowcase
             )
 
@@ -310,8 +428,16 @@ fun MainAppShell(
                 weightAnalysis = resolvedEmergencyPet?.let { state.weightAnalysesByPet[it.uuid] },
                 latestBreathing = resolvedEmergencyPet?.let { state.latestBreathingByPet[it.uuid] },
                 recentSymptoms = resolvedEmergencyPet?.let { state.recentSymptomsByPet[it.uuid].orEmpty() }.orEmpty(),
+                activeSchedules = resolvedEmergencyPet?.let { state.activeSchedulesByPet[it.uuid].orEmpty() }.orEmpty(),
+                preventatives = resolvedEmergencyPet?.let { state.preventativesByPet[it.uuid].orEmpty() }.orEmpty(),
                 onDismiss = { emergencyCardPet = null },
-                onChipCopied = { toastState.show("Номер чипа скопирован") }
+                onChipCopied = { toastState.show("Номер чипа скопирован") },
+                onExportPdfClick = resolvedEmergencyPet?.let { pet ->
+                    {
+                        emergencyCardPet = null
+                        pdfExportPet = pet
+                    }
+                }
             )
 
             // Archive confirmation sheet (no system AlertDialog)
@@ -581,6 +707,105 @@ fun MainAppShell(
                     }
                 }
             )
+
+            // Stage 5 Clinic, Doctor, Visit, CityPicker, PDF Export & Backup sheets
+            AddEditClinicSheet(
+                visible = showClinicSheet,
+                editingClinic = editingClinic,
+                defaultCity = state.userPreferences.selectedCity,
+                onDismiss = { showClinicSheet = false },
+                onSave = { clinic ->
+                    clinicsViewModel.saveClinic(clinic) {
+                        showClinicSheet = false
+                        editingClinic = null
+                        toastState.show("Клиника сохранена")
+                    }
+                }
+            )
+
+            AddEditDoctorSheet(
+                visible = showDoctorSheet,
+                editingDoctor = editingDoctor,
+                preselectedClinicUuid = preselectedDoctorClinicUuid,
+                clinics = clinicsState.clinics,
+                onDismiss = { showDoctorSheet = false },
+                onSave = { doctor ->
+                    clinicsViewModel.saveDoctor(doctor) {
+                        showDoctorSheet = false
+                        editingDoctor = null
+                        preselectedDoctorClinicUuid = null
+                        toastState.show("Врач сохранён")
+                    }
+                }
+            )
+
+            AddEditVisitSheet(
+                visible = showVisitSheet,
+                pet = visitTargetPet ?: state.activePet,
+                editingVisit = editingVisit,
+                clinics = clinicsState.clinics,
+                doctors = clinicsState.doctors,
+                episodes = careState.activeEpisodes,
+                onDismiss = { showVisitSheet = false },
+                onSave = { request ->
+                    clinicsViewModel.saveVisit(request) {
+                        showVisitSheet = false
+                        editingVisit = null
+                        toastState.show("Приём сохранён")
+                    }
+                }
+            )
+
+            CityPickerSheet(
+                visible = showCityPickerSheet,
+                currentCity = state.userPreferences.selectedCity,
+                onDismiss = { showCityPickerSheet = false },
+                onCitySelected = { city ->
+                    clinicsViewModel.setCity(city)
+                    showCityPickerSheet = false
+                    toastState.show("Город выбран: $city")
+                }
+            )
+
+            PdfExportSheet(
+                visible = pdfExportPet != null,
+                pet = pdfExportPet,
+                isGenerating = clinicsState.isGeneratingPdf,
+                onDismiss = { pdfExportPet = null },
+                onExport = { period ->
+                    val target = pdfExportPet ?: return@PdfExportSheet
+                    clinicsViewModel.generateAndSharePdf(
+                        context = context,
+                        pet = target,
+                        period = period,
+                        onSuccess = {
+                            pdfExportPet = null
+                        },
+                        onError = { msg ->
+                            toastState.show(msg)
+                        }
+                    )
+                }
+            )
+
+            BackupImportPreviewSheet(
+                payload = pendingBackupPayload,
+                onDismiss = { pendingBackupPayload = null },
+                onConfirmImport = { mode ->
+                    val payload = pendingBackupPayload ?: return@BackupImportPreviewSheet
+                    viewModel.importBackup(payload, mode, BuildConfig.VERSION_NAME) { result ->
+                        pendingBackupPayload = null
+                        result.fold(
+                            onSuccess = { summary ->
+                                toastState.show("Импортировано: ${summary.petsCount} пит., ${summary.totalRecordsCount} зап.")
+                            },
+                            onFailure = {
+                                toastState.show("Ошибка импорта бэкапа")
+                            }
+                        )
+                    }
+                }
+            )
         }
     }
 }
@@ -591,7 +816,8 @@ private fun QuickAddSheet(
     onDismiss: () -> Unit,
     onAddPet: () -> Unit,
     onOpenVital: (VitalSheetType) -> Unit,
-    onMedicationUpcoming: () -> Unit
+    onMedicationUpcoming: () -> Unit,
+    onAddVisit: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -652,6 +878,15 @@ private fun QuickAddSheet(
                 onClick = {
                     haptics.tick()
                     onMedicationUpcoming()
+                }
+            )
+            QuickAddRow(
+                icon = Icons.Rounded.LocalHospital,
+                title = "Приём врача",
+                subtitle = "Визит, диагноз, назначения, фото и PDF",
+                onClick = {
+                    haptics.tick()
+                    onAddVisit()
                 }
             )
             QuickAddRow(

@@ -22,7 +22,7 @@ object DatabaseModule {
         PetPulseDatabase::class.java,
         PetPulseDatabase.DATABASE_NAME
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
 
     @Provides
@@ -36,6 +36,10 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideCareDao(database: PetPulseDatabase): CareDao = database.careDao()
+
+    @Provides
+    @Singleton
+    fun provideClinicDao(database: PetPulseDatabase): ClinicDao = database.clinicDao()
 
     @Provides
     @Singleton
@@ -54,4 +58,10 @@ object DatabaseModule {
         careDao: CareDao,
         rescheduler: ReminderRescheduler
     ): CareRepository = CareRepositoryImpl(careDao = careDao, rescheduler = rescheduler)
+
+    @Provides
+    @Singleton
+    fun provideClinicRepository(
+        clinicDao: ClinicDao
+    ): ClinicRepository = ClinicRepositoryImpl(clinicDao = clinicDao)
 }

@@ -36,8 +36,9 @@ import javax.inject.Inject
 
 enum class CareSegment(val labelRu: String) {
     TREATMENT("Лечение"),
-    PREVENTATIVES("Прививки и уход"),
-    FOOD("Корм")
+    PREVENTATIVES("Уход"),
+    FOOD("Корм"),
+    CLINICS("Врачи")
 }
 
 @Immutable

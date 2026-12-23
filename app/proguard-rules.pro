@@ -37,9 +37,20 @@
 }
 -dontwarn androidx.room.**
 
-# Kotlinx Serialization Stage 2 models & navigation routes
+# Kotlinx Serialization Stage 2+ models, export & navigation routes
 -keep class com.petpulse.tracker.core.model.** { *; }
 -keep class com.petpulse.tracker.core.navigation.** { *; }
+-keep class com.petpulse.tracker.core.network.** { *; }
+-keep class com.petpulse.tracker.core.export.** { *; }
+
+# OkHttp & Okio
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**
+-keepnames class okhttp3.internal.publicsuffix.PublicSuffixDatabase
 
 # WorkManager & Notification receivers
 -keep class * extends androidx.work.ListenableWorker {

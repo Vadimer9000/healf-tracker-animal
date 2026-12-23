@@ -126,6 +126,7 @@ enum class SymptomTag(val labelRu: String) {
 }
 
 @Immutable
+@Serializable
 data class WeightRecord(
     val uuid: String,
     val petUuid: String,
@@ -139,6 +140,7 @@ data class WeightRecord(
 )
 
 @Immutable
+@Serializable
 data class TemperatureRecord(
     val uuid: String,
     val petUuid: String,
@@ -153,6 +155,7 @@ data class TemperatureRecord(
 )
 
 @Immutable
+@Serializable
 data class BreathingRecord(
     val uuid: String,
     val petUuid: String,
@@ -169,6 +172,7 @@ data class BreathingRecord(
 )
 
 @Immutable
+@Serializable
 data class SymptomLog(
     val uuid: String,
     val petUuid: String,

@@ -33,8 +33,17 @@ interface VitalsDao {
     @Query("SELECT * FROM weight_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getWeightById(uuid: String): WeightRecordEntity?
 
+    @Query("SELECT * FROM weight_records")
+    suspend fun getAllWeightsIncludingDeleted(): List<WeightRecordEntity>
+
     @Upsert
     suspend fun upsertWeight(entity: WeightRecordEntity)
+
+    @Upsert
+    suspend fun upsertWeights(entities: List<WeightRecordEntity>)
+
+    @Query("DELETE FROM weight_records")
+    suspend fun deleteAllWeights()
 
     @Query(
         "UPDATE weight_records SET isDeleted = :isDeleted, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -72,8 +81,17 @@ interface VitalsDao {
     @Query("SELECT * FROM temperature_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getTemperatureById(uuid: String): TemperatureRecordEntity?
 
+    @Query("SELECT * FROM temperature_records")
+    suspend fun getAllTemperaturesIncludingDeleted(): List<TemperatureRecordEntity>
+
     @Upsert
     suspend fun upsertTemperature(entity: TemperatureRecordEntity)
+
+    @Upsert
+    suspend fun upsertTemperatures(entities: List<TemperatureRecordEntity>)
+
+    @Query("DELETE FROM temperature_records")
+    suspend fun deleteAllTemperatures()
 
     @Query(
         "UPDATE temperature_records SET isDeleted = :isDeleted, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -104,8 +122,17 @@ interface VitalsDao {
     @Query("SELECT * FROM breathing_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getBreathingById(uuid: String): BreathingRecordEntity?
 
+    @Query("SELECT * FROM breathing_records")
+    suspend fun getAllBreathingsIncludingDeleted(): List<BreathingRecordEntity>
+
     @Upsert
     suspend fun upsertBreathing(entity: BreathingRecordEntity)
+
+    @Upsert
+    suspend fun upsertBreathings(entities: List<BreathingRecordEntity>)
+
+    @Query("DELETE FROM breathing_records")
+    suspend fun deleteAllBreathings()
 
     @Query(
         "UPDATE breathing_records SET isDeleted = :isDeleted, updatedAt = :updatedAt, syncStatus = :syncStatus " +
@@ -136,8 +163,17 @@ interface VitalsDao {
     @Query("SELECT * FROM symptom_logs WHERE uuid = :uuid LIMIT 1")
     suspend fun getSymptomById(uuid: String): SymptomLogEntity?
 
+    @Query("SELECT * FROM symptom_logs")
+    suspend fun getAllSymptomsIncludingDeleted(): List<SymptomLogEntity>
+
     @Upsert
     suspend fun upsertSymptom(entity: SymptomLogEntity)
+
+    @Upsert
+    suspend fun upsertSymptoms(entities: List<SymptomLogEntity>)
+
+    @Query("DELETE FROM symptom_logs")
+    suspend fun deleteAllSymptoms()
 
     @Query(
         "UPDATE symptom_logs SET isDeleted = :isDeleted, updatedAt = :updatedAt, syncStatus = :syncStatus " +
