@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -156,7 +158,9 @@ fun GlassInputField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     maxLines: Int = if (singleLine) 1 else 3,
-    isError: Boolean = false
+    isError: Boolean = false,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
 ) {
     val colors = PetPulseTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
@@ -193,6 +197,8 @@ fun GlassInputField(
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
                 singleLine = singleLine,
                 maxLines = maxLines,
+                visualTransformation = visualTransformation,
+                keyboardOptions = keyboardOptions,
                 cursorBrush = SolidColor(colors.primary),
                 modifier = Modifier.fillMaxWidth()
             )

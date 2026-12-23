@@ -1,0 +1,368 @@
+package com.petpulse.tracker.core.network.api
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * Pure Kotlin API models, error parser and URL normalizer (zero Android dependencies).
+ */
+object ApiJson {
+    val instance: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+}
+
+sealed interface ApiResult<out T> {
+    data class Success<T>(val data: T) : ApiResult<T>
+    data class Error(
+        val httpCode: Int?,
+        val errorCode: String,
+        val message: String
+    ) : ApiResult<Nothing> {
+        val isPremiumRequired: Boolean
+            get() = errorCode == ApiErrorCodes.PREMIUM_REQUIRED || httpCode == 403 && errorCode == ApiErrorCodes.PREMIUM_REQUIRED
+
+        val isAiQuotaExceeded: Boolean
+            get() = errorCode == ApiErrorCodes.AI_QUOTA_EXCEEDED
+
+        val isAiNotConfigured: Boolean
+            get() = errorCode == ApiErrorCodes.AI_NOT_CONFIGURED
+
+        val isTokenRevoked: Boolean
+            get() = errorCode == ApiErrorCodes.TOKEN_REVOKED
+
+        val isUnauthorized: Boolean
+            get() = httpCode == 401
+
+        val isNetworkError: Boolean
+            get() = httpCode == null
+    }
+}
+
+object ApiErrorCodes {
+    const val PREMIUM_REQUIRED = "PREMIUM_REQUIRED"
+    const val AI_QUOTA_EXCEEDED = "AI_QUOTA_EXCEEDED"
+    const val AI_NOT_CONFIGURED = "AI_NOT_CONFIGURED"
+    const val TOKEN_REVOKED = "TOKEN_REVOKED"
+    const val UNAUTHORIZED = "UNAUTHORIZED"
+    const val INVALID_TOKEN = "INVALID_TOKEN"
+    const val TOKEN_EXPIRED = "TOKEN_EXPIRED"
+    const val INVALID_CREDENTIALS = "INVALID_CREDENTIALS"
+    const val EMAIL_ALREADY_EXISTS = "EMAIL_ALREADY_EXISTS"
+    const val INVITE_ALREADY_USED = "INVITE_ALREADY_USED"
+    const val INVITE_EXPIRED = "INVITE_EXPIRED"
+    const val INVITE_NOT_FOUND = "INVITE_NOT_FOUND"
+    const val OWNER_CANNOT_LEAVE = "OWNER_CANNOT_LEAVE"
+    const val FILE_NOT_FOUND = "FILE_NOT_FOUND"
+    const val FILE_TOO_LARGE = "FILE_TOO_LARGE"
+    const val NETWORK_TIMEOUT = "NETWORK_TIMEOUT"
+    const val NETWORK_ERROR = "NETWORK_ERROR"
+    const val INVALID_BASE_URL = "INVALID_BASE_URL"
+    const val PARSE_ERROR = "PARSE_ERROR"
+    const val HTTP_ERROR = "HTTP_ERROR"
+}
+
+@Serializable
+data class ApiErrorBody(
+    val code: String? = null,
+    val message: String? = null
+)
+
+object ApiErrorParser {
+    fun parse(httpCode: Int, rawBody: String?): ApiResult.Error {
+        val parsed = rawBody?.takeIf { it.isNotBlank() }?.let { body ->
+            runCatching { ApiJson.instance.decodeFromString(ApiErrorBody.serializer(), body) }.getOrNull()
+        }
+        val code = parsed?.code?.takeIf { it.isNotBlank() } ?: defaultCodeForHttp(httpCode)
+        val message = parsed?.message?.takeIf { it.isNotBlank() } ?: defaultMessageForCode(code, httpCode)
+        return ApiResult.Error(httpCode = httpCode, errorCode = code, message = message)
+    }
+
+    private fun defaultCodeForHttp(httpCode: Int): String = when (httpCode) {
+        401 -> ApiErrorCodes.UNAUTHORIZED
+        403 -> ApiErrorCodes.PREMIUM_REQUIRED
+        413 -> ApiErrorCodes.FILE_TOO_LARGE
+        429 -> ApiErrorCodes.AI_QUOTA_EXCEEDED
+        503 -> ApiErrorCodes.AI_NOT_CONFIGURED
+        else -> ApiErrorCodes.HTTP_ERROR
+    }
+
+    fun defaultMessageForCode(code: String, httpCode: Int?): String = when (code) {
+        ApiErrorCodes.PREMIUM_REQUIRED -> "Функция доступна в Premium-подписке"
+        ApiErrorCodes.AI_QUOTA_EXCEEDED -> "Месячная квота ИИ-запросов исчерпана"
+        ApiErrorCodes.AI_NOT_CONFIGURED -> "ИИ-сервис пока не настроен на сервере"
+        ApiErrorCodes.TOKEN_REVOKED -> "Сессия истекла. Войдите снова."
+        ApiErrorCodes.INVALID_CREDENTIALS -> "Неверный email или пароль"
+        ApiErrorCodes.EMAIL_ALREADY_EXISTS -> "Аккаунт с таким email уже существует"
+        ApiErrorCodes.INVITE_EXPIRED -> "Срок действия кода истёк (24 ч)"
+        ApiErrorCodes.INVITE_ALREADY_USED -> "Этот код приглашения уже использован"
+        ApiErrorCodes.OWNER_CANNOT_LEAVE -> "Владелец не может покинуть семью с другими участниками"
+        ApiErrorCodes.NETWORK_TIMEOUT -> "Превышено время ожидания ответа сервера"
+        ApiErrorCodes.INVALID_BASE_URL -> "Укажите корректный адрес сервера (http:// или https://)"
+        ApiErrorCodes.NETWORK_ERROR -> "Нет связи с сервером"
+        else -> if (httpCode != null) "Ошибка сервера (HTTP $httpCode)" else "Ошибка сети"
+    }
+}
+
+object ServerUrlNormalizer {
+    /**
+     * Normalizes a server base URL by trimming whitespace, removing trailing slashes,
+     * and validating http:// or https:// scheme with a non-empty host.
+     */
+    fun normalize(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return null
+        }
+        val withoutTrailingSlashes = trimmed.trimEnd('/')
+        val schemeEnd = withoutTrailingSlashes.indexOf("://")
+        if (schemeEnd < 0) return null
+        val remainder = withoutTrailingSlashes.substring(schemeEnd + 3)
+        if (remainder.isBlank() || remainder.contains(' ')) return null
+        val hostPart = remainder.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (hostPart.isBlank()) return null
+        return withoutTrailingSlashes
+    }
+}
+
+// --- Health ---
+
+@Serializable
+data class HealthResponse(
+    val status: String,
+    val db: String,
+    val serverTime: Long
+)
+
+@Serializable
+data class StatusResponse(
+    val status: String
+)
+
+// --- Auth & User ---
+
+@Serializable
+data class RegisterRequest(
+    val email: String,
+    val password: String,
+    val displayName: String,
+    val householdName: String? = null
+)
+
+@Serializable
+data class LoginRequest(
+    val email: String,
+    val password: String
+)
+
+@Serializable
+data class RefreshRequest(
+    val refreshToken: String
+)
+
+@Serializable
+data class LogoutRequest(
+    val refreshToken: String
+)
+
+@Serializable
+data class PremiumStatusDto(
+    val isPremium: Boolean = false,
+    val hasOwnPremium: Boolean = false,
+    val inheritedFromHouseholdOwner: Boolean = false,
+    val premiumUntil: Long? = null,
+    val aiQuotaLimit: Int = 0,
+    val aiQuotaUsedThisMonth: Int = 0,
+    val aiQuotaRemaining: Int = 0,
+    val quotaScope: String = "USER"
+)
+
+@Serializable
+data class HouseholdMemberDto(
+    val id: String,
+    val displayName: String,
+    val email: String,
+    val isOwner: Boolean = false
+)
+
+@Serializable
+data class HouseholdSummaryDto(
+    val id: String,
+    val name: String,
+    val ownerUserId: String,
+    val members: List<HouseholdMemberDto> = emptyList(),
+    val activeInviteCode: String? = null,
+    val activeInviteExpiresAt: Long? = null
+)
+
+@Serializable
+data class UserProfileDto(
+    val id: String,
+    val email: String,
+    val displayName: String,
+    val householdId: String,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val isPremium: Boolean = false,
+    val premiumUntil: Long? = null,
+    val aiQuotaLimit: Int = 0,
+    val aiQuotaUsedThisMonth: Int = 0,
+    val aiQuotaRemaining: Int = 0,
+    val premiumStatus: PremiumStatusDto? = null,
+    val household: HouseholdSummaryDto? = null
+)
+
+@Serializable
+data class AuthTokensResponse(
+    val accessToken: String,
+    val refreshToken: String,
+    val tokenType: String = "bearer",
+    val expiresInSeconds: Long = 3600L,
+    val user: UserProfileDto
+)
+
+// --- Households ---
+
+@Serializable
+data class HouseholdInviteResponse(
+    val code: String,
+    val householdId: String,
+    val expiresAt: Long
+)
+
+@Serializable
+data class HouseholdJoinRequest(
+    val code: String
+)
+
+// --- Delta-Sync ---
+
+@Serializable
+data class SyncChangeItemDto(
+    val entityType: String,
+    val uuid: String,
+    val updatedAt: Long,
+    val isDeleted: Boolean = false,
+    val payload: JsonObject,
+    val serverModifiedAt: Long? = null
+)
+
+@Serializable
+data class SyncRequestDto(
+    val sinceServerTs: Long = 0L,
+    val changes: List<SyncChangeItemDto> = emptyList()
+)
+
+@Serializable
+data class SyncResponseDto(
+    val serverTime: Long,
+    val acceptedUuids: List<String> = emptyList(),
+    val changes: List<SyncChangeItemDto> = emptyList()
+)
+
+// --- Files ---
+
+@Serializable
+data class FileUploadResponseDto(
+    val fileId: String,
+    val sha256: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val originalName: String,
+    val deduplicated: Boolean = false,
+    val createdAt: Long = 0L
+)
+
+// --- AI ---
+
+@Serializable
+data class PetContextDto(
+    val name: String? = null,
+    val species: String = "CUSTOM",
+    val customSpeciesName: String? = null,
+    val breed: String? = null,
+    val sex: String? = null,
+    val isNeutered: Boolean? = null,
+    val ageText: String? = null,
+    val weightGrams: Float? = null,
+    val allergies: String? = null,
+    val chronicConditions: String? = null,
+    val currentMedications: List<String> = emptyList(),
+    val notes: String? = null
+)
+
+@Serializable
+data class LabParameterDto(
+    val name: String,
+    val value: String,
+    val unit: String? = null,
+    val referenceRange: String? = null,
+    val status: String = "UNKNOWN",
+    val comment: String? = null
+)
+
+@Serializable
+data class ProposedMedicationDraftDto(
+    val medicationName: String,
+    val dosageValue: Float,
+    val dosageUnitName: String,
+    val dosageDisplay: String,
+    val route: String = "ORAL",
+    val pattern: String = "DAILY_FIXED_TIMES",
+    val timesOfDayMinutes: List<Int> = emptyList(),
+    val intervalHours: Int? = null,
+    val intervalDays: Int? = null,
+    val durationDays: Int? = null,
+    val priority: String = "REGULAR",
+    val instructions: String? = null
+)
+
+@Serializable
+data class SpeciesRiskDto(
+    val severity: String = "WARNING",
+    val title: String,
+    val detail: String
+)
+
+@Serializable
+data class AnalyzeDocumentResponseDto(
+    val documentType: String = "OTHER",
+    val summary: String = "",
+    val diagnosis: String? = null,
+    val labParameters: List<LabParameterDto> = emptyList(),
+    val proposedMedications: List<ProposedMedicationDraftDto> = emptyList(),
+    val speciesRisks: List<SpeciesRiskDto> = emptyList(),
+    val watchFor48h: List<String> = emptyList(),
+    val questionsForVet: List<String> = emptyList(),
+    val disclaimer: String = "",
+    val quotaRemaining: Int = 0
+)
+
+@Serializable
+data class AnamnesisRequestDto(
+    val pet: PetContextDto,
+    val periodDays: Int = 30,
+    val weightSummary: String? = null,
+    val temperatureSummary: String? = null,
+    val breathingSummary: String? = null,
+    val symptoms: List<String> = emptyList(),
+    val medications: List<String> = emptyList(),
+    val foodSummary: String? = null,
+    val recentVisits: List<String> = emptyList(),
+    val ownerQuestion: String? = null
+)
+
+@Serializable
+data class AnamnesisResponseDto(
+    val clinicalSummary: String = "",
+    val keyTrends: List<String> = emptyList(),
+    val redFlags: List<String> = emptyList(),
+    val questionsForVet: List<String> = emptyList(),
+    val disclaimer: String = "",
+    val quotaRemaining: Int = 0
+)

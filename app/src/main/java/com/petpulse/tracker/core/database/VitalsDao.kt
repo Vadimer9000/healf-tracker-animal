@@ -185,4 +185,29 @@ interface VitalsDao {
         updatedAt: Long,
         syncStatus: SyncStatus
     )
+
+    // --- Sync helpers ---
+    @Query("SELECT * FROM weight_records WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingWeights(): List<WeightRecordEntity>
+
+    @Query("UPDATE weight_records SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markWeightsSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM temperature_records WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingTemperatures(): List<TemperatureRecordEntity>
+
+    @Query("UPDATE temperature_records SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markTemperaturesSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM breathing_records WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingBreathings(): List<BreathingRecordEntity>
+
+    @Query("UPDATE breathing_records SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markBreathingsSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM symptom_logs WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingSymptoms(): List<SymptomLogEntity>
+
+    @Query("UPDATE symptom_logs SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markSymptomsSynced(uuids: List<String>)
 }

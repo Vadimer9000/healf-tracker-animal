@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bloodtype
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -62,6 +63,7 @@ import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.feature.vitals.breathingStatusBg
 import com.petpulse.tracker.feature.vitals.breathingStatusText
@@ -88,7 +90,8 @@ fun VetEmergencyCardSheet(
     preventatives: List<PreventativeRecord> = emptyList(),
     onDismiss: () -> Unit,
     onChipCopied: () -> Unit,
-    onExportPdfClick: (() -> Unit)? = null
+    onExportPdfClick: (() -> Unit)? = null,
+    onOpenAiAnamnesis: (() -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -601,6 +604,19 @@ fun VetEmergencyCardSheet(
                         )
                     }
                 }
+            }
+
+            if (onOpenAiAnamnesis != null) {
+                GlassSecondaryButton(
+                    text = "Собрать ИИ-анамнез",
+                    leadingIcon = Icons.Rounded.AutoAwesome,
+                    tintColor = colors.honeyText,
+                    onClick = {
+                        haptics.confirm()
+                        onOpenAiAnamnesis()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             if (onExportPdfClick != null) {

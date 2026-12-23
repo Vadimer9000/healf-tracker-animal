@@ -340,4 +340,44 @@ interface CareDao {
         updatedAt: Long,
         syncStatus: SyncStatus
     )
+
+    // --- Sync helpers ---
+    @Query("SELECT * FROM treatment_episodes WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingEpisodes(): List<TreatmentEpisodeEntity>
+
+    @Query("UPDATE treatment_episodes SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markEpisodesSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM medication_schedules WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingMedicationSchedules(): List<MedicationScheduleEntity>
+
+    @Query("UPDATE medication_schedules SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markMedicationSchedulesSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM preventative_records WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingPreventatives(): List<PreventativeRecordEntity>
+
+    @Query("UPDATE preventative_records SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markPreventativesSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM food_profiles WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingFoodProfiles(): List<FoodProfileEntity>
+
+    @Query("UPDATE food_profiles SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markFoodProfilesSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM food_transitions WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingFoodTransitions(): List<FoodTransitionEntity>
+
+    @Query("UPDATE food_transitions SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markFoodTransitionsSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM task_action_logs WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingTaskActionLogs(): List<TaskActionLogEntity>
+
+    @Query("UPDATE task_action_logs SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markTaskActionLogsSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM task_action_logs WHERE uuid = :uuid LIMIT 1")
+    suspend fun getTaskActionLogById(uuid: String): TaskActionLogEntity?
 }

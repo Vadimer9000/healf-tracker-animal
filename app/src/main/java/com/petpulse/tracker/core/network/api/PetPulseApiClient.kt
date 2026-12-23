@@ -1,0 +1,503 @@
+package com.petpulse.tracker.core.network.api
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class AiUploadFile(
+    val file: File,
+    val mimeType: String,
+    val fileName: String = file.name
+)
+
+@Singleton
+class PetPulseApiClient @Inject constructor(
+    private val sessionStore: AccountSessionStore
+) {
+    private val refreshMutex = Mutex()
+
+    private val defaultClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val aiClient: OkHttpClient by lazy {
+        defaultClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    suspend fun checkHealth(rawBaseUrl: String): ApiResult<HealthResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = ServerUrlNormalizer.normalize(rawBaseUrl)
+            ?: return@withContext invalidUrlError()
+        val request = Request.Builder()
+            .url("$baseUrl/health")
+            .get()
+            .build()
+        executeJson(defaultClient, request, HealthResponse.serializer())
+    }
+
+    suspend fun register(
+        email: String,
+        password: String,
+        displayName: String,
+        householdName: String? = null
+    ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrlOrNull() ?: return@withContext invalidUrlError()
+        val body = ApiJson.instance.encodeToString(
+            RegisterRequest.serializer(),
+            RegisterRequest(
+                email = email.trim(),
+                password = password,
+                displayName = displayName.trim(),
+                householdName = householdName?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url("$baseUrl/v1/auth/register")
+            .post(body)
+            .build()
+        val result = executeJson(defaultClient, request, AuthTokensResponse.serializer())
+        if (result is ApiResult.Success) {
+            sessionStore.saveAuthResponse(result.data)
+        }
+        result
+    }
+
+    suspend fun login(
+        email: String,
+        password: String
+    ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrlOrNull() ?: return@withContext invalidUrlError()
+        val body = ApiJson.instance.encodeToString(
+            LoginRequest.serializer(),
+            LoginRequest(email = email.trim(), password = password)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url("$baseUrl/v1/auth/login")
+            .post(body)
+            .build()
+        val result = executeJson(defaultClient, request, AuthTokensResponse.serializer())
+        if (result is ApiResult.Success) {
+            sessionStore.saveAuthResponse(result.data)
+        }
+        result
+    }
+
+    suspend fun logout(): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val session = sessionStore.current()
+        val baseUrl = ServerUrlNormalizer.normalize(session.serverBaseUrl)
+        val refresh = session.refreshToken
+        val result = if (baseUrl != null && refresh.isNotBlank()) {
+            val body = ApiJson.instance.encodeToString(
+                LogoutRequest.serializer(),
+                LogoutRequest(refreshToken = refresh)
+            ).toRequestBody(JSON_MEDIA_TYPE)
+            val request = Request.Builder()
+                .url("$baseUrl/v1/auth/logout")
+                .post(body)
+                .build()
+            executeJson(defaultClient, request, StatusResponse.serializer())
+        } else {
+            ApiResult.Success(StatusResponse("ok"))
+        }
+        sessionStore.clearAuthKeepingServerUrl()
+        result
+    }
+
+    suspend fun getMe(): ApiResult<UserProfileDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/me",
+            serializer = UserProfileDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateUserProfile(result.data)
+        }
+        result
+    }
+
+    suspend fun getCurrentHousehold(): ApiResult<HouseholdSummaryDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/households/current",
+            serializer = HouseholdSummaryDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateHouseholdSummary(result.data)
+        } else if (result is ApiResult.Error && result.isPremiumRequired) {
+            sessionStore.setPremiumDenied()
+        }
+        result
+    }
+
+    suspend fun createInvite(): ApiResult<HouseholdInviteResponse> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/households/invite",
+            serializer = HouseholdInviteResponse.serializer(),
+            requestBuilder = { url ->
+                Request.Builder().url(url).post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            }
+        )
+        if (result is ApiResult.Error && result.isPremiumRequired) {
+            sessionStore.setPremiumDenied()
+        }
+        result
+    }
+
+    suspend fun joinHousehold(code: String): ApiResult<HouseholdSummaryDto> = withContext(Dispatchers.IO) {
+        val payload = ApiJson.instance.encodeToString(
+            HouseholdJoinRequest.serializer(),
+            HouseholdJoinRequest(code = code.trim().uppercase())
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/households/join",
+            serializer = HouseholdSummaryDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(payload) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateHouseholdSummary(result.data)
+            sessionStore.resetSyncCursor()
+        }
+        result
+    }
+
+    suspend fun leaveHousehold(): ApiResult<HouseholdSummaryDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/households/leave",
+            serializer = HouseholdSummaryDto.serializer(),
+            requestBuilder = { url ->
+                Request.Builder().url(url).post("{}".toRequestBody(JSON_MEDIA_TYPE))
+            }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateHouseholdSummary(result.data)
+            sessionStore.resetSyncCursor()
+        } else if (result is ApiResult.Error && result.isPremiumRequired) {
+            sessionStore.setPremiumDenied()
+        }
+        result
+    }
+
+    suspend fun sync(requestPayload: SyncRequestDto): ApiResult<SyncResponseDto> = withContext(Dispatchers.IO) {
+        val bodyJson = ApiJson.instance.encodeToString(SyncRequestDto.serializer(), requestPayload)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/sync",
+            serializer = SyncResponseDto.serializer(),
+            requestBuilder = { url ->
+                Request.Builder().url(url).post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            }
+        )
+        if (result is ApiResult.Error && result.isPremiumRequired) {
+            sessionStore.setPremiumDenied()
+        }
+        result
+    }
+
+    suspend fun uploadFile(file: File, mimeType: String): ApiResult<FileUploadResponseDto> =
+        withContext(Dispatchers.IO) {
+            val result = executeAuthorizedJson(
+                client = defaultClient,
+                path = "/v1/files",
+                serializer = FileUploadResponseDto.serializer(),
+                requestBuilder = { url ->
+                    val multipart = MultipartBody.Builder()
+                        .setType(MultipartBody.FORM)
+                        .addFormDataPart(
+                            "file",
+                            file.name,
+                            file.asRequestBody(mimeType.toMediaType())
+                        )
+                        .build()
+                    Request.Builder().url(url).post(multipart)
+                }
+            )
+            if (result is ApiResult.Error && result.isPremiumRequired) {
+                sessionStore.setPremiumDenied()
+            }
+            result
+        }
+
+    suspend fun downloadFile(fileId: String, destFile: File): ApiResult<File> =
+        withContext(Dispatchers.IO) {
+            val session = sessionStore.current()
+            val baseUrl = ServerUrlNormalizer.normalize(session.serverBaseUrl)
+                ?: return@withContext invalidUrlError()
+            if (session.accessToken.isBlank()) {
+                return@withContext ApiResult.Error(401, ApiErrorCodes.UNAUTHORIZED, "Требуется вход в аккаунт")
+            }
+
+            val firstAttempt = executeDownload(baseUrl, fileId, destFile, session.accessToken)
+            if (firstAttempt is ApiResult.Error && firstAttempt.httpCode == 401) {
+                return@withContext when (val refreshed = refreshAccessTokenLocked(session.accessToken)) {
+                    is ApiResult.Success -> {
+                        val retryAttempt = executeDownload(baseUrl, fileId, destFile, refreshed.data)
+                        if (retryAttempt is ApiResult.Error && retryAttempt.isPremiumRequired) {
+                            sessionStore.setPremiumDenied()
+                        }
+                        retryAttempt
+                    }
+                    is ApiResult.Error -> refreshed
+                }
+            }
+            if (firstAttempt is ApiResult.Error && firstAttempt.isPremiumRequired) {
+                sessionStore.setPremiumDenied()
+            }
+            firstAttempt
+        }
+
+    suspend fun analyzeDocument(
+        petContextJson: String,
+        files: List<AiUploadFile>
+    ): ApiResult<AnalyzeDocumentResponseDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = aiClient,
+            path = "/v1/ai/analyze-document",
+            serializer = AnalyzeDocumentResponseDto.serializer(),
+            requestBuilder = { url ->
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("petContextJson", petContextJson)
+                files.forEach { upload ->
+                    multipart.addFormDataPart(
+                        "files",
+                        upload.fileName,
+                        upload.file.asRequestBody(upload.mimeType.toMediaType())
+                    )
+                }
+                Request.Builder().url(url).post(multipart.build())
+            }
+        )
+        when (result) {
+            is ApiResult.Success -> sessionStore.updateAiQuotaRemaining(result.data.quotaRemaining)
+            is ApiResult.Error -> {
+                if (result.isPremiumRequired) sessionStore.setPremiumDenied()
+                if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
+            }
+        }
+        result
+    }
+
+    suspend fun generateAnamnesis(
+        requestPayload: AnamnesisRequestDto
+    ): ApiResult<AnamnesisResponseDto> = withContext(Dispatchers.IO) {
+        val bodyJson = ApiJson.instance.encodeToString(AnamnesisRequestDto.serializer(), requestPayload)
+        val result = executeAuthorizedJson(
+            client = aiClient,
+            path = "/v1/ai/anamnesis",
+            serializer = AnamnesisResponseDto.serializer(),
+            requestBuilder = { url ->
+                Request.Builder().url(url).post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            }
+        )
+        when (result) {
+            is ApiResult.Success -> sessionStore.updateAiQuotaRemaining(result.data.quotaRemaining)
+            is ApiResult.Error -> {
+                if (result.isPremiumRequired) sessionStore.setPremiumDenied()
+                if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
+            }
+        }
+        result
+    }
+
+    private suspend fun <T> executeAuthorizedJson(
+        client: OkHttpClient,
+        path: String,
+        serializer: KSerializer<T>,
+        requestBuilder: (url: String) -> Request.Builder
+    ): ApiResult<T> {
+        val session = sessionStore.current()
+        val baseUrl = ServerUrlNormalizer.normalize(session.serverBaseUrl)
+            ?: return invalidUrlError()
+        val token = session.accessToken
+        if (token.isBlank()) {
+            return ApiResult.Error(401, ApiErrorCodes.UNAUTHORIZED, "Требуется вход в аккаунт")
+        }
+
+        val fullUrl = "$baseUrl$path"
+        val firstRequest = requestBuilder(fullUrl)
+            .header("Authorization", "Bearer $token")
+            .build()
+        val firstResult = executeJson(client, firstRequest, serializer)
+        if (firstResult is ApiResult.Error && firstResult.httpCode == 401 && !firstResult.isTokenRevoked) {
+            return when (val refreshed = refreshAccessTokenLocked(token)) {
+                is ApiResult.Success -> {
+                    val retryRequest = requestBuilder(fullUrl)
+                        .header("Authorization", "Bearer ${refreshed.data}")
+                        .build()
+                    executeJson(client, retryRequest, serializer)
+                }
+                is ApiResult.Error -> refreshed
+            }
+        }
+        return firstResult
+    }
+
+    private suspend fun refreshAccessTokenLocked(failedAccessToken: String): ApiResult<String> =
+        refreshMutex.withLock {
+            val latestSession = sessionStore.current()
+            // Another coroutine may have already rotated tokens while we waited on the mutex.
+            if (latestSession.accessToken.isNotBlank() && latestSession.accessToken != failedAccessToken) {
+                return@withLock ApiResult.Success(latestSession.accessToken)
+            }
+            val baseUrl = ServerUrlNormalizer.normalize(latestSession.serverBaseUrl)
+                ?: return@withLock invalidUrlError()
+            val refreshToken = latestSession.refreshToken
+            if (refreshToken.isBlank()) {
+                sessionStore.clearTokensOnly()
+                return@withLock ApiResult.Error(
+                    401,
+                    ApiErrorCodes.TOKEN_REVOKED,
+                    ApiErrorParser.defaultMessageForCode(ApiErrorCodes.TOKEN_REVOKED, 401)
+                )
+            }
+
+            val body = ApiJson.instance.encodeToString(
+                RefreshRequest.serializer(),
+                RefreshRequest(refreshToken = refreshToken)
+            ).toRequestBody(JSON_MEDIA_TYPE)
+            val request = Request.Builder()
+                .url("$baseUrl/v1/auth/refresh")
+                .post(body)
+                .build()
+
+            when (val response = executeJson(defaultClient, request, AuthTokensResponse.serializer())) {
+                is ApiResult.Success -> {
+                    sessionStore.saveAuthResponse(response.data)
+                    ApiResult.Success(response.data.accessToken)
+                }
+
+                is ApiResult.Error -> {
+                    if (response.isTokenRevoked || response.httpCode == 401) {
+                        // Clear tokens only, leaving local Room data intact.
+                        sessionStore.clearTokensOnly()
+                    }
+                    response
+                }
+            }
+        }
+
+    private fun <T> executeJson(
+        client: OkHttpClient,
+        request: Request,
+        serializer: KSerializer<T>
+    ): ApiResult<T> {
+        return try {
+            client.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return ApiErrorParser.parse(response.code, rawBody)
+                }
+                val parsed = ApiJson.instance.decodeFromString(serializer, rawBody)
+                ApiResult.Success(parsed)
+            }
+        } catch (_: SocketTimeoutException) {
+            ApiResult.Error(
+                httpCode = null,
+                errorCode = ApiErrorCodes.NETWORK_TIMEOUT,
+                message = ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_TIMEOUT, null)
+            )
+        } catch (e: IOException) {
+            ApiResult.Error(
+                httpCode = null,
+                errorCode = ApiErrorCodes.NETWORK_ERROR,
+                message = e.message?.takeIf { it.isNotBlank() }
+                    ?: ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_ERROR, null)
+            )
+        } catch (e: Exception) {
+            ApiResult.Error(
+                httpCode = null,
+                errorCode = ApiErrorCodes.PARSE_ERROR,
+                message = e.message?.takeIf { it.isNotBlank() } ?: "Ошибка обработки ответа сервера"
+            )
+        }
+    }
+
+    private fun executeDownload(
+        baseUrl: String,
+        fileId: String,
+        destFile: File,
+        accessToken: String
+    ): ApiResult<File> {
+        val request = Request.Builder()
+            .url("$baseUrl/v1/files/$fileId")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        return try {
+            defaultClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return ApiErrorParser.parse(response.code, response.body?.string())
+                }
+                val body = response.body
+                    ?: return ApiResult.Error(response.code, ApiErrorCodes.PARSE_ERROR, "Пустой ответ файла")
+                destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                if (destFile.exists()) destFile.delete()
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+                ApiResult.Success(destFile)
+            }
+        } catch (_: SocketTimeoutException) {
+            ApiResult.Error(
+                httpCode = null,
+                errorCode = ApiErrorCodes.NETWORK_TIMEOUT,
+                message = ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_TIMEOUT, null)
+            )
+        } catch (e: IOException) {
+            ApiResult.Error(
+                httpCode = null,
+                errorCode = ApiErrorCodes.NETWORK_ERROR,
+                message = e.message?.takeIf { it.isNotBlank() }
+                    ?: ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_ERROR, null)
+            )
+        }
+    }
+
+    private suspend fun currentBaseUrlOrNull(): String? =
+        ServerUrlNormalizer.normalize(sessionStore.current().serverBaseUrl)
+
+    private fun invalidUrlError(): ApiResult.Error = ApiResult.Error(
+        httpCode = null,
+        errorCode = ApiErrorCodes.INVALID_BASE_URL,
+        message = ApiErrorParser.defaultMessageForCode(ApiErrorCodes.INVALID_BASE_URL, null)
+    )
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+}

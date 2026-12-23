@@ -1,0 +1,90 @@
+package com.petpulse.tracker.core.network.api
+
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Lightweight AES-GCM wrapper backed by Android Keystore with a safe non-crashing fallback
+ * for devices with broken Keystore implementations.
+ */
+@Singleton
+class TokenCrypto @Inject constructor() {
+
+    fun encrypt(plainText: String): String {
+        if (plainText.isEmpty()) return ""
+        return runCatching {
+            val key = getOrCreateKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + cipherBytes.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
+            PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
+        }.getOrElse {
+            PREFIX_FALLBACK + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        }
+    }
+
+    fun decrypt(storedValue: String): String {
+        if (storedValue.isEmpty()) return ""
+        return when {
+            storedValue.startsWith(PREFIX_ENC) -> runCatching {
+                val combined = Base64.decode(storedValue.removePrefix(PREFIX_ENC), Base64.NO_WRAP)
+                if (combined.size < 2) return ""
+                val ivLength = combined[0].toInt() and 0xFF
+                if (ivLength <= 0 || 1 + ivLength >= combined.size) return ""
+                val iv = combined.copyOfRange(1, 1 + ivLength)
+                val cipherBytes = combined.copyOfRange(1 + ivLength, combined.size)
+                val key = getOrCreateKey()
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+            }.getOrDefault("")
+
+            storedValue.startsWith(PREFIX_FALLBACK) -> runCatching {
+                val decoded = Base64.decode(storedValue.removePrefix(PREFIX_FALLBACK), Base64.NO_WRAP)
+                String(decoded, Charsets.UTF_8)
+            }.getOrDefault("")
+
+            else -> storedValue
+        }
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "petpulse_auth_tokens_v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+        private const val PREFIX_ENC = "enc1:"
+        private const val PREFIX_FALLBACK = "b64:"
+    }
+}

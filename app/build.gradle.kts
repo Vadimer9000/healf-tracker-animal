@@ -53,6 +53,7 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        buildConfigField("String", "DEFAULT_API_BASE_URL", "\"\"")
     }
 
     signingConfigs {

@@ -33,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Notifications
@@ -80,6 +82,9 @@ fun SettingsSheet(
     onThemeModeChange: (ThemeMode) -> Unit,
     onHandednessChange: (HandednessMode) -> Unit,
     onCitySelected: (String) -> Unit,
+    cloudStatusLabel: String = "Локальный режим · вход не требуется",
+    isCloudActive: Boolean = false,
+    onOpenAccountClick: () -> Unit = {},
     onExportBackupClick: () -> Unit = {},
     onImportBackupClick: () -> Unit = {},
     onOpenShowcase: () -> Unit
@@ -151,6 +156,60 @@ fun SettingsSheet(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+            }
+
+            // Account & Cloud entry
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                    .background(
+                        if (isCloudActive) colors.primary.copy(alpha = if (colors.isDark) 0.2f else 0.11f)
+                        else colors.secondarySurface
+                    )
+                    .border(
+                        1.dp,
+                        if (isCloudActive) colors.primary.copy(alpha = 0.45f) else colors.glassBorder,
+                        RoundedCornerShape(PetPulseRadii.Medium)
+                    )
+                    .clickable {
+                        haptics.tick()
+                        onDismiss()
+                        onOpenAccountClick()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isCloudActive) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Аккаунт и облако",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = cloudStatusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isCloudActive) colors.primary else colors.textSecondary
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary
+                )
             }
 
             // Theme mode

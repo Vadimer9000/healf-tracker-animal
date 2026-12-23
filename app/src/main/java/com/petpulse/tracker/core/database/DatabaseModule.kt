@@ -22,7 +22,7 @@ object DatabaseModule {
         PetPulseDatabase::class.java,
         PetPulseDatabase.DATABASE_NAME
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .build()
 
     @Provides
@@ -40,6 +40,10 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideClinicDao(database: PetPulseDatabase): ClinicDao = database.clinicDao()
+
+    @Provides
+    @Singleton
+    fun provideSyncAndAiDao(database: PetPulseDatabase): SyncAndAiDao = database.syncAndAiDao()
 
     @Provides
     @Singleton

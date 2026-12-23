@@ -154,4 +154,23 @@ interface ClinicDao {
 
     @Query("DELETE FROM city_clinic_cache WHERE cityKey = :cityKey")
     suspend fun deleteCachedClinicsForCity(cityKey: String)
+
+    // --- Sync helpers ---
+    @Query("SELECT * FROM vet_clinics WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingClinics(): List<VetClinicEntity>
+
+    @Query("UPDATE vet_clinics SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markClinicsSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM vet_doctors WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingDoctors(): List<VetDoctorEntity>
+
+    @Query("UPDATE vet_doctors SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markDoctorsSynced(uuids: List<String>)
+
+    @Query("SELECT * FROM vet_visits WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingVisits(): List<VetVisitEntity>
+
+    @Query("UPDATE vet_visits SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markVisitsSynced(uuids: List<String>)
 }

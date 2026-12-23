@@ -86,4 +86,17 @@ interface PetDao {
         updatedAt: Long,
         syncStatus: SyncStatus
     )
+
+    @Query("SELECT * FROM pets WHERE syncStatus = 'PENDING_UPLOAD'")
+    suspend fun getPendingPets(): List<PetEntity>
+
+    @Query("UPDATE pets SET syncStatus = 'SYNCED' WHERE uuid IN (:uuids)")
+    suspend fun markPetsSynced(uuids: List<String>)
+
+    @Query("UPDATE pets SET latestWeightGrams = :weightGrams, latestTempCelsius = :tempCelsius WHERE uuid = :petUuid")
+    suspend fun updateLatestVitalsLocalOnly(
+        petUuid: String,
+        weightGrams: Float?,
+        tempCelsius: Float?
+    )
 }

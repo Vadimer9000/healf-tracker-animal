@@ -401,3 +401,43 @@ val MIGRATION_3_4: Migration = object : Migration(3, 4) {
         )
     }
 }
+
+val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `synced_file_mappings` (
+                `localPath` TEXT NOT NULL,
+                `remoteFileId` TEXT NOT NULL,
+                `sha256` TEXT NOT NULL,
+                `syncedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`localPath`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_synced_file_mappings_remoteFileId` ON `synced_file_mappings` (`remoteFileId`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `ai_analysis_records` (
+                `uuid` TEXT NOT NULL,
+                `petUuid` TEXT NOT NULL,
+                `kind` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `summary` TEXT NOT NULL,
+                `responseJson` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_analysis_records_petUuid` ON `ai_analysis_records` (`petUuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_analysis_records_createdAt` ON `ai_analysis_records` (`createdAt`)"
+        )
+    }
+}

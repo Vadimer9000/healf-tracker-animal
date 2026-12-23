@@ -20,9 +20,11 @@ import androidx.room.TypeConverters
         VetClinicEntity::class,
         VetDoctorEntity::class,
         VetVisitEntity::class,
-        CityClinicCacheEntity::class
+        CityClinicCacheEntity::class,
+        SyncedFileMappingEntity::class,
+        AiAnalysisRecordEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(PetConverters::class)
@@ -31,6 +33,7 @@ abstract class PetPulseDatabase : RoomDatabase() {
     abstract fun vitalsDao(): VitalsDao
     abstract fun careDao(): CareDao
     abstract fun clinicDao(): ClinicDao
+    abstract fun syncAndAiDao(): SyncAndAiDao
 
     companion object {
         const val DATABASE_NAME = "petpulse_local.db"

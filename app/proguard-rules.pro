@@ -37,11 +37,13 @@
 }
 -dontwarn androidx.room.**
 
-# Kotlinx Serialization Stage 2+ models, export & navigation routes
+# Kotlinx Serialization Stage 2+ models, export, sync & navigation routes
 -keep class com.petpulse.tracker.core.model.** { *; }
 -keep class com.petpulse.tracker.core.navigation.** { *; }
 -keep class com.petpulse.tracker.core.network.** { *; }
+-keep class com.petpulse.tracker.core.sync.** { *; }
 -keep class com.petpulse.tracker.core.export.** { *; }
+-keep class com.petpulse.tracker.core.preferences.** { *; }
 
 # OkHttp & Okio
 -dontwarn okhttp3.**

@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -112,6 +113,7 @@ fun MedcardScreen(
     onViewPhoto: (String) -> Unit,
     onOpenAddVisit: (Pet, VetVisit?) -> Unit = { _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
+    onOpenAiAnalysis: (Pet) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: MedcardViewModel = hiltViewModel()
 ) {
@@ -234,7 +236,40 @@ fun MedcardScreen(
                             color = colors.textPrimary
                         )
 
-                        if (state.pets.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.honeyBg)
+                                    .border(1.dp, colors.honey.copy(alpha = 0.55f), RoundedCornerShape(PetPulseRadii.Pill))
+                                    .clickable {
+                                        haptics.tick()
+                                        onOpenAiAnalysis(activePet)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = "ИИ-анализ",
+                                        tint = colors.honeyText,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "ИИ",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.honeyText
+                                    )
+                                }
+                            }
+
+                            if (state.pets.isNotEmpty()) {
                             var totalDrag by remember { mutableFloatStateOf(0f) }
                             Row(
                                 modifier = Modifier
@@ -288,6 +323,7 @@ fun MedcardScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

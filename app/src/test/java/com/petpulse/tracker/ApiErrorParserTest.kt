@@ -1,0 +1,74 @@
+package com.petpulse.tracker
+
+import com.petpulse.tracker.core.network.api.ApiErrorCodes
+import com.petpulse.tracker.core.network.api.ApiErrorParser
+import com.petpulse.tracker.core.network.api.ServerUrlNormalizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ApiErrorParserTest {
+
+    @Test
+    fun `parses PREMIUM_REQUIRED error payload`() {
+        val err = ApiErrorParser.parse(
+            403,
+            """{"code":"PREMIUM_REQUIRED","message":"Функция доступна в Premium-подписке"}"""
+        )
+        assertEquals(403, err.httpCode)
+        assertEquals(ApiErrorCodes.PREMIUM_REQUIRED, err.errorCode)
+        assertEquals("Функция доступна в Premium-подписке", err.message)
+        assertTrue(err.isPremiumRequired)
+    }
+
+    @Test
+    fun `parses AI_QUOTA_EXCEEDED error payload`() {
+        val err = ApiErrorParser.parse(
+            429,
+            """{"code":"AI_QUOTA_EXCEEDED","message":"Лимит исчерпан"}"""
+        )
+        assertEquals(429, err.httpCode)
+        assertEquals(ApiErrorCodes.AI_QUOTA_EXCEEDED, err.errorCode)
+        assertTrue(err.isAiQuotaExceeded)
+    }
+
+    @Test
+    fun `parses AI_NOT_CONFIGURED error payload`() {
+        val err = ApiErrorParser.parse(
+            503,
+            """{"code":"AI_NOT_CONFIGURED","message":"Нет ключа"}"""
+        )
+        assertEquals(503, err.httpCode)
+        assertEquals(ApiErrorCodes.AI_NOT_CONFIGURED, err.errorCode)
+        assertTrue(err.isAiNotConfigured)
+    }
+
+    @Test
+    fun `parses TOKEN_REVOKED error payload`() {
+        val err = ApiErrorParser.parse(
+            401,
+            """{"code":"TOKEN_REVOKED","message":"Токен отозван"}"""
+        )
+        assertEquals(401, err.httpCode)
+        assertEquals(ApiErrorCodes.TOKEN_REVOKED, err.errorCode)
+        assertTrue(err.isTokenRevoked)
+    }
+
+    @Test
+    fun `falls back gracefully when error body is not JSON`() {
+        val err = ApiErrorParser.parse(403, "<html>Forbidden</html>")
+        assertEquals(ApiErrorCodes.PREMIUM_REQUIRED, err.errorCode)
+        assertTrue(err.isPremiumRequired)
+    }
+
+    @Test
+    fun `normalizes valid URLs and rejects invalid ones`() {
+        assertEquals("https://petpulse.example.com", ServerUrlNormalizer.normalize("  https://petpulse.example.com///  "))
+        assertEquals("http://192.168.1.10:8085", ServerUrlNormalizer.normalize("http://192.168.1.10:8085/"))
+        assertNull(ServerUrlNormalizer.normalize(""))
+        assertNull(ServerUrlNormalizer.normalize("petpulse.example.com"))
+        assertNull(ServerUrlNormalizer.normalize("ftp://petpulse.example.com"))
+        assertNull(ServerUrlNormalizer.normalize("https://"))
+    }
+}

@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -96,6 +97,7 @@ fun PetProfileScreen(
     onOpenVitalSheet: (VitalSheetType, Pet) -> Unit = { _, _ -> },
     onOpenCareModule: (PetModule, Pet) -> Unit = { _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
+    onOpenAiAnalysis: (Pet) -> Unit = {},
     onArchivePetClick: (Pet) -> Unit,
     onDeletePetClick: (Pet) -> Unit,
     modifier: Modifier = Modifier
@@ -277,6 +279,7 @@ fun PetProfileScreen(
                 onOpenVitalSheet = { sheetType -> onOpenVitalSheet(sheetType, pet) },
                 onOpenCareModule = { module -> onOpenCareModule(module, pet) },
                 onExportPdfClick = { onExportPdfClick(pet) },
+                onOpenAiAnalysis = { onOpenAiAnalysis(pet) },
                 onArchiveClick = { onArchivePetClick(pet) },
                 onDeleteClick = { onDeletePetClick(pet) },
                 onAddAnotherClick = onAddPetClick
@@ -295,6 +298,7 @@ private fun SinglePetPage(
     onOpenVitalSheet: (VitalSheetType) -> Unit,
     onOpenCareModule: (PetModule) -> Unit,
     onExportPdfClick: () -> Unit,
+    onOpenAiAnalysis: () -> Unit,
     onArchiveClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onAddAnotherClick: () -> Unit
@@ -793,6 +797,14 @@ private fun SinglePetPage(
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    GlassSecondaryButton(
+                        text = "ИИ-разбор документа",
+                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        tintColor = colors.honeyText,
+                        onClick = onOpenAiAnalysis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     GlassSecondaryButton(
                         text = "PDF для врача",

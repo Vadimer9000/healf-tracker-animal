@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Medication
@@ -70,6 +71,12 @@ import com.petpulse.tracker.core.ui.components.GlassToastHost
 import com.petpulse.tracker.core.ui.components.RadialQuickAction
 import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
+import com.petpulse.tracker.feature.account.AccountCloudSheet
+import com.petpulse.tracker.feature.account.AccountViewModel
+import com.petpulse.tracker.feature.account.HouseholdSheet
+import com.petpulse.tracker.feature.ai.AiAssistantSheet
+import com.petpulse.tracker.feature.ai.AiAssistantViewModel
+import com.petpulse.tracker.feature.ai.AiSegment
 import com.petpulse.tracker.feature.care.CareScreen
 import com.petpulse.tracker.feature.care.CareSegment
 import com.petpulse.tracker.feature.care.CareViewModel
@@ -114,6 +121,9 @@ fun MainAppShell(
     val careState by careViewModel.uiState.collectAsStateWithLifecycle()
     val clinicsViewModel: ClinicsViewModel = hiltViewModel()
     val clinicsState by clinicsViewModel.uiState.collectAsStateWithLifecycle()
+    val accountViewModel: AccountViewModel = hiltViewModel()
+    val accountState by accountViewModel.uiState.collectAsStateWithLifecycle()
+    val aiViewModel: AiAssistantViewModel = hiltViewModel()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
@@ -148,6 +158,11 @@ fun MainAppShell(
     var showCityPickerSheet by remember { mutableStateOf(false) }
     var pdfExportPet by remember { mutableStateOf<Pet?>(null) }
     var pendingBackupPayload by remember { mutableStateOf<PetPulseBackupPayload?>(null) }
+    var showAccountSheet by remember { mutableStateOf(false) }
+    var showHouseholdSheet by remember { mutableStateOf(false) }
+    var showAiSheet by remember { mutableStateOf(false) }
+    var aiInitialSegment by remember { mutableStateOf(AiSegment.DOCUMENT) }
+    var aiTargetPet by remember { mutableStateOf<Pet?>(null) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -223,6 +238,8 @@ fun MainAppShell(
                         weightAnalysesByPet = state.weightAnalysesByPet,
                         toastState = toastState,
                         onOpenSettings = { showSettingsSheet = true },
+                        onOpenAccount = { showAccountSheet = true },
+                        isCloudActive = accountState.session.canUseCloudFeatures,
                         onAddPetClick = openAddWizard,
                         onPetCardClick = { pet ->
                             viewModel.selectPet(pet.uuid)
@@ -258,6 +275,11 @@ fun MainAppShell(
                             viewModel.selectTab(DockTab.CARE)
                         },
                         onExportPdfClick = { pet -> pdfExportPet = pet },
+                        onOpenAiAnalysis = { pet ->
+                            aiTargetPet = pet
+                            aiInitialSegment = AiSegment.DOCUMENT
+                            showAiSheet = true
+                        },
                         onArchivePetClick = { pet -> petPendingArchive = pet },
                         onDeletePetClick = { pet -> petPendingDelete = pet }
                     )
@@ -272,7 +294,12 @@ fun MainAppShell(
                             editingVisit = visit
                             showVisitSheet = true
                         },
-                        onExportPdfClick = { pet -> pdfExportPet = pet }
+                        onExportPdfClick = { pet -> pdfExportPet = pet },
+                        onOpenAiAnalysis = { pet ->
+                            aiTargetPet = pet
+                            aiInitialSegment = AiSegment.DOCUMENT
+                            showAiSheet = true
+                        }
                     )
 
                     DockTab.CARE -> CareScreen(
@@ -394,10 +421,27 @@ fun MainAppShell(
                         editingVisit = null
                         showVisitSheet = true
                     }
+                },
+                onOpenAiAnalysis = {
+                    showQuickAddSheet = false
+                    val target = state.activePet
+                    if (target == null) {
+                        toastState.show("Сначала добавьте питомца")
+                        openAddWizard()
+                    } else {
+                        aiTargetPet = target
+                        aiInitialSegment = AiSegment.DOCUMENT
+                        showAiSheet = true
+                    }
                 }
             )
 
             // Settings sheet
+            val cloudStatusText = when {
+                !accountState.session.isAuthenticated -> "Локальный режим · вход не требуется"
+                accountState.session.isPremium -> "Premium активен · ${accountState.session.email}"
+                else -> "Тариф Free · ${accountState.session.email}"
+            }
             SettingsSheet(
                 visible = showSettingsSheet,
                 preferences = state.userPreferences,
@@ -408,6 +452,9 @@ fun MainAppShell(
                     viewModel.setSelectedCity(city)
                     toastState.show("Город сохранён: $city")
                 },
+                cloudStatusLabel = cloudStatusText,
+                isCloudActive = accountState.session.canUseCloudFeatures,
+                onOpenAccountClick = { showAccountSheet = true },
                 onExportBackupClick = {
                     val dateSlug = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US))
                     exportBackupLauncher.launch("petpulse_backup_$dateSlug.json")
@@ -436,6 +483,14 @@ fun MainAppShell(
                     {
                         emergencyCardPet = null
                         pdfExportPet = pet
+                    }
+                },
+                onOpenAiAnamnesis = resolvedEmergencyPet?.let { pet ->
+                    {
+                        emergencyCardPet = null
+                        aiTargetPet = pet
+                        aiInitialSegment = AiSegment.ANAMNESIS
+                        showAiSheet = true
                     }
                 }
             )
@@ -806,6 +861,62 @@ fun MainAppShell(
                     }
                 }
             )
+
+            // Stage 6B Account, Household & AI sheets
+            AccountCloudSheet(
+                visible = showAccountSheet,
+                state = accountState,
+                onDismiss = { showAccountSheet = false },
+                onCheckHealth = accountViewModel::checkHealth,
+                onLogin = { url, email, pass ->
+                    accountViewModel.login(url, email, pass) {
+                        toastState.show("Вход выполнен")
+                    }
+                },
+                onRegister = { url, email, pass, name ->
+                    accountViewModel.register(url, email, pass, name) {
+                        toastState.show("Аккаунт создан")
+                    }
+                },
+                onRefreshProfile = {
+                    accountViewModel.refreshProfile { msg -> toastState.show(msg) }
+                },
+                onLogout = {
+                    accountViewModel.logout {
+                        toastState.show("Вы вышли из аккаунта")
+                    }
+                },
+                onSyncNow = {
+                    accountViewModel.syncNow { msg -> toastState.show(msg) }
+                },
+                onOpenHousehold = {
+                    showAccountSheet = false
+                    showHouseholdSheet = true
+                }
+            )
+
+            HouseholdSheet(
+                visible = showHouseholdSheet,
+                state = accountState,
+                onDismiss = { showHouseholdSheet = false },
+                onLoadHousehold = accountViewModel::loadHousehold,
+                onCreateInvite = {
+                    accountViewModel.createInvite { msg -> toastState.show(msg) }
+                },
+                onJoinHousehold = accountViewModel::joinHousehold,
+                onLeaveHousehold = accountViewModel::leaveHousehold,
+                onShowToast = { msg -> toastState.show(msg) }
+            )
+
+            AiAssistantSheet(
+                visible = showAiSheet,
+                pet = aiTargetPet ?: state.activePet,
+                initialSegment = aiInitialSegment,
+                viewModel = aiViewModel,
+                onDismiss = { showAiSheet = false },
+                onOpenAccount = { showAccountSheet = true },
+                onShowToast = { msg -> toastState.show(msg) }
+            )
         }
     }
 }
@@ -817,7 +928,8 @@ private fun QuickAddSheet(
     onAddPet: () -> Unit,
     onOpenVital: (VitalSheetType) -> Unit,
     onMedicationUpcoming: () -> Unit,
-    onAddVisit: () -> Unit
+    onAddVisit: () -> Unit,
+    onOpenAiAnalysis: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -887,6 +999,15 @@ private fun QuickAddSheet(
                 onClick = {
                     haptics.tick()
                     onAddVisit()
+                }
+            )
+            QuickAddRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "ИИ-разбор документа",
+                subtitle = "Анализы, назначения и расписание в 1 тап",
+                onClick = {
+                    haptics.tick()
+                    onOpenAiAnalysis()
                 }
             )
             QuickAddRow(

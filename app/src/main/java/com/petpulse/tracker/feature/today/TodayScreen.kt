@@ -36,6 +36,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Inventory2
@@ -100,6 +102,8 @@ fun TodayScreen(
     weightAnalysesByPet: Map<String, WeightAnalysisResult>,
     toastState: GlassToastState,
     onOpenSettings: () -> Unit,
+    onOpenAccount: () -> Unit = {},
+    isCloudActive: Boolean = false,
     onAddPetClick: () -> Unit,
     onPetCardClick: (Pet) -> Unit,
     onRequestSkip: (CareTaskItem) -> Unit,
@@ -194,20 +198,42 @@ fun TodayScreen(
                     )
                 }
 
-                GlassSurface(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clickable(onClick = onOpenSettings),
-                    shape = CircleShape,
-                    blurRadius = 20.dp
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Настройки",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(21.dp)
-                        )
+                    GlassSurface(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable(onClick = onOpenAccount),
+                        shape = CircleShape,
+                        blurRadius = 20.dp
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isCloudActive) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
+                                contentDescription = "Аккаунт и облако",
+                                tint = if (isCloudActive) colors.primary else colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    GlassSurface(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable(onClick = onOpenSettings),
+                        shape = CircleShape,
+                        blurRadius = 20.dp
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Настройки",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
                 }
             }
