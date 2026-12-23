@@ -354,6 +354,7 @@ fun DesignShowcaseScreen(
                                 unit = "°C",
                                 normalRange = selectedSpecies.tempNormalRange,
                                 majorEvery = 10,
+                                decimals = 1,
                                 onValueChange = { temperature = it }
                             )
 
@@ -373,6 +374,7 @@ fun DesignShowcaseScreen(
                                 unit = selectedSpecies.weightUnit,
                                 normalRange = selectedSpecies.weightNormalRange,
                                 majorEvery = selectedSpecies.weightMajorEvery,
+                                decimals = if (selectedSpecies.weightStep >= 1f) 0 else 2,
                                 onValueChange = { weight = it }
                             )
                         }

@@ -2,6 +2,8 @@ package com.petpulse.tracker.core.model
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -84,21 +86,31 @@ data class Pet(
 }
 
 object WeightFormatter {
+    private fun exactDecimal(value: Float): BigDecimal = BigDecimal(value.toString())
+
     fun toGrams(valueInUnit: Float, unit: WeightUnit): Float = when (unit) {
-        WeightUnit.GRAMS -> valueInUnit
-        WeightUnit.KILOGRAMS -> valueInUnit * 1000f
+        WeightUnit.GRAMS -> exactDecimal(valueInUnit).setScale(1, RoundingMode.HALF_UP).toFloat()
+        WeightUnit.KILOGRAMS -> exactDecimal(valueInUnit)
+            .multiply(BigDecimal.valueOf(1000L))
+            .setScale(1, RoundingMode.HALF_UP)
+            .toFloat()
     }
 
     fun fromGrams(grams: Float, unit: WeightUnit): Float = when (unit) {
-        WeightUnit.GRAMS -> grams
-        WeightUnit.KILOGRAMS -> grams / 1000f
+        WeightUnit.GRAMS -> exactDecimal(grams).setScale(1, RoundingMode.HALF_UP).toFloat()
+        WeightUnit.KILOGRAMS -> exactDecimal(grams)
+            .divide(BigDecimal.valueOf(1000L), 3, RoundingMode.HALF_UP)
+            .toFloat()
     }
 
     fun formatFromGrams(grams: Float, unit: WeightUnit): String = when (unit) {
         WeightUnit.GRAMS -> "${grams.roundToInt()} ${unit.symbolRu}"
         WeightUnit.KILOGRAMS -> {
-            val kg = grams / 1000f
-            String.format(Locale.US, "%.2f %s", kg, unit.symbolRu)
+            val kg = exactDecimal(grams)
+                .divide(BigDecimal.valueOf(1000L), 2, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
+            val formatted = if (kg.compareTo(BigDecimal.ZERO) == 0) "0" else kg.toPlainString()
+            "$formatted ${unit.symbolRu}"
         }
     }
 }

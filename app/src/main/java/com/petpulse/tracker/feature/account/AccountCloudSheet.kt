@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
@@ -83,7 +84,7 @@ fun AccountCloudSheet(
     val haptics = currentAppHaptics()
 
     var serverUrl by remember(visible, state.session.serverBaseUrl) {
-        mutableStateOf(state.session.serverBaseUrl)
+        mutableStateOf(state.session.serverBaseUrl.ifBlank { BuildConfig.DEFAULT_API_BASE_URL })
     }
     var authTab by remember(visible) { mutableStateOf(AuthTab.LOGIN) }
     var email by remember(visible) { mutableStateOf("") }
@@ -174,7 +175,7 @@ fun AccountCloudSheet(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
                     label = "Адрес сервера",
-                    placeholder = "https://petpulse.example.com",
+                    placeholder = BuildConfig.DEFAULT_API_BASE_URL,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                 )
 

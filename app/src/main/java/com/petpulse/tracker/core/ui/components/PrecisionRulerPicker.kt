@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,13 +22,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,14 +58,19 @@ fun PrecisionRulerPicker(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     majorEvery: Int = 10,
-    cautionMargin: Float = RulerPickerLogic.defaultCautionMargin(normalRange, step)
+    cautionMargin: Float = RulerPickerLogic.defaultCautionMargin(normalRange, step),
+    decimals: Int? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val density = LocalDensity.current
 
     val tickSpacing = 12.dp
+    val rulerHeight = 76.dp
     val tickSpacingPx = with(density) { tickSpacing.toPx() }
+    val resolvedDecimals = remember(step, decimals) {
+        decimals ?: RulerPickerLogic.decimalPlaces(step)
+    }
 
     val totalTicks = remember(minValue, maxValue, step) {
         RulerPickerLogic.totalTicks(minValue, maxValue, step)
@@ -70,13 +81,14 @@ fun PrecisionRulerPicker(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val snapBehavior = rememberSnapFlingBehavior(lazyListState = listState)
 
-    // Re-center immediately when species range / step changes
-    LaunchedEffect(minValue, maxValue, step) {
-        val idx = RulerPickerLogic.valueToIndex(value, minValue, maxValue, step)
-        listState.scrollToItem(idx)
-    }
+    val currentValue by rememberUpdatedState(value)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
 
+    // Re-center first on species range / step changes before emitting scroll updates
     LaunchedEffect(listState, minValue, maxValue, step) {
+        val targetIdx = RulerPickerLogic.valueToIndex(currentValue, minValue, maxValue, step)
+        listState.scrollToItem(targetIdx)
+
         snapshotFlow {
             val idx = listState.firstVisibleItemIndex +
                 (listState.firstVisibleItemScrollOffset / tickSpacingPx).roundToInt()
@@ -85,9 +97,9 @@ fun PrecisionRulerPicker(
             .distinctUntilChanged()
             .collect { centerIdx ->
                 val snapped = RulerPickerLogic.indexToValue(centerIdx, minValue, maxValue, step)
-                if (snapped != value) {
+                if (snapped != currentValue) {
                     haptics.tick()
-                    onValueChange(snapped)
+                    currentOnValueChange(snapped)
                 }
             }
     }
@@ -117,27 +129,34 @@ fun PrecisionRulerPicker(
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.textSecondary
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = RulerPickerLogic.formatValue(value, step, unit),
+                    text = RulerPickerLogic.formatValue(value, step, unit, resolvedDecimals),
                     style = MaterialTheme.typography.headlineMedium.copy(
                         fontSize = 24.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum"
                     ),
-                    color = colors.textPrimary
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                modifier = Modifier.wrapContentWidth()
+            ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(PetPulseRadii.Pill))
@@ -147,17 +166,19 @@ fun PrecisionRulerPicker(
                     Text(
                         text = zoneLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = zoneTextColor
+                        color = zoneTextColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "Норма: ${RulerPickerLogic.formatValue(normalRange.start, step, "")}–" +
-                        RulerPickerLogic.formatValue(normalRange.endInclusive, step, unit),
+                    text = "Норма: ${RulerPickerLogic.formatValue(normalRange.start, step, "", resolvedDecimals)}–" +
+                        RulerPickerLogic.formatValue(normalRange.endInclusive, step, unit, resolvedDecimals),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
         }
@@ -167,7 +188,7 @@ fun PrecisionRulerPicker(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(66.dp)
+                .height(rulerHeight)
                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
                 .background(colors.secondarySurface.copy(alpha = 0.72f))
         ) {
@@ -179,7 +200,7 @@ fun PrecisionRulerPicker(
                 contentPadding = PaddingValues(horizontal = sidePadding),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(66.dp),
+                    .height(rulerHeight),
                 verticalAlignment = Alignment.Top
             ) {
                 items(count = totalTicks, key = { it }) { index ->
@@ -207,7 +228,7 @@ fun PrecisionRulerPicker(
                     Box(
                         modifier = Modifier
                             .width(tickSpacing)
-                            .height(66.dp),
+                            .height(rulerHeight),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         // Subtle colored track ribbon along top edge of each tick
@@ -237,16 +258,20 @@ fun PrecisionRulerPicker(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 5.dp),
+                                    .requiredWidth(56.dp)
+                                    .padding(bottom = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = RulerPickerLogic.formatValue(tickValue, step, ""),
+                                    text = RulerPickerLogic.formatValue(tickValue, step, "", resolvedDecimals),
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontFeatureSettings = "tnum"
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
                                     ),
                                     color = colors.textSecondary,
+                                    textAlign = TextAlign.Center,
                                     maxLines = 1,
                                     softWrap = false
                                 )

@@ -14,19 +14,27 @@ enum class RulerZone {
 
 object RulerPickerLogic {
 
+    private fun exactDecimal(value: Float): BigDecimal =
+        BigDecimal(value.toString())
+
+    fun roundToDecimals(value: Float, decimals: Int): Float {
+        val scale = decimals.coerceIn(0, 6)
+        return exactDecimal(value).setScale(scale, RoundingMode.HALF_UP).toFloat()
+    }
+
     fun totalTicks(minValue: Float, maxValue: Float, step: Float): Int {
         require(step > 0f) { "step must be positive" }
         require(maxValue >= minValue) { "maxValue must be >= minValue" }
-        val minD = BigDecimal.valueOf(minValue.toDouble())
-        val maxD = BigDecimal.valueOf(maxValue.toDouble())
-        val stepD = BigDecimal.valueOf(step.toDouble())
+        val minD = exactDecimal(minValue)
+        val maxD = exactDecimal(maxValue)
+        val stepD = exactDecimal(step)
         val span = maxD.subtract(minD)
         val count = span.divide(stepD, 6, RoundingMode.HALF_UP).toDouble().roundToInt()
         return max(1, count + 1)
     }
 
     fun decimalPlaces(step: Float): Int {
-        val bd = BigDecimal.valueOf(step.toDouble()).stripTrailingZeros()
+        val bd = exactDecimal(step).stripTrailingZeros()
         return max(0, bd.scale())
     }
 
@@ -35,10 +43,10 @@ object RulerPickerLogic {
         val maxIndex = totalTicks(minValue, maxValue, step) - 1
         val clampedIndex = index.coerceIn(0, maxIndex)
         val scale = decimalPlaces(step)
-        val computed = BigDecimal.valueOf(minValue.toDouble())
-            .add(BigDecimal.valueOf(step.toDouble()).multiply(BigDecimal.valueOf(clampedIndex.toLong())))
+        val computed = exactDecimal(minValue)
+            .add(exactDecimal(step).multiply(BigDecimal.valueOf(clampedIndex.toLong())))
             .setScale(scale, RoundingMode.HALF_UP)
-        val maxBd = BigDecimal.valueOf(maxValue.toDouble())
+        val maxBd = exactDecimal(maxValue)
         return if (computed > maxBd) maxValue else computed.toFloat()
     }
 
@@ -46,9 +54,9 @@ object RulerPickerLogic {
         require(step > 0f) { "step must be positive" }
         val maxIndex = totalTicks(minValue, maxValue, step) - 1
         val clampedValue = value.coerceIn(minValue, maxValue)
-        val rawIndex = BigDecimal.valueOf(clampedValue.toDouble())
-            .subtract(BigDecimal.valueOf(minValue.toDouble()))
-            .divide(BigDecimal.valueOf(step.toDouble()), 6, RoundingMode.HALF_UP)
+        val rawIndex = exactDecimal(clampedValue)
+            .subtract(exactDecimal(minValue))
+            .divide(exactDecimal(step), 6, RoundingMode.HALF_UP)
             .toDouble()
             .roundToInt()
         return rawIndex.coerceIn(0, maxIndex)
@@ -77,14 +85,19 @@ object RulerPickerLogic {
         return if (distance <= margin + eps) RulerZone.CAUTION else RulerZone.ALERT
     }
 
-    fun formatValue(value: Float, step: Float, unit: String): String {
-        val scale = decimalPlaces(step)
-        val formatted = if (scale == 0) {
-            value.roundToInt().toString()
+    fun formatValue(
+        value: Float,
+        step: Float,
+        unit: String,
+        decimals: Int? = null
+    ): String {
+        val scale = (decimals ?: decimalPlaces(step)).coerceIn(0, 6)
+        val rounded = exactDecimal(value).setScale(scale, RoundingMode.HALF_UP)
+        val stripped = rounded.stripTrailingZeros()
+        val formatted = if (stripped.compareTo(BigDecimal.ZERO) == 0) {
+            "0"
         } else {
-            BigDecimal.valueOf(value.toDouble())
-                .setScale(scale, RoundingMode.HALF_UP)
-                .toPlainString()
+            stripped.toPlainString()
         }
         return if (unit.isBlank()) formatted else "$formatted $unit"
     }

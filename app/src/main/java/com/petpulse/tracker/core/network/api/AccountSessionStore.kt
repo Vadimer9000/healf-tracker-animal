@@ -95,7 +95,9 @@ class AccountSessionStore @Inject constructor(
             if (e is IOException) emit(emptyPreferences()) else throw e
         }
         .map { prefs ->
-            val storedUrl = prefs[Keys.SERVER_BASE_URL] ?: BuildConfig.DEFAULT_API_BASE_URL
+            val storedUrl = prefs[Keys.SERVER_BASE_URL]
+                ?.takeIf { it.isNotBlank() }
+                ?: BuildConfig.DEFAULT_API_BASE_URL
             val hasUntil = prefs[Keys.HAS_PREMIUM_UNTIL] ?: false
             val premiumUntil = if (hasUntil) prefs[Keys.PREMIUM_UNTIL] else null
             AccountSession(

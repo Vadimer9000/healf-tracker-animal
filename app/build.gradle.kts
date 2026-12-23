@@ -53,7 +53,7 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
-        buildConfigField("String", "DEFAULT_API_BASE_URL", "\"\"")
+        buildConfigField("String", "DEFAULT_API_BASE_URL", "\"https://rvha-home.duckdns.org:8443/petpulse\"")
     }
 
     signingConfigs {

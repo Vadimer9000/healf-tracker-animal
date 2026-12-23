@@ -1,5 +1,7 @@
 package com.petpulse.tracker.feature.main
 
+import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -36,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -163,6 +166,48 @@ fun MainAppShell(
     var showAiSheet by remember { mutableStateOf(false) }
     var aiInitialSegment by remember { mutableStateOf(AiSegment.DOCUMENT) }
     var aiTargetPet by remember { mutableStateOf<Pet?>(null) }
+    var lastBackPressAt by remember { mutableLongStateOf(0L) }
+
+    val hasActiveOverlay = showQuickAddSheet ||
+        showAddEditSheet ||
+        emergencyCardPet != null ||
+        showSettingsSheet ||
+        petPendingDelete != null ||
+        petPendingArchive != null ||
+        activeVitalSheet != null ||
+        viewingPhotoPath != null ||
+        taskPendingSkip != null ||
+        showTreatmentSheet ||
+        showPreventativeSheet ||
+        showFoodSheet ||
+        showTransitionSheet ||
+        showClinicSheet ||
+        showDoctorSheet ||
+        showVisitSheet ||
+        showCityPickerSheet ||
+        pdfExportPet != null ||
+        pendingBackupPayload != null ||
+        showAccountSheet ||
+        showHouseholdSheet ||
+        showAiSheet
+
+    BackHandler(enabled = !hasActiveOverlay) {
+        if (state.selectedTab != DockTab.TODAY) {
+            lastBackPressAt = 0L
+            viewModel.selectTab(DockTab.TODAY)
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastBackPressAt <= 2000L) {
+                (context as? Activity)?.finish()
+            } else {
+                lastBackPressAt = now
+                toastState.show(
+                    text = "Нажмите «Назад» ещё раз для выхода",
+                    durationMillis = 2000L
+                )
+            }
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")

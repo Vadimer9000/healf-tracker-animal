@@ -35,6 +35,7 @@ import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.preferences.UserPreferences
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.core.ui.components.DockTab
+import com.petpulse.tracker.core.ui.components.RulerPickerLogic
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -285,7 +286,7 @@ class MainAppViewModel @Inject constructor(
                 WeightRecord(
                     uuid = UUID.randomUUID().toString(),
                     petUuid = petUuid,
-                    weightGrams = weightGrams,
+                    weightGrams = RulerPickerLogic.roundToDecimals(weightGrams, 1),
                     recordedAt = recordedAt,
                     note = note
                 )
@@ -307,7 +308,7 @@ class MainAppViewModel @Inject constructor(
                 TemperatureRecord(
                     uuid = UUID.randomUUID().toString(),
                     petUuid = petUuid,
-                    tempCelsius = tempCelsius,
+                    tempCelsius = RulerPickerLogic.roundToDecimals(tempCelsius, 1),
                     measurementSite = site,
                     recordedAt = recordedAt,
                     note = note

@@ -1,5 +1,6 @@
 package com.petpulse.tracker
 
+import com.petpulse.tracker.core.network.api.AccountSession
 import com.petpulse.tracker.core.network.api.ApiErrorCodes
 import com.petpulse.tracker.core.network.api.ApiErrorParser
 import com.petpulse.tracker.core.network.api.ServerUrlNormalizer
@@ -66,9 +67,25 @@ class ApiErrorParserTest {
     fun `normalizes valid URLs and rejects invalid ones`() {
         assertEquals("https://petpulse.example.com", ServerUrlNormalizer.normalize("  https://petpulse.example.com///  "))
         assertEquals("http://192.168.1.10:8085", ServerUrlNormalizer.normalize("http://192.168.1.10:8085/"))
+        assertEquals(
+            "https://rvha-home.duckdns.org:8443/petpulse",
+            ServerUrlNormalizer.normalize("  https://rvha-home.duckdns.org:8443/petpulse///  ")
+        )
         assertNull(ServerUrlNormalizer.normalize(""))
         assertNull(ServerUrlNormalizer.normalize("petpulse.example.com"))
         assertNull(ServerUrlNormalizer.normalize("ftp://petpulse.example.com"))
         assertNull(ServerUrlNormalizer.normalize("https://"))
+    }
+
+    @Test
+    fun `default account session uses preset server URL with port and path`() {
+        val defaultSession = AccountSession()
+        assertEquals("https://rvha-home.duckdns.org:8443/petpulse", defaultSession.serverBaseUrl)
+        assertEquals(BuildConfig.DEFAULT_API_BASE_URL, defaultSession.serverBaseUrl)
+        assertTrue(defaultSession.hasValidServerUrl)
+        assertEquals(
+            "https://rvha-home.duckdns.org:8443/petpulse",
+            ServerUrlNormalizer.normalize(defaultSession.serverBaseUrl)
+        )
     }
 }

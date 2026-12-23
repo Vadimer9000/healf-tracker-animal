@@ -169,8 +169,9 @@ fun AddWeightSheet(
                     unit = rulerConfig.unit.symbolRu,
                     normalRange = normalRange,
                     onValueChange = { weightInUnit = it },
-                    majorEvery = if (rulerConfig.unit == WeightUnit.GRAMS) 10 else 10,
-                    cautionMargin = (normalRange.endInclusive - normalRange.start) * 0.25f
+                    majorEvery = 10,
+                    cautionMargin = (normalRange.endInclusive - normalRange.start) * 0.25f,
+                    decimals = if (rulerConfig.unit == WeightUnit.GRAMS) 0 else if (rulerConfig.step == 0.05f) 2 else 1
                 )
 
                 // Real-time delta & alert preview

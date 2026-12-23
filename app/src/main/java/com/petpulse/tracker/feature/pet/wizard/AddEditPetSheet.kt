@@ -704,6 +704,7 @@ fun AddEditPetSheet(
                                         step = weightConfig.step,
                                         unit = weightConfig.unit.symbolRu,
                                         normalRange = weightConfig.min..weightConfig.max,
+                                        decimals = if (weightConfig.unit == WeightUnit.GRAMS) 0 else if (weightConfig.step == 0.05f) 2 else 1,
                                         onValueChange = { startWeight = it }
                                     )
                                 }
@@ -883,15 +884,19 @@ fun AddEditPetSheet(
                             GlassSecondaryButton(
                                 text = "Сохранить",
                                 onClick = submitPet,
-                                modifier = Modifier.weight(0.45f)
+                                height = 52.dp,
+                                horizontalPadding = 16.dp,
+                                modifier = Modifier.weight(1f)
                             )
                             GlassPrimaryButton(
-                                text = "Далее: паспорт",
+                                text = "Далее",
                                 onClick = {
                                     haptics.tick()
                                     currentStep = STEP_PASSPORT
                                 },
-                                modifier = Modifier.weight(0.55f)
+                                height = 52.dp,
+                                horizontalPadding = 16.dp,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }

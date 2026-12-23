@@ -262,7 +262,9 @@ fun GlassPrimaryButton(
     enabled: Boolean = true,
     containerColor: Color? = null,
     contentColor: Color? = null,
-    leadingIcon: ImageVector? = null
+    leadingIcon: ImageVector? = null,
+    height: Dp = 52.dp,
+    horizontalPadding: Dp = 20.dp
 ) {
     val colors = PetPulseTheme.colors
     val bg = (containerColor ?: colors.primary).copy(alpha = if (enabled) 1f else 0.45f)
@@ -271,11 +273,11 @@ fun GlassPrimaryButton(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(height)
             .clip(RoundedCornerShape(PetPulseRadii.Pill))
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -304,19 +306,21 @@ fun GlassSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tintColor: Color? = null,
-    leadingIcon: ImageVector? = null
+    leadingIcon: ImageVector? = null,
+    height: Dp = 46.dp,
+    horizontalPadding: Dp = 16.dp
 ) {
     val colors = PetPulseTheme.colors
     val fg = tintColor ?: colors.textPrimary
 
     Row(
         modifier = modifier
-            .height(46.dp)
+            .height(height)
             .clip(RoundedCornerShape(PetPulseRadii.Pill))
             .background(colors.secondarySurface)
             .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {

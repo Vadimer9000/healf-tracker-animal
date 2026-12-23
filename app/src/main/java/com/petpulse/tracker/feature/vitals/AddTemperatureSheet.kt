@@ -180,7 +180,8 @@ fun AddTemperatureSheet(
                     normalRange = normalRange,
                     onValueChange = { tempCelsius = it },
                     majorEvery = 10,
-                    cautionMargin = cautionMargin
+                    cautionMargin = cautionMargin,
+                    decimals = 1
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

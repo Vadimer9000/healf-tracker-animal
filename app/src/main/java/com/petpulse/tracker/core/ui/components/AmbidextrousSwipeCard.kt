@@ -412,7 +412,7 @@ fun AmbidextrousSwipeCard(
                                     textDecoration = if (completed || isSkipped) TextDecoration.LineThrough else TextDecoration.None
                                 ),
                                 color = if (completed || isSkipped) colors.textSecondary else colors.textPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
