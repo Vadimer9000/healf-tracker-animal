@@ -41,6 +41,13 @@
 -keep class com.petpulse.tracker.core.model.** { *; }
 -keep class com.petpulse.tracker.core.navigation.** { *; }
 
+# WorkManager & Notification receivers
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class com.petpulse.tracker.core.notifications.** { *; }
+-dontwarn androidx.work.**
+
 # Coil
 -dontwarn coil.**
 

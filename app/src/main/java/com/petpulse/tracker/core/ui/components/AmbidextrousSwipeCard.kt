@@ -78,7 +78,13 @@ fun AmbidextrousSwipeCard(
     onComplete: () -> Unit,
     onSnoozeOneHour: () -> Unit,
     onSkip: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentDotColor: androidx.compose.ui.graphics.Color? = null,
+    badgeText: String? = null,
+    isCritical: Boolean = false,
+    isOverdue: Boolean = false,
+    isSkipped: Boolean = false,
+    priorityIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -316,7 +322,13 @@ fun AmbidextrousSwipeCard(
                         )
                     },
                 shape = cardShape,
-                borderColor = if (completed) colors.primary.copy(alpha = 0.45f) else colors.glassBorder
+                borderColor = when {
+                    completed -> colors.primary.copy(alpha = 0.45f)
+                    isSkipped -> colors.textSecondary.copy(alpha = 0.35f)
+                    isOverdue -> colors.terracotta.copy(alpha = 0.65f)
+                    isCritical -> colors.terracotta.copy(alpha = 0.45f)
+                    else -> colors.glassBorder
+                }
             ) {
                 Row(
                     modifier = Modifier
@@ -328,10 +340,21 @@ fun AmbidextrousSwipeCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .background(if (completed) colors.primary else colors.secondarySurface)
+                            .background(
+                                when {
+                                    completed -> colors.primary
+                                    isSkipped -> colors.textSecondary.copy(alpha = 0.2f)
+                                    else -> colors.secondarySurface
+                                }
+                            )
                             .border(
                                 width = 1.5.dp,
-                                color = if (completed) colors.primary else colors.primary.copy(alpha = 0.55f),
+                                color = when {
+                                    completed -> colors.primary
+                                    isSkipped -> colors.textSecondary.copy(alpha = 0.55f)
+                                    isCritical || isOverdue -> colors.terracotta.copy(alpha = 0.7f)
+                                    else -> colors.primary.copy(alpha = 0.55f)
+                                },
                                 shape = CircleShape
                             )
                             .clickable {
@@ -347,21 +370,53 @@ fun AmbidextrousSwipeCard(
                                 tint = colors.onPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
+                        } else if (isSkipped) {
+                            Icon(
+                                imageVector = Icons.Rounded.DoNotDisturbOn,
+                                contentDescription = "Пропущено",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.width(12.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                textDecoration = if (completed) TextDecoration.LineThrough else TextDecoration.None
-                            ),
-                            color = if (completed) colors.textSecondary else colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (accentDotColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accentDotColor)
+                                )
+                            }
+                            if (priorityIcon != null) {
+                                Icon(
+                                    imageVector = priorityIcon,
+                                    contentDescription = null,
+                                    tint = when {
+                                        isCritical || isOverdue -> colors.terracotta
+                                        else -> colors.honey
+                                    },
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    textDecoration = if (completed || isSkipped) TextDecoration.LineThrough else TextDecoration.None
+                                ),
+                                color = if (completed || isSkipped) colors.textSecondary else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = subtitle,
@@ -370,6 +425,27 @@ fun AmbidextrousSwipeCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!badgeText.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(
+                                        when {
+                                            isCritical -> colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
+                                            else -> colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                                        }
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isCritical) colors.terracotta else colors.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(10.dp))
@@ -377,13 +453,28 @@ fun AmbidextrousSwipeCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(if (completed) colors.primary.copy(alpha = 0.14f) else colors.honeyBg)
+                            .background(
+                                when {
+                                    completed -> colors.primary.copy(alpha = 0.14f)
+                                    isSkipped -> colors.secondarySurface
+                                    isOverdue -> colors.terracotta.copy(alpha = if (colors.isDark) 0.26f else 0.15f)
+                                    else -> colors.honeyBg
+                                }
+                            )
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
                             text = timeBadge,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (completed) colors.primary else colors.honeyText
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = when {
+                                completed -> colors.primary
+                                isSkipped -> colors.textSecondary
+                                isOverdue -> colors.terracotta
+                                else -> colors.honeyText
+                            }
                         )
                     }
                 }

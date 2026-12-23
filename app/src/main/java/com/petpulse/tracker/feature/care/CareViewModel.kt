@@ -1,0 +1,293 @@
+package com.petpulse.tracker.feature.care
+
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.petpulse.tracker.core.database.CareRepository
+import com.petpulse.tracker.core.database.PetPhotoStorage
+import com.petpulse.tracker.core.database.PetRepository
+import com.petpulse.tracker.core.domain.care.FoodStockEstimate
+import com.petpulse.tracker.core.domain.care.FoodStockEstimator
+import com.petpulse.tracker.core.domain.care.FoodTransitionCalculator
+import com.petpulse.tracker.core.domain.care.FoodTransitionDayPlan
+import com.petpulse.tracker.core.model.EpisodeStatus
+import com.petpulse.tracker.core.model.FoodProfile
+import com.petpulse.tracker.core.model.FoodTransition
+import com.petpulse.tracker.core.model.MedicationSchedule
+import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.preferences.UserPreferencesRepository
+import com.petpulse.tracker.feature.care.sheets.PreventativeSaveRequest
+import com.petpulse.tracker.feature.care.sheets.TreatmentSaveRequest
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.UUID
+import javax.inject.Inject
+
+enum class CareSegment(val labelRu: String) {
+    TREATMENT("Лечение"),
+    PREVENTATIVES("Прививки и уход"),
+    FOOD("Корм")
+}
+
+@Immutable
+data class CareUiState(
+    val pets: List<Pet> = emptyList(),
+    val activePet: Pet? = null,
+    val segment: CareSegment = CareSegment.TREATMENT,
+    val activeEpisodes: List<TreatmentEpisode> = emptyList(),
+    val archivedEpisodes: List<TreatmentEpisode> = emptyList(),
+    val schedules: List<MedicationSchedule> = emptyList(),
+    val preventatives: List<PreventativeRecord> = emptyList(),
+    val currentFood: FoodProfile? = null,
+    val foodStockEstimate: FoodStockEstimate? = null,
+    val previousFoods: List<FoodProfile> = emptyList(),
+    val activeTransition: FoodTransition? = null,
+    val transitionDayPlan: FoodTransitionDayPlan? = null
+) {
+    val standaloneSchedules: List<MedicationSchedule>
+        get() = schedules.filter { it.episodeUuid == null }
+
+    fun schedulesForEpisode(episodeUuid: String): List<MedicationSchedule> =
+        schedules.filter { it.episodeUuid == episodeUuid }
+}
+
+@HiltViewModel
+class CareViewModel @Inject constructor(
+    petRepository: PetRepository,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val careRepository: CareRepository,
+    private val photoStorage: PetPhotoStorage
+) : ViewModel() {
+
+    private val segmentFlow = MutableStateFlow(CareSegment.TREATMENT)
+
+    private data class AllCareData(
+        val episodes: List<TreatmentEpisode>,
+        val schedules: List<MedicationSchedule>,
+        val preventatives: List<PreventativeRecord>,
+        val foods: List<FoodProfile>,
+        val transitions: List<FoodTransition>
+    )
+
+    private val allCareFlow = combine(
+        careRepository.observeAllEpisodes(),
+        careRepository.observeAllMedicationSchedules(),
+        careRepository.observeAllPreventatives(),
+        careRepository.observeAllFoodProfiles(),
+        careRepository.observeAllFoodTransitions()
+    ) { episodes, schedules, preventatives, foods, transitions ->
+        AllCareData(episodes, schedules, preventatives, foods, transitions)
+    }
+
+    val uiState: StateFlow<CareUiState> = combine(
+        petRepository.observeActivePets(),
+        preferencesRepository.preferences,
+        segmentFlow,
+        allCareFlow
+    ) { pets, prefs, segment, care ->
+        val activePet = prefs.lastSelectedPetUuid
+            ?.let { id -> pets.firstOrNull { it.uuid == id } }
+            ?: pets.firstOrNull()
+        val petUuid = activePet?.uuid
+        val todayEpochDay = LocalDate.now().toEpochDay()
+
+        val petEpisodes = if (petUuid != null) care.episodes.filter { it.petUuid == petUuid } else emptyList()
+        val petSchedules = if (petUuid != null) care.schedules.filter { it.petUuid == petUuid } else emptyList()
+        val petPreventatives = if (petUuid != null) care.preventatives.filter { it.petUuid == petUuid } else emptyList()
+        val petFoods = if (petUuid != null) care.foods.filter { it.petUuid == petUuid } else emptyList()
+        val currentFood = petFoods.firstOrNull { it.isCurrent }
+        val activeTransition = if (petUuid != null) {
+            care.transitions.firstOrNull { it.petUuid == petUuid && it.isActive }
+        } else {
+            null
+        }
+
+        CareUiState(
+            pets = pets,
+            activePet = activePet,
+            segment = segment,
+            activeEpisodes = petEpisodes.filter { it.status == EpisodeStatus.ACTIVE },
+            archivedEpisodes = petEpisodes.filter { it.status != EpisodeStatus.ACTIVE },
+            schedules = petSchedules,
+            preventatives = petPreventatives,
+            currentFood = currentFood,
+            foodStockEstimate = currentFood?.let { FoodStockEstimator.estimate(it) },
+            previousFoods = petFoods.filter { !it.isCurrent },
+            activeTransition = activeTransition,
+            transitionDayPlan = activeTransition?.let { FoodTransitionCalculator.planForDate(it, todayEpochDay) }
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = CareUiState()
+    )
+
+    fun selectPet(uuid: String) {
+        viewModelScope.launch {
+            preferencesRepository.setLastSelectedPetUuid(uuid)
+        }
+    }
+
+    fun selectSegment(segment: CareSegment) {
+        segmentFlow.value = segment
+    }
+
+    fun saveTreatment(petUuid: String, request: TreatmentSaveRequest, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            var episodeUuid = request.existingEpisodeUuid
+            if (episodeUuid == null && !request.newEpisodeTitle.isNullOrBlank()) {
+                val created = careRepository.saveEpisode(
+                    TreatmentEpisode(
+                        uuid = UUID.randomUUID().toString(),
+                        petUuid = petUuid,
+                        title = request.newEpisodeTitle,
+                        diagnosisNote = request.newEpisodeDiagnosis,
+                        status = EpisodeStatus.ACTIVE,
+                        startedAt = System.currentTimeMillis()
+                    )
+                )
+                episodeUuid = created.uuid
+            }
+
+            careRepository.saveMedicationSchedule(
+                MedicationSchedule(
+                    uuid = UUID.randomUUID().toString(),
+                    petUuid = petUuid,
+                    episodeUuid = episodeUuid,
+                    medicationName = request.medicationName,
+                    dosageDisplay = request.dosageDisplay,
+                    dosageValue = request.dosageValue,
+                    dosageUnitName = request.dosageUnitName,
+                    route = request.route,
+                    pattern = request.pattern,
+                    timesOfDayMinutes = request.timesOfDayMinutes,
+                    intervalHours = request.intervalHours,
+                    intervalDays = request.intervalDays,
+                    startDateEpochDay = request.startDateEpochDay,
+                    endDateEpochDay = request.endDateEpochDay,
+                    priority = request.priority,
+                    instructions = request.instructions,
+                    isActive = true
+                )
+            )
+            onSaved()
+        }
+    }
+
+    fun completeEpisode(episodeUuid: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.completeEpisode(episodeUuid, EpisodeStatus.COMPLETED)
+            onDone()
+        }
+    }
+
+    fun toggleScheduleActive(schedule: MedicationSchedule) {
+        viewModelScope.launch {
+            careRepository.setMedicationScheduleActive(schedule.uuid, !schedule.isActive)
+        }
+    }
+
+    fun deleteSchedule(scheduleUuid: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.softDeleteMedicationSchedule(scheduleUuid)
+            onDone()
+        }
+    }
+
+    fun savePreventative(petUuid: String, request: PreventativeSaveRequest, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            val uuid = UUID.randomUUID().toString()
+            val photoPath = request.stickerPhotoUri?.let { uri ->
+                photoStorage.saveVaccineStickerPhoto(uri, uuid)
+            }
+            careRepository.savePreventative(
+                PreventativeRecord(
+                    uuid = uuid,
+                    petUuid = petUuid,
+                    type = request.type,
+                    title = request.title,
+                    brandOrVaccine = request.brandOrVaccine,
+                    batchNumber = request.batchNumber,
+                    isRabies = request.isRabies,
+                    administeredAt = request.administeredAtMillis,
+                    nextDueDateEpochDay = request.nextDueDateEpochDay,
+                    autoDewormingDaysBefore = request.autoDewormingDaysBefore,
+                    stickerPhotoPath = photoPath,
+                    note = request.note
+                )
+            )
+            onSaved()
+        }
+    }
+
+    fun logQuickCareDone(petUuid: String, type: PreventativeType, repeatInDays: Long, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val today = LocalDate.now()
+            val millis = today.atTime(LocalTime.NOON).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            careRepository.savePreventative(
+                PreventativeRecord(
+                    uuid = UUID.randomUUID().toString(),
+                    petUuid = petUuid,
+                    type = type,
+                    title = type.labelRu,
+                    administeredAt = millis,
+                    nextDueDateEpochDay = today.plusDays(repeatInDays).toEpochDay()
+                )
+            )
+            onDone()
+        }
+    }
+
+    fun deletePreventative(record: PreventativeRecord, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.softDeletePreventative(record.uuid)
+            onDone()
+        }
+    }
+
+    fun saveFoodProfile(profile: FoodProfile, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.saveFoodProfile(profile)
+            onSaved()
+        }
+    }
+
+    fun deductOneDayFood(profile: FoodProfile, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.deductFoodGrams(profile.uuid, profile.dailyAmount)
+            onDone()
+        }
+    }
+
+    fun deleteFoodProfile(uuid: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.softDeleteFoodProfile(uuid)
+            onDone()
+        }
+    }
+
+    fun startFoodTransition(transition: FoodTransition, onSaved: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.saveFoodTransition(transition)
+            onSaved()
+        }
+    }
+
+    fun finishFoodTransition(uuid: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.finishFoodTransition(uuid)
+            onDone()
+        }
+    }
+}

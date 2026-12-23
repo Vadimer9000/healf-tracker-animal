@@ -41,12 +41,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.petpulse.tracker.core.designsystem.OrganicMeshBackground
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.model.FoodAmountUnit
+import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -55,7 +60,13 @@ import com.petpulse.tracker.core.ui.components.GlassToastHost
 import com.petpulse.tracker.core.ui.components.RadialQuickAction
 import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
-import com.petpulse.tracker.feature.care.CarePlaceholderScreen
+import com.petpulse.tracker.feature.care.CareScreen
+import com.petpulse.tracker.feature.care.CareViewModel
+import com.petpulse.tracker.feature.care.sheets.AddFoodProfileSheet
+import com.petpulse.tracker.feature.care.sheets.AddPreventativeSheet
+import com.petpulse.tracker.feature.care.sheets.AddTreatmentSheet
+import com.petpulse.tracker.feature.care.sheets.SkipReasonSheet
+import com.petpulse.tracker.feature.care.sheets.StartFoodTransitionSheet
 import com.petpulse.tracker.feature.medcard.MedcardScreen
 import com.petpulse.tracker.feature.pet.PetProfileScreen
 import com.petpulse.tracker.feature.pet.VetEmergencyCardSheet
@@ -63,6 +74,7 @@ import com.petpulse.tracker.feature.pet.wizard.AddEditPetSheet
 import com.petpulse.tracker.feature.settings.SettingsSheet
 import com.petpulse.tracker.feature.today.PetFilterPillBar
 import com.petpulse.tracker.feature.today.TodayScreen
+import com.petpulse.tracker.feature.today.TodayViewModel
 import com.petpulse.tracker.feature.vitals.AddSymptomSheet
 import com.petpulse.tracker.feature.vitals.AddTemperatureSheet
 import com.petpulse.tracker.feature.vitals.AddWeightSheet
@@ -76,6 +88,9 @@ fun MainAppShell(
     onOpenShowcase: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val todayViewModel: TodayViewModel = hiltViewModel()
+    val careViewModel: CareViewModel = hiltViewModel()
+    val careState by careViewModel.uiState.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val toastState = rememberGlassToastState()
@@ -90,6 +105,14 @@ fun MainAppShell(
     var activeVitalSheet by remember { mutableStateOf<VitalSheetType?>(null) }
     var vitalSheetPetUuid by remember { mutableStateOf<String?>(null) }
     var viewingPhotoPath by remember { mutableStateOf<String?>(null) }
+    var taskPendingSkip by remember { mutableStateOf<CareTaskItem?>(null) }
+    var showTreatmentSheet by remember { mutableStateOf(false) }
+    var preselectedEpisodeUuid by remember { mutableStateOf<String?>(null) }
+    var showPreventativeSheet by remember { mutableStateOf(false) }
+    var initialPreventativeType by remember { mutableStateOf<PreventativeType?>(null) }
+    var showFoodSheet by remember { mutableStateOf(false) }
+    var editingFoodProfile by remember { mutableStateOf<FoodProfile?>(null) }
+    var showTransitionSheet by remember { mutableStateOf(false) }
 
     val openAddWizard: () -> Unit = {
         editingPet = null
@@ -126,12 +149,18 @@ fun MainAppShell(
                     DockTab.TODAY -> TodayScreen(
                         pets = state.pets,
                         selectedFilterPetUuid = state.todayFilterPetUuid,
+                        handednessMode = state.userPreferences.handednessMode,
+                        weightAnalysesByPet = state.weightAnalysesByPet,
+                        toastState = toastState,
                         onOpenSettings = { showSettingsSheet = true },
                         onAddPetClick = openAddWizard,
                         onPetCardClick = { pet ->
                             viewModel.selectPet(pet.uuid)
                             viewModel.selectTab(DockTab.PET)
-                        }
+                        },
+                        onRequestSkip = { task -> taskPendingSkip = task },
+                        onOpenCareTab = { viewModel.selectTab(DockTab.CARE) },
+                        viewModel = todayViewModel
                     )
 
                     DockTab.PET -> PetProfileScreen(
@@ -158,9 +187,24 @@ fun MainAppShell(
                         onViewPhoto = { path -> viewingPhotoPath = path }
                     )
 
-                    DockTab.CARE -> CarePlaceholderScreen(
-                        activePet = state.activePet,
-                        selectedCity = state.userPreferences.selectedCity
+                    DockTab.CARE -> CareScreen(
+                        toastState = toastState,
+                        onAddPetClick = openAddWizard,
+                        onViewPhoto = { path -> viewingPhotoPath = path },
+                        onOpenAddTreatment = { epUuid ->
+                            preselectedEpisodeUuid = epUuid
+                            showTreatmentSheet = true
+                        },
+                        onOpenAddPreventative = { prevType ->
+                            initialPreventativeType = prevType
+                            showPreventativeSheet = true
+                        },
+                        onOpenAddFood = { profile ->
+                            editingFoodProfile = profile
+                            showFoodSheet = true
+                        },
+                        onOpenStartTransition = { showTransitionSheet = true },
+                        viewModel = careViewModel
                     )
                 }
             }
@@ -202,7 +246,16 @@ fun MainAppShell(
                         RadialQuickAction.WEIGHT -> openVitalForPet(VitalSheetType.WEIGHT, state.activePet)
                         RadialQuickAction.TEMPERATURE -> openVitalForPet(VitalSheetType.TEMPERATURE, state.activePet)
                         RadialQuickAction.SYMPTOM -> openVitalForPet(VitalSheetType.SYMPTOM, state.activePet)
-                        RadialQuickAction.DOSAGE -> toastState.show("Лечение и расписание — Этап 4")
+                        RadialQuickAction.DOSAGE -> {
+                            val target = state.activePet
+                            if (target == null) {
+                                toastState.show("Сначала добавьте питомца")
+                                openAddWizard()
+                            } else {
+                                preselectedEpisodeUuid = null
+                                showTreatmentSheet = true
+                            }
+                        }
                     }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -222,7 +275,14 @@ fun MainAppShell(
                 },
                 onMedicationUpcoming = {
                     showQuickAddSheet = false
-                    toastState.show("Лечение и расписание — Этап 4")
+                    val target = state.activePet
+                    if (target == null) {
+                        toastState.show("Сначала добавьте питомца")
+                        openAddWizard()
+                    } else {
+                        preselectedEpisodeUuid = null
+                        showTreatmentSheet = true
+                    }
                 }
             )
 
@@ -433,10 +493,93 @@ fun MainAppShell(
                 }
             )
 
-            // Full-screen symptom photo viewer with pinch-to-zoom & swipe-down dismiss
+            // Full-screen symptom/vaccine sticker photo viewer with pinch-to-zoom & swipe-down dismiss
             PhotoViewerSheet(
                 photoPath = viewingPhotoPath,
                 onDismiss = { viewingPhotoPath = null }
+            )
+
+            // Skip reason bottom sheet (triggered from Today task swipe / quick bar)
+            val skipTarget = taskPendingSkip
+            SkipReasonSheet(
+                visible = skipTarget != null,
+                taskTitle = skipTarget?.title.orEmpty(),
+                onDismiss = { taskPendingSkip = null },
+                onConfirm = { reason, note ->
+                    if (skipTarget != null) {
+                        todayViewModel.skipTask(skipTarget, reason, note) {
+                            taskPendingSkip = null
+                            toastState.show(
+                                text = "Пропущено: ${skipTarget.title}",
+                                actionLabel = "Отменить",
+                                onAction = { todayViewModel.undoTaskAction(skipTarget.occurrenceKey) }
+                            )
+                        }
+                    }
+                }
+            )
+
+            // Care sheets hoisted above SymmetricBottomDock
+            val careTargetPet = careState.activePet ?: state.activePet
+            AddTreatmentSheet(
+                visible = showTreatmentSheet,
+                pet = careTargetPet,
+                activeEpisodes = careState.activeEpisodes,
+                preselectedEpisodeUuid = preselectedEpisodeUuid,
+                onDismiss = { showTreatmentSheet = false },
+                onSave = { req ->
+                    val target = careTargetPet ?: return@AddTreatmentSheet
+                    careViewModel.saveTreatment(target.uuid, req) {
+                        showTreatmentSheet = false
+                        preselectedEpisodeUuid = null
+                        toastState.show("Курс сохранён")
+                    }
+                }
+            )
+
+            AddPreventativeSheet(
+                visible = showPreventativeSheet,
+                pet = careTargetPet,
+                initialType = initialPreventativeType,
+                onDismiss = { showPreventativeSheet = false },
+                onSave = { req ->
+                    val target = careTargetPet ?: return@AddPreventativeSheet
+                    careViewModel.savePreventative(target.uuid, req) {
+                        showPreventativeSheet = false
+                        initialPreventativeType = null
+                        toastState.show("Запись сохранена")
+                    }
+                }
+            )
+
+            AddFoodProfileSheet(
+                visible = showFoodSheet,
+                pet = careTargetPet,
+                editingProfile = editingFoodProfile,
+                onDismiss = { showFoodSheet = false },
+                onSave = { profile ->
+                    careViewModel.saveFoodProfile(profile) {
+                        showFoodSheet = false
+                        editingFoodProfile = null
+                        toastState.show("Корм сохранён")
+                    }
+                }
+            )
+
+            StartFoodTransitionSheet(
+                visible = showTransitionSheet,
+                pet = careTargetPet,
+                currentFoodName = careState.currentFood?.brandName,
+                defaultDailyGrams = careState.currentFood
+                    ?.takeIf { it.amountUnit == FoodAmountUnit.GRAMS }
+                    ?.dailyAmount,
+                onDismiss = { showTransitionSheet = false },
+                onSave = { transition ->
+                    careViewModel.startFoodTransition(transition) {
+                        showTransitionSheet = false
+                        toastState.show("Плавный переход запущен")
+                    }
+                }
             )
         }
     }
@@ -505,7 +648,7 @@ private fun QuickAddSheet(
             QuickAddRow(
                 icon = Icons.Rounded.Medication,
                 title = "Лекарство",
-                subtitle = "Лечение и расписание — Этап 4",
+                subtitle = "Курс лечения, микродозы и напоминания",
                 onClick = {
                     haptics.tick()
                     onMedicationUpcoming()

@@ -1,6 +1,12 @@
 package com.petpulse.tracker.feature.today
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,47 +36,101 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.MonitorWeight
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.petpulse.tracker.core.designsystem.GlassSurface
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.domain.care.TodaySection
+import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
+import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
+import com.petpulse.tracker.core.model.ReminderPriority
+import com.petpulse.tracker.core.notifications.ReminderScheduler
+import com.petpulse.tracker.core.preferences.HandednessMode
+import com.petpulse.tracker.core.ui.components.AmbidextrousSwipeCard
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.GlassToastState
 import com.petpulse.tracker.core.ui.components.PetAvatar
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TodayScreen(
     pets: List<Pet>,
     selectedFilterPetUuid: String?,
+    handednessMode: HandednessMode,
+    weightAnalysesByPet: Map<String, WeightAnalysisResult>,
+    toastState: GlassToastState,
     onOpenSettings: () -> Unit,
     onAddPetClick: () -> Unit,
     onPetCardClick: (Pet) -> Unit,
-    modifier: Modifier = Modifier
+    onRequestSkip: (CareTaskItem) -> Unit,
+    onOpenCareTab: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: TodayViewModel = hiltViewModel()
 ) {
     val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
+    val context = LocalContext.current
+    val careState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    var hasNotifPermission by remember {
+        mutableStateOf(ReminderScheduler.canPostNotifications(context))
+    }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
+        if (granted) {
+            toastState.show("Уведомления включены")
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            viewModel.refreshClock()
+            delay(60_000L)
+        }
+    }
+
     val today = remember { LocalDate.now() }
     val dateFormatter = remember {
         DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))
@@ -77,27 +139,44 @@ fun TodayScreen(
         today.format(dateFormatter).replaceFirstChar { it.titlecase(Locale.forLanguageTag("ru")) }
     }
 
+    val feed = remember(careState, selectedFilterPetUuid) {
+        careState.feedForFilter(selectedFilterPetUuid)
+    }
     val visiblePets = remember(pets, selectedFilterPetUuid) {
         if (selectedFilterPetUuid == null) pets else pets.filter { it.uuid == selectedFilterPetUuid }
     }
+    val weightDropAlertCount = remember(visiblePets, weightAnalysesByPet) {
+        visiblePets.count { pet -> weightAnalysesByPet[pet.uuid]?.status == WeightTrendStatus.ALERT_DROP }
+    }
+    val lowStockCount = remember(careState, selectedFilterPetUuid) {
+        careState.lowStockCountForFilter(selectedFilterPetUuid)
+    }
 
-    val bottomPadding = if (pets.isNotEmpty()) 174.dp else 118.dp
+    var showCompletedSection by remember { mutableStateOf(false) }
+
+    val bottomPadding = if (pets.isNotEmpty()) 176.dp else 118.dp
+    val activeSections = remember(feed) {
+        listOf(TodaySection.OVERDUE, TodaySection.MORNING, TodaySection.AFTERNOON, TodaySection.EVENING)
+            .filter { feed.sections[it]?.isNotEmpty() == true }
+    }
+    val completedTasks = feed.sections[TodaySection.COMPLETED_OR_SKIPPED].orEmpty()
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding(),
         contentPadding = PaddingValues(
-            start = 18.dp,
-            end = 18.dp,
             top = 14.dp,
             bottom = bottomPadding
         ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Header
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -122,10 +201,7 @@ fun TodayScreen(
                     shape = CircleShape,
                     blurRadius = 20.dp
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
                             contentDescription = "Настройки",
@@ -140,7 +216,9 @@ fun TodayScreen(
         if (pets.isEmpty()) {
             item {
                 GlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
                     cornerRadius = PetPulseRadii.Sheet
                 ) {
                     Column(
@@ -163,25 +241,19 @@ fun TodayScreen(
                                 modifier = Modifier.size(30.dp)
                             )
                         }
-
                         Spacer(modifier = Modifier.height(16.dp))
-
                         Text(
                             text = "Добавьте первого питомца",
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary
                         )
-
                         Spacer(modifier = Modifier.height(8.dp))
-
                         Text(
                             text = "PetPulse автоматически подберёт нормы температуры, веса, ЧДД и нужные модули ухода под вид вашего питомца.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
                         )
-
                         Spacer(modifier = Modifier.height(20.dp))
-
                         GlassPrimaryButton(
                             text = "Создать профиль питомца",
                             leadingIcon = Icons.Rounded.Add,
@@ -191,81 +263,386 @@ fun TodayScreen(
                 }
             }
         } else {
+            // Optional notification permission banner on Android 13+
+            if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                item {
+                    GlassSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clickable {
+                                haptics.tick()
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            },
+                        cornerRadius = PetPulseRadii.Card,
+                        borderColor = colors.honey.copy(alpha = 0.65f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.honeyBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = colors.honeyText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Включите уведомления",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Чтобы получать напоминания о лекарствах и прививках",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textSecondary)
+                        }
+                    }
+                }
+            }
+
+            // Day summary glass card with progress bar & alert badges
+            item {
+                val done = feed.completedCount + feed.skippedCount
+                val total = feed.totalCount
+                val targetProgress = if (total > 0) done.toFloat() / total.toFloat() else 0f
+                val animatedProgress by animateFloatAsState(
+                    targetValue = targetProgress.coerceIn(0f, 1f),
+                    animationSpec = spring(),
+                    label = "todayProgress"
+                )
+
+                GlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    cornerRadius = PetPulseRadii.Card
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Прогресс дня",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = if (total > 0) "$done из $total" else "Нет задач",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (total > 0 && done == total) colors.primary else colors.textSecondary
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.secondarySurface)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(animatedProgress)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.primary)
+                            )
+                        }
+
+                        if (feed.overdueCriticalCount > 0 || weightDropAlertCount > 0 || lowStockCount > 0) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (feed.overdueCriticalCount > 0) {
+                                    SummaryAlertBadge(
+                                        icon = Icons.Rounded.WarningAmber,
+                                        text = "Крит. просрочено: ${feed.overdueCriticalCount}",
+                                        bg = colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f),
+                                        fg = colors.terracotta
+                                    )
+                                }
+                                if (weightDropAlertCount > 0) {
+                                    SummaryAlertBadge(
+                                        icon = Icons.Rounded.MonitorWeight,
+                                        text = "Падение веса: $weightDropAlertCount",
+                                        bg = colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f),
+                                        fg = colors.terracotta
+                                    )
+                                }
+                                if (lowStockCount > 0) {
+                                    SummaryAlertBadge(
+                                        icon = Icons.Rounded.Inventory2,
+                                        text = "Мало корма: $lowStockCount",
+                                        bg = colors.honeyBg,
+                                        fg = colors.honeyText
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Active task sections
+            if (activeSections.isEmpty() && completedTasks.isEmpty()) {
+                item {
+                    GlassSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clickable(onClick = onOpenCareTab),
+                        cornerRadius = PetPulseRadii.Card
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                    .background(colors.secondarySurface),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircleOutline,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "На сегодня задач нет",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.textPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Добавьте курс лечения, прививку или режим кормления во вкладке «Уход».",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textSecondary)
+                        }
+                    }
+                }
+            }
+
+            activeSections.forEach { section ->
+                val tasksInSection = feed.sections[section].orEmpty()
+                val isOverdueSection = section == TodaySection.OVERDUE
+
+                item(key = "header_${section.name}") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = section.titleRu,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isOverdueSection) colors.terracotta else colors.textPrimary
+                        )
+                        Text(
+                            text = "${tasksInSection.size}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (isOverdueSection) colors.terracotta else colors.textSecondary
+                        )
+                    }
+                }
+
+                items(items = tasksInSection, key = { it.occurrenceKey }) { task ->
+                    val accent = colors.accentAt(task.petAccentColorIndex)
+                    val isCritical = task.priority == ReminderPriority.CRITICAL
+                    val badge = buildList {
+                        if (isCritical) add("Крит.")
+                        task.courseBadgeText?.let { add(it) }
+                    }.joinToString(" · ").takeIf { it.isNotBlank() }
+
+                    AmbidextrousSwipeCard(
+                        title = task.title,
+                        subtitle = task.subtitle,
+                        timeBadge = task.timeBadge,
+                        completed = task.isCompleted,
+                        handednessMode = handednessMode,
+                        accentDotColor = accent.tint,
+                        badgeText = badge,
+                        isCritical = isCritical,
+                        isOverdue = task.isOverdue,
+                        isSkipped = task.isSkipped,
+                        priorityIcon = if (isCritical) Icons.Rounded.PriorityHigh else null,
+                        onComplete = {
+                            viewModel.completeTask(task) {
+                                toastState.show(
+                                    text = "Выполнено: ${task.title}",
+                                    actionLabel = "Отменить",
+                                    onAction = { viewModel.undoTaskAction(task.occurrenceKey) }
+                                )
+                            }
+                        },
+                        onSnoozeOneHour = {
+                            viewModel.snoozeOneHour(task) {
+                                toastState.show(
+                                    text = "Отложено на 1 ч: ${task.title}",
+                                    actionLabel = "Отменить",
+                                    onAction = { viewModel.undoTaskAction(task.occurrenceKey) }
+                                )
+                            }
+                        },
+                        onSkip = { onRequestSkip(task) }
+                    )
+                }
+            }
+
+            // Collapsible Completed / Skipped section
+            if (completedTasks.isNotEmpty()) {
+                item(key = "header_completed_toggle") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                            .background(colors.secondarySurface.copy(alpha = 0.7f))
+                            .clickable {
+                                haptics.tick()
+                                showCompletedSection = !showCompletedSection
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Выполнено / Пропущено (${completedTasks.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textSecondary
+                        )
+                        Icon(
+                            imageVector = if (showCompletedSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+
+                if (showCompletedSection) {
+                    items(items = completedTasks, key = { "done_${it.occurrenceKey}" }) { task ->
+                        val accent = colors.accentAt(task.petAccentColorIndex)
+                        val doneSubtitle = if (task.isSkipped && task.skipReason != null) {
+                            "${task.subtitle} · ${task.skipReason.labelRu}"
+                        } else {
+                            task.subtitle
+                        }
+                        AmbidextrousSwipeCard(
+                            title = task.title,
+                            subtitle = doneSubtitle,
+                            timeBadge = if (task.isSkipped) "Пропуск" else task.timeBadge,
+                            completed = task.isCompleted,
+                            handednessMode = handednessMode,
+                            accentDotColor = accent.tint,
+                            isSkipped = task.isSkipped,
+                            onComplete = {
+                                viewModel.undoTaskAction(task.occurrenceKey)
+                                toastState.show("Возвращено в список: ${task.title}")
+                            },
+                            onSnoozeOneHour = {
+                                viewModel.snoozeOneHour(task) {
+                                    toastState.show("Отложено на 1 ч: ${task.title}")
+                                }
+                            },
+                            onSkip = { onRequestSkip(task) }
+                        )
+                    }
+                }
+            }
+
+            // Compact pets summary at bottom
             item {
                 Text(
                     text = if (selectedFilterPetUuid == null) "Сводка питомцев" else "Выбранный питомец",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.textPrimary,
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp)
                 )
             }
 
-            items(visiblePets, key = { it.uuid }) { pet ->
+            items(visiblePets, key = { "pet_${it.uuid}" }) { pet ->
                 TodayPetSummaryCard(
                     pet = pet,
-                    onClick = { onPetCardClick(pet) }
+                    onClick = { onPetCardClick(pet) },
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Лента задач на день",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary
-                )
-            }
-
-            item {
-                GlassSurface(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = PetPulseRadii.Card
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                .background(colors.secondarySurface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircleOutline,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Пока задач нет",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Напоминания о приёме лекарств, прививках и уходе появятся на Этапе 4.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textSecondary
-                            )
-                        }
-                    }
-                }
             }
         }
     }
 }
 
 @Composable
+private fun SummaryAlertBadge(
+    icon: ImageVector,
+    text: String,
+    bg: Color,
+    fg: Color
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = fg,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun TodayPetSummaryCard(
     pet: Pet,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
     val accent = colors.accentAt(pet.accentColorIndex)
@@ -274,7 +651,7 @@ private fun TodayPetSummaryCard(
     }
 
     GlassSurface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         cornerRadius = PetPulseRadii.Card,
@@ -286,8 +663,8 @@ private fun TodayPetSummaryCard(
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            PetAvatar(pet = pet, size = 54.dp)
-            Spacer(modifier = Modifier.width(14.dp))
+            PetAvatar(pet = pet, size = 50.dp)
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

@@ -29,6 +29,11 @@ class PetPhotoStorage @Inject constructor(
             if (!exists()) mkdirs()
         }
 
+    private val vaccineStickersDir: File
+        get() = File(context.filesDir, VACCINE_STICKERS_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+        }
+
     suspend fun savePetPhoto(sourceUri: Uri, petUuid: String): String? = withContext(Dispatchers.IO) {
         saveCompressedImage(
             sourceUri = sourceUri,
@@ -45,12 +50,24 @@ class PetPhotoStorage @Inject constructor(
         )
     }
 
+    suspend fun saveVaccineStickerPhoto(sourceUri: Uri, recordUuid: String): String? = withContext(Dispatchers.IO) {
+        saveCompressedImage(
+            sourceUri = sourceUri,
+            targetFile = File(vaccineStickersDir, "$recordUuid.jpg"),
+            maxDimensionPx = STICKER_MAX_DIMENSION_PX
+        )
+    }
+
     suspend fun deletePetPhoto(photoPath: String?) = withContext(Dispatchers.IO) {
         deleteFileSafely(photoPath, photosDir)
     }
 
     suspend fun deleteSymptomPhoto(photoPath: String?) = withContext(Dispatchers.IO) {
         deleteFileSafely(photoPath, symptomPhotosDir)
+    }
+
+    suspend fun deleteVaccineStickerPhoto(photoPath: String?) = withContext(Dispatchers.IO) {
+        deleteFileSafely(photoPath, vaccineStickersDir)
     }
 
     private fun saveCompressedImage(
@@ -159,8 +176,10 @@ class PetPhotoStorage @Inject constructor(
     companion object {
         private const val PHOTOS_DIR_NAME = "pet_photos"
         private const val SYMPTOM_PHOTOS_DIR_NAME = "symptom_photos"
+        private const val VACCINE_STICKERS_DIR_NAME = "vaccine_stickers"
         private const val MAX_DIMENSION_PX = 1024
         private const val SYMPTOM_MAX_DIMENSION_PX = 1280
+        private const val STICKER_MAX_DIMENSION_PX = 1280
         private const val JPEG_QUALITY = 85
     }
 }
