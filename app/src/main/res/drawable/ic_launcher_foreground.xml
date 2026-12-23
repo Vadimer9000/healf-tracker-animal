@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist paw + pulse line -->
+    <path
+        android:fillColor="#FBF9F5"
+        android:pathData="M54,53c-9.5,0 -17,6.6 -17,14.8c0,5.2 3.8,9.2 9,9.2c3.2,0 5.5,-1.5 8,-1.5s4.8,1.5 8,1.5c5.2,0 9,-4 9,-9.2C71,59.6 63.5,53 54,53z" />
+    <path
+        android:fillColor="#FBF9F5"
+        android:pathData="M34.5,48.5m-6,0a6,7.5 -20,1 0,12 0a6,7.5 -20,1 0,-12 0" />
+    <path
+        android:fillColor="#FBF9F5"
+        android:pathData="M46.5,37m-5.8,0a5.8,7.4 -8,1 0,11.6 0a5.8,7.4 -8,1 0,-11.6 0" />
+    <path
+        android:fillColor="#FBF9F5"
+        android:pathData="M61.5,37m-5.8,0a5.8,7.4 8,1 0,11.6 0a5.8,7.4 8,1 0,-11.6 0" />
+    <path
+        android:fillColor="#FBF9F5"
+        android:pathData="M73.5,48.5m-6,0a6,7.5 20,1 0,12 0a6,7.5 20,1 0,-12 0" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M42,66 L47.5,66 L51,59.5 L55.5,72 L59,64.5 L61.5,66 L66,66"
+        android:strokeColor="#4A7C59"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+</vector>

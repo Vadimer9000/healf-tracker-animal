@@ -1,0 +1,58 @@
+package com.petpulse.tracker.core.database
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Upsert
+import com.petpulse.tracker.core.model.SyncStatus
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PetDao {
+    @Query(
+        "SELECT * FROM pets " +
+            "WHERE isDeleted = 0 AND isArchived = 0 " +
+            "ORDER BY sortOrder ASC, createdAt ASC"
+    )
+    fun observeActivePets(): Flow<List<PetEntity>>
+
+    @Query("SELECT * FROM pets WHERE uuid = :uuid AND isDeleted = 0 LIMIT 1")
+    fun observePetById(uuid: String): Flow<PetEntity?>
+
+    @Query("SELECT * FROM pets WHERE uuid = :uuid LIMIT 1")
+    suspend fun getPetById(uuid: String): PetEntity?
+
+    @Upsert
+    suspend fun upsertPet(entity: PetEntity)
+
+    @Query(
+        "UPDATE pets SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus " +
+            "WHERE uuid = :uuid"
+    )
+    suspend fun softDeletePet(
+        uuid: String,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    )
+
+    @Query(
+        "UPDATE pets SET isArchived = :isArchived, updatedAt = :updatedAt, syncStatus = :syncStatus " +
+            "WHERE uuid = :uuid"
+    )
+    suspend fun setArchived(
+        uuid: String,
+        isArchived: Boolean,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    )
+
+    @Query(
+        "UPDATE pets SET sortOrder = :sortOrder, updatedAt = :updatedAt, syncStatus = :syncStatus " +
+            "WHERE uuid = :uuid"
+    )
+    suspend fun updateOrder(
+        uuid: String,
+        sortOrder: Int,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    )
+}
