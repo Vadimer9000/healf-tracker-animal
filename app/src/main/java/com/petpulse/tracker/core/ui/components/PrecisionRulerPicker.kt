@@ -66,7 +66,7 @@ fun PrecisionRulerPicker(
     val density = LocalDensity.current
 
     val tickSpacing = 12.dp
-    val rulerHeight = 76.dp
+    val rulerHeight = 82.dp
     val tickSpacingPx = with(density) { tickSpacing.toPx() }
     val resolvedDecimals = remember(step, decimals) {
         decimals ?: RulerPickerLogic.decimalPlaces(step)
@@ -258,8 +258,8 @@ fun PrecisionRulerPicker(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .requiredWidth(56.dp)
-                                    .padding(bottom = 8.dp),
+                                    .requiredWidth(60.dp)
+                                    .padding(bottom = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -84,7 +85,8 @@ fun AmbidextrousSwipeCard(
     isCritical: Boolean = false,
     isOverdue: Boolean = false,
     isSkipped: Boolean = false,
-    priorityIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
+    priorityIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    onAdjustPortion: (() -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -497,9 +499,9 @@ fun AmbidextrousSwipeCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     QuickActionPill(
                         label = "Готово",
@@ -521,10 +523,10 @@ fun AmbidextrousSwipeCard(
                             showQuickBar = false
                             onSnoozeOneHour()
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.85f)
                     )
                     QuickActionPill(
-                        label = "Пропустить",
+                        label = "Пропуск",
                         icon = Icons.Rounded.DoNotDisturbOn,
                         isDanger = true,
                         onClick = {
@@ -532,11 +534,24 @@ fun AmbidextrousSwipeCard(
                             showQuickBar = false
                             onSkip()
                         },
-                        modifier = Modifier.weight(1.25f)
+                        modifier = Modifier.weight(1f)
                     )
+                    if (onAdjustPortion != null) {
+                        QuickActionPill(
+                            label = "Порция",
+                            icon = Icons.Rounded.PieChart,
+                            isPrimary = false,
+                            onClick = {
+                                haptics.tick()
+                                showQuickBar = false
+                                onAdjustPortion()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(colors.canvas.copy(alpha = 0.6f))
                             .clickable { showQuickBar = false },
@@ -578,20 +593,23 @@ private fun QuickActionPill(
 
     Row(
         modifier = modifier
+            .height(36.dp)
             .clip(RoundedCornerShape(PetPulseRadii.Pill))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
-        Spacer(modifier = Modifier.width(4.dp))
+        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+        Spacer(modifier = Modifier.width(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = fg,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.model.Pet
@@ -173,6 +175,7 @@ fun GlassInputField(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = PetPulseDimens.InputHeight)
                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
                 .background(colors.secondarySurface)
                 .border(
@@ -180,7 +183,8 @@ fun GlassInputField(
                     color = if (isError) colors.terracotta else colors.glassBorder,
                     shape = RoundedCornerShape(PetPulseRadii.Medium)
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
         ) {
             if (value.isEmpty()) {
                 Text(
@@ -263,7 +267,7 @@ fun GlassPrimaryButton(
     containerColor: Color? = null,
     contentColor: Color? = null,
     leadingIcon: ImageVector? = null,
-    height: Dp = 52.dp,
+    height: Dp = PetPulseDimens.ButtonHeight,
     horizontalPadding: Dp = 20.dp
 ) {
     val colors = PetPulseTheme.colors
@@ -307,7 +311,7 @@ fun GlassSecondaryButton(
     modifier: Modifier = Modifier,
     tintColor: Color? = null,
     leadingIcon: ImageVector? = null,
-    height: Dp = 46.dp,
+    height: Dp = PetPulseDimens.SecondaryButtonHeight,
     horizontalPadding: Dp = 16.dp
 ) {
     val colors = PetPulseTheme.colors

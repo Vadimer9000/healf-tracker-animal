@@ -204,6 +204,18 @@ interface CareDao {
 
     @Query(
         "UPDATE food_profiles SET isCurrent = 0, updatedAt = :updatedAt, syncStatus = :syncStatus " +
+            "WHERE petUuid = :petUuid AND uuid != :excludeUuid AND isTemporary = :isTemporary AND isCurrent = 1 AND isDeleted = 0"
+    )
+    suspend fun clearOtherCurrentFoodProfilesOfType(
+        petUuid: String,
+        excludeUuid: String,
+        isTemporary: Boolean,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    )
+
+    @Query(
+        "UPDATE food_profiles SET isCurrent = 0, updatedAt = :updatedAt, syncStatus = :syncStatus " +
             "WHERE petUuid = :petUuid AND uuid != :excludeUuid AND isCurrent = 1 AND isDeleted = 0"
     )
     suspend fun clearOtherCurrentFoodProfiles(

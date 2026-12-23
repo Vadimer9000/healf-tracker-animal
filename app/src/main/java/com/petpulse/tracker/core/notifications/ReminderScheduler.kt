@@ -19,6 +19,7 @@ import com.petpulse.tracker.core.database.CareDao
 import com.petpulse.tracker.core.database.PetDao
 import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.toDomain
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimator
 import com.petpulse.tracker.core.domain.care.TodayTaskGenerator
 import com.petpulse.tracker.core.domain.care.VaccinationReminderPlanner
@@ -173,10 +174,12 @@ class ReminderScheduler @Inject constructor(
 
         val manager = NotificationManagerCompat.from(context)
 
-        // 1. Low food stock (<= lowStockAlertDays, capped to <= 5 days notice)
+        // 1. Low food stock (only effective active food per pet — paused main food is ignored)
         val foodProfiles = careDao.getCurrentFoodProfiles().map { it.toDomain() }
-        foodProfiles.forEach { profile ->
-            val pet = petsById[profile.petUuid] ?: return@forEach
+        foodProfiles.groupBy { it.petUuid }.forEach { (petUuid, petFoods) ->
+            val pet = petsById[petUuid] ?: return@forEach
+            val profile = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay).effectiveFood
+                ?: return@forEach
             val estimate = FoodStockEstimator.estimate(profile) ?: return@forEach
             if (estimate.daysLeft <= 5 && estimate.isLowStock) {
                 val dedupKey = "adv_food_${profile.uuid}_$todayEpochDay"

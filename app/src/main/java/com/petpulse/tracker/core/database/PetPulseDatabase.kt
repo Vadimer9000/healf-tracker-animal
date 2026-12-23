@@ -24,7 +24,7 @@ import androidx.room.TypeConverters
         SyncedFileMappingEntity::class,
         AiAnalysisRecordEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(PetConverters::class)

@@ -46,6 +46,9 @@ object ApiErrorCodes {
     const val PREMIUM_REQUIRED = "PREMIUM_REQUIRED"
     const val AI_QUOTA_EXCEEDED = "AI_QUOTA_EXCEEDED"
     const val AI_NOT_CONFIGURED = "AI_NOT_CONFIGURED"
+    const val AI_PROVIDER_OVERLOADED = "AI_PROVIDER_OVERLOADED"
+    const val AI_TIMEOUT = "AI_TIMEOUT"
+    const val AI_PROVIDER_ERROR = "AI_PROVIDER_ERROR"
     const val TOKEN_REVOKED = "TOKEN_REVOKED"
     const val UNAUTHORIZED = "UNAUTHORIZED"
     const val INVALID_TOKEN = "INVALID_TOKEN"
@@ -86,7 +89,8 @@ object ApiErrorParser {
         403 -> ApiErrorCodes.PREMIUM_REQUIRED
         413 -> ApiErrorCodes.FILE_TOO_LARGE
         429 -> ApiErrorCodes.AI_QUOTA_EXCEEDED
-        503 -> ApiErrorCodes.AI_NOT_CONFIGURED
+        503 -> ApiErrorCodes.AI_PROVIDER_OVERLOADED
+        504 -> ApiErrorCodes.AI_TIMEOUT
         else -> ApiErrorCodes.HTTP_ERROR
     }
 
@@ -94,6 +98,9 @@ object ApiErrorParser {
         ApiErrorCodes.PREMIUM_REQUIRED -> "Функция доступна в Premium-подписке"
         ApiErrorCodes.AI_QUOTA_EXCEEDED -> "Месячная квота ИИ-запросов исчерпана"
         ApiErrorCodes.AI_NOT_CONFIGURED -> "ИИ-сервис пока не настроен на сервере"
+        ApiErrorCodes.AI_PROVIDER_OVERLOADED -> "ИИ-сервис временно перегружен. Попробуйте ещё раз через минуту."
+        ApiErrorCodes.AI_TIMEOUT -> "ИИ-сервис не успел ответить. Попробуйте ещё раз."
+        ApiErrorCodes.AI_PROVIDER_ERROR -> "Ошибка обращения к ИИ-сервису. Попробуйте позже."
         ApiErrorCodes.TOKEN_REVOKED -> "Сессия истекла. Войдите снова."
         ApiErrorCodes.INVALID_CREDENTIALS -> "Неверный email или пароль"
         ApiErrorCodes.EMAIL_ALREADY_EXISTS -> "Аккаунт с таким email уже существует"

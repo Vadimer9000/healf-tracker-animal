@@ -111,10 +111,10 @@ fun AiAssistantSheet(
     }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.addPdfUri(uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.addPdfUris(uris)
         }
     }
 
@@ -371,12 +371,12 @@ fun AiAssistantSheet(
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Text(
-                                            text = file.displayName,
+                                            text = "${file.displayName} · ${formatFileSize(file.sizeBytes)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 180.dp)
+                                            modifier = Modifier.widthIn(max = 200.dp)
                                         )
                                         Box(
                                             modifier = Modifier
@@ -1070,4 +1070,10 @@ private fun AiLoadingRow(label: String) {
 private fun copyText(context: android.content.Context, label: String, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java)
     clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes <= 0L -> "0 КБ"
+    bytes < 1024L * 1024L -> "${((bytes + 1023L) / 1024L).coerceAtLeast(1L)} КБ"
+    else -> String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
 }

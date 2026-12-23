@@ -66,7 +66,8 @@ data class AttachedAiFile(
     val displayName: String,
     val file: File,
     val mimeType: String,
-    val isPdf: Boolean
+    val isPdf: Boolean,
+    val sizeBytes: Long = file.length()
 )
 
 @Immutable
@@ -212,21 +213,41 @@ class AiAssistantViewModel @Inject constructor(
         }
     }
 
-    fun addPdfUri(uri: Uri) {
+    fun addPdfUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            if (attachedFiles.value.size >= MAX_FILES) {
+            val remaining = MAX_FILES - attachedFiles.value.size
+            if (remaining <= 0) {
                 errorMessage.value = "Можно прикрепить не более $MAX_FILES файлов"
                 return@launch
             }
-            val added = withContext(Dispatchers.IO) { copyPdfToCache(uri) }
-            if (added != null) {
+            var skippedOversize = false
+            val added = withContext(Dispatchers.IO) {
+                uris.take(remaining).mapNotNull { uri ->
+                    val copied = copyPdfToCache(uri)
+                    if (copied != null && copied.sizeBytes > MAX_FILE_BYTES) {
+                        runCatching { copied.file.delete() }
+                        skippedOversize = true
+                        null
+                    } else {
+                        copied
+                    }
+                }
+            }
+            if (added.isNotEmpty()) {
                 attachedFiles.value = attachedFiles.value + added
-                errorMessage.value = null
+                errorMessage.value = if (skippedOversize) "Файлы больше 10 МБ были пропущены" else null
             } else {
-                errorMessage.value = "Не удалось прочитать PDF-файл"
+                errorMessage.value = if (skippedOversize) {
+                    "Файл превышает лимит 10 МБ"
+                } else {
+                    "Не удалось прочитать PDF-файл"
+                }
             }
         }
     }
+
+    fun addPdfUri(uri: Uri) = addPdfUris(listOf(uri))
 
     fun analyzeDocuments(pet: Pet) {
         val files = attachedFiles.value
@@ -533,7 +554,8 @@ class AiAssistantViewModel @Inject constructor(
             displayName = queryDisplayName(uri) ?: "photo_$id.jpg",
             file = target,
             mimeType = "image/jpeg",
-            isPdf = false
+            isPdf = false,
+            sizeBytes = target.length()
         )
     }.getOrNull()
 
@@ -556,7 +578,8 @@ class AiAssistantViewModel @Inject constructor(
             displayName = queryDisplayName(uri) ?: "document_$id.pdf",
             file = target,
             mimeType = "application/pdf",
-            isPdf = true
+            isPdf = true,
+            sizeBytes = target.length()
         )
     }.getOrNull()
 
@@ -588,6 +611,7 @@ class AiAssistantViewModel @Inject constructor(
 
     companion object {
         const val MAX_FILES = 5
+        const val MAX_FILE_BYTES = 10L * 1024L * 1024L
         const val KIND_DOCUMENT = "DOCUMENT"
         const val KIND_ANAMNESIS = "ANAMNESIS"
         private const val MAX_IMAGE_PX = 1600

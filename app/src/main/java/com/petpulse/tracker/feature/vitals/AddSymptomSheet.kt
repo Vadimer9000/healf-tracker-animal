@@ -93,11 +93,17 @@ fun AddSymptomSheet(
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null && selectedPhotos.size < MAX_SYMPTOM_PHOTOS && uri !in selectedPhotos) {
-            haptics.confirm()
-            selectedPhotos = selectedPhotos + uri
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_SYMPTOM_PHOTOS)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val remaining = MAX_SYMPTOM_PHOTOS - selectedPhotos.size
+            if (remaining > 0) {
+                val added = uris.filterNot { it in selectedPhotos }.take(remaining)
+                if (added.isNotEmpty()) {
+                    haptics.confirm()
+                    selectedPhotos = selectedPhotos + added
+                }
+            }
         }
     }
 

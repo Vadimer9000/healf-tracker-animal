@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimate
 import com.petpulse.tracker.core.domain.care.FoodStockEstimator
 import com.petpulse.tracker.core.domain.care.FoodTransitionCalculator
@@ -17,6 +18,7 @@ import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PreventativeRecord
 import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.model.TaskActionLog
 import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.feature.care.sheets.PreventativeSaveRequest
@@ -51,8 +53,14 @@ data class CareUiState(
     val schedules: List<MedicationSchedule> = emptyList(),
     val preventatives: List<PreventativeRecord> = emptyList(),
     val currentFood: FoodProfile? = null,
+    val activeTemporaryFood: FoodProfile? = null,
+    val pausedMainFood: FoodProfile? = null,
+    val expiredTemporaryFood: FoodProfile? = null,
+    val mainFoods: List<FoodProfile> = emptyList(),
     val foodStockEstimate: FoodStockEstimate? = null,
+    val pausedMainStockEstimate: FoodStockEstimate? = null,
     val previousFoods: List<FoodProfile> = emptyList(),
+    val foodLogs: List<TaskActionLog> = emptyList(),
     val activeTransition: FoodTransition? = null,
     val transitionDayPlan: FoodTransitionDayPlan? = null
 ) {
@@ -78,17 +86,23 @@ class CareViewModel @Inject constructor(
         val schedules: List<MedicationSchedule>,
         val preventatives: List<PreventativeRecord>,
         val foods: List<FoodProfile>,
-        val transitions: List<FoodTransition>
+        val transitions: List<FoodTransition>,
+        val logs: List<TaskActionLog>
     )
 
     private val allCareFlow = combine(
-        careRepository.observeAllEpisodes(),
-        careRepository.observeAllMedicationSchedules(),
-        careRepository.observeAllPreventatives(),
-        careRepository.observeAllFoodProfiles(),
-        careRepository.observeAllFoodTransitions()
-    ) { episodes, schedules, preventatives, foods, transitions ->
-        AllCareData(episodes, schedules, preventatives, foods, transitions)
+        combine(
+            careRepository.observeAllEpisodes(),
+            careRepository.observeAllMedicationSchedules(),
+            careRepository.observeAllPreventatives()
+        ) { episodes, schedules, preventatives -> Triple(episodes, schedules, preventatives) },
+        combine(
+            careRepository.observeAllFoodProfiles(),
+            careRepository.observeAllFoodTransitions(),
+            careRepository.observeAllTaskActionLogs()
+        ) { foods, transitions, logs -> Triple(foods, transitions, logs) }
+    ) { first, second ->
+        AllCareData(first.first, first.second, first.third, second.first, second.second, second.third)
     }
 
     val uiState: StateFlow<CareUiState> = combine(
@@ -107,11 +121,20 @@ class CareViewModel @Inject constructor(
         val petSchedules = if (petUuid != null) care.schedules.filter { it.petUuid == petUuid } else emptyList()
         val petPreventatives = if (petUuid != null) care.preventatives.filter { it.petUuid == petUuid } else emptyList()
         val petFoods = if (petUuid != null) care.foods.filter { it.petUuid == petUuid } else emptyList()
-        val currentFood = petFoods.firstOrNull { it.isCurrent }
+        val foodResolution = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay)
+        val effectiveFood = foodResolution.effectiveFood
+        val pausedMain = foodResolution.pausedMainFood
+        val mainFoods = petFoods.filter { !it.isTemporary && !it.isDeleted }
         val activeTransition = if (petUuid != null) {
             care.transitions.firstOrNull { it.petUuid == petUuid && it.isActive }
         } else {
             null
+        }
+        val activeIds = listOfNotNull(effectiveFood?.uuid, pausedMain?.uuid).toSet()
+        val petFoodLogs = if (petUuid != null) {
+            care.logs.filter { !it.isDeleted && it.petUuid == petUuid && it.sourceType == com.petpulse.tracker.core.model.TaskSourceType.FOOD_FEEDING }
+        } else {
+            emptyList()
         }
 
         CareUiState(
@@ -122,9 +145,15 @@ class CareViewModel @Inject constructor(
             archivedEpisodes = petEpisodes.filter { it.status != EpisodeStatus.ACTIVE },
             schedules = petSchedules,
             preventatives = petPreventatives,
-            currentFood = currentFood,
-            foodStockEstimate = currentFood?.let { FoodStockEstimator.estimate(it) },
-            previousFoods = petFoods.filter { !it.isCurrent },
+            currentFood = effectiveFood,
+            activeTemporaryFood = foodResolution.activeTemporaryFood,
+            pausedMainFood = pausedMain,
+            expiredTemporaryFood = foodResolution.expiredTemporaryFood,
+            mainFoods = mainFoods,
+            foodStockEstimate = effectiveFood?.let { FoodStockEstimator.estimate(it) },
+            pausedMainStockEstimate = pausedMain?.let { FoodStockEstimator.estimate(it) },
+            previousFoods = petFoods.filter { it.uuid !in activeIds },
+            foodLogs = petFoodLogs,
             activeTransition = activeTransition,
             transitionDayPlan = activeTransition?.let { FoodTransitionCalculator.planForDate(it, todayEpochDay) }
         )
@@ -266,8 +295,57 @@ class CareViewModel @Inject constructor(
 
     fun deductOneDayFood(profile: FoodProfile, onDone: () -> Unit) {
         viewModelScope.launch {
-            careRepository.deductFoodGrams(profile.uuid, profile.dailyAmount)
+            val today = LocalDate.now()
+            val occKey = FoodFeedingLogic.dayOccurrenceKey(profile.uuid, today.toEpochDay())
+            val scheduledAt = today.atTime(LocalTime.of(20, 0)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            careRepository.recordFoodPortion(
+                profile = profile,
+                occurrenceKey = occKey,
+                scheduledAt = scheduledAt,
+                actualGrams = FoodFeedingLogic.roundGrams(profile.dailyAmount),
+                portionFraction = 1f,
+                isAutoLogged = false
+            )
             onDone()
+        }
+    }
+
+    fun recordFoodPortionForDay(
+        profile: FoodProfile,
+        epochDay: Long,
+        actualGrams: Float,
+        portionFraction: Float?,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val occKey = FoodFeedingLogic.dayOccurrenceKey(profile.uuid, epochDay)
+            val scheduledAt = LocalDate.ofEpochDay(epochDay)
+                .atTime(LocalTime.of(20, 0))
+                .atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+            careRepository.recordFoodPortion(
+                profile = profile,
+                occurrenceKey = occKey,
+                scheduledAt = scheduledAt,
+                actualGrams = actualGrams,
+                portionFraction = portionFraction,
+                isAutoLogged = false
+            )
+            onDone()
+        }
+    }
+
+    fun finishTemporaryFood(tempFoodUuid: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.finishTemporaryFood(tempFoodUuid)
+            onDone()
+        }
+    }
+
+    fun runFoodAutoMaintenance() {
+        viewModelScope.launch {
+            runCatching { careRepository.runFoodAutoMaintenance() }
         }
     }
 

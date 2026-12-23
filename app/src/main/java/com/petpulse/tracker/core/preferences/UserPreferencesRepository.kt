@@ -35,9 +35,8 @@ class UserPreferencesRepository @Inject constructor(
             val themeMode = prefs[Keys.THEME_MODE]
                 ?.let { raw -> ThemeMode.entries.firstOrNull { it.name == raw } }
                 ?: ThemeMode.SYSTEM
-            val handednessMode = prefs[Keys.HANDEDNESS_MODE]
-                ?.let { raw -> HandednessMode.entries.firstOrNull { it.name == raw } }
-                ?: HandednessMode.STANDARD
+            // Right-handed mode is fixed as the default across the app
+            val handednessMode = HandednessMode.STANDARD
             val selectedCity = prefs[Keys.SELECTED_CITY].orEmpty()
             val lastSelectedPetUuid = prefs[Keys.LAST_SELECTED_PET_UUID]?.takeIf { it.isNotBlank() }
 

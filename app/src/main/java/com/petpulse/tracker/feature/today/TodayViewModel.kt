@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimate
 import com.petpulse.tracker.core.domain.care.FoodStockEstimator
 import com.petpulse.tracker.core.domain.care.TodaySection
@@ -41,7 +42,8 @@ data class TodayCareUiState(
         overdueCriticalCount = 0,
         allTasks = emptyList()
     ),
-    val lowStockByPet: Map<String, List<Pair<String, FoodStockEstimate>>> = emptyMap()
+    val lowStockByPet: Map<String, List<Pair<String, FoodStockEstimate>>> = emptyMap(),
+    val foodProfilesById: Map<String, FoodProfile> = emptyMap()
 ) {
     fun feedForFilter(filterPetUuid: String?): TodayTaskFeed {
         if (filterPetUuid == null) return fullFeed
@@ -123,20 +125,24 @@ class TodayViewModel @Inject constructor(
         )
 
         val lowStockMap = care.foodProfiles
-            .filter { it.isCurrent && !it.isDeleted }
-            .mapNotNull { profile ->
-                val estimate = FoodStockEstimator.estimate(profile)
+            .filter { !it.isDeleted }
+            .groupBy { it.petUuid }
+            .mapNotNull { (petUuid, petFoods) ->
+                val active = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay).effectiveFood
+                    ?: return@mapNotNull null
+                val estimate = FoodStockEstimator.estimate(active)
                 if (estimate != null && estimate.isLowStock) {
-                    profile.petUuid to (profile.brandName to estimate)
+                    petUuid to listOf(active.brandName to estimate)
                 } else {
                     null
                 }
             }
-            .groupBy(keySelector = { it.first }, valueTransform = { it.second })
+            .toMap()
 
         TodayCareUiState(
             fullFeed = feed,
-            lowStockByPet = lowStockMap
+            lowStockByPet = lowStockMap,
+            foodProfilesById = care.foodProfiles.associateBy { it.uuid }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -198,6 +204,26 @@ class TodayViewModel @Inject constructor(
     fun undoTaskAction(occurrenceKey: String) {
         viewModelScope.launch {
             careRepository.undoTaskAction(occurrenceKey)
+        }
+    }
+
+    fun recordFoodTaskPortion(
+        task: CareTaskItem,
+        actualGrams: Float,
+        portionFraction: Float?,
+        onDone: () -> Unit
+    ) {
+        val profile = uiState.value.foodProfilesById[task.sourceUuid] ?: return
+        viewModelScope.launch {
+            careRepository.recordFoodPortion(
+                profile = profile,
+                occurrenceKey = task.occurrenceKey,
+                scheduledAt = task.scheduledAtMillis,
+                actualGrams = actualGrams,
+                portionFraction = portionFraction,
+                isAutoLogged = false
+            )
+            onDone()
         }
     }
 }

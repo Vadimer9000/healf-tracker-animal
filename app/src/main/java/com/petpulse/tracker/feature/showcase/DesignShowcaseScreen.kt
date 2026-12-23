@@ -204,17 +204,6 @@ fun DesignShowcaseScreen(
                                 }
                             )
 
-                            SegmentedOptionRow(
-                                options = HandednessMode.entries,
-                                selected = prefs.handednessMode,
-                                labelOf = { it.labelRu },
-                                onSelect = { mode ->
-                                    haptics.tick()
-                                    viewModel.setHandednessMode(mode)
-                                    toastState.show("Режим: ${mode.labelRu}")
-                                }
-                            )
-
                             // City picker trigger
                             Row(
                                 modifier = Modifier
@@ -267,7 +256,7 @@ fun DesignShowcaseScreen(
                         SectionTitle("Задачи дня (Ambidextrous Swipe)")
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${HandednessLogic.swipeHint(prefs.handednessMode)} · удержание — панель действий",
+                            text = "${HandednessLogic.swipeHint(HandednessMode.STANDARD)} · удержание — панель действий",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -282,7 +271,7 @@ fun DesignShowcaseScreen(
                         subtitle = task.subtitle,
                         timeBadge = task.timeBadge,
                         completed = task.completed,
-                        handednessMode = prefs.handednessMode,
+                        handednessMode = HandednessMode.STANDARD,
                         onComplete = {
                             val prev = task
                             val updated = task.copy(completed = !task.completed, skipped = false)

@@ -130,18 +130,18 @@ fun AddEditVisitSheet(
     var newPdfUris by remember(visible, editingVisit) { mutableStateOf<List<Uri>>(emptyList()) }
 
     val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            newPhotoUris = newPhotoUris + uri
+        contract = ActivityResultContracts.PickMultipleVisualMedia(5)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            newPhotoUris = (newPhotoUris + uris).distinct().take(10)
         }
     }
 
     val pdfPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            newPdfUris = newPdfUris + uri
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            newPdfUris = (newPdfUris + uris).distinct().take(10)
         }
     }
 

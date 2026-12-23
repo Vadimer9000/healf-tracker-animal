@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
@@ -43,12 +44,15 @@ import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodReaction
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSwitchRow
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.WheelTimePickerSheet
+import java.time.LocalDate
 import java.time.LocalTime
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -57,6 +61,8 @@ fun AddFoodProfileSheet(
     visible: Boolean,
     pet: Pet?,
     editingProfile: FoodProfile? = null,
+    mainFoods: List<FoodProfile> = emptyList(),
+    activeEpisodes: List<TreatmentEpisode> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (FoodProfile) -> Unit
 ) {
@@ -96,8 +102,34 @@ fun AddFoodProfileSheet(
     var isCurrent by remember(visible, sessionKey) {
         mutableStateOf(editingProfile?.isCurrent ?: true)
     }
+    var isTemporary by remember(visible, sessionKey) {
+        mutableStateOf(editingProfile?.isTemporary ?: false)
+    }
+    var overridesFoodUuid by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingProfile?.overridesFoodUuid
+                ?: mainFoods.singleOrNull()?.uuid
+                ?: mainFoods.firstOrNull { it.isCurrent }?.uuid
+        )
+    }
+    var hasEndDate by remember(visible, sessionKey) {
+        mutableStateOf(editingProfile?.endDateEpochDay != null)
+    }
+    var endDate by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingProfile?.endDateEpochDay?.let(LocalDate::ofEpochDay)
+                ?: LocalDate.now().plusDays(14)
+        )
+    }
+    var selectedEpisodeUuid by remember(visible, sessionKey) {
+        mutableStateOf(editingProfile?.episodeUuid)
+    }
+    var autoDeductEnabled by remember(visible, sessionKey) {
+        mutableStateOf(editingProfile?.autoDeductEnabled ?: true)
+    }
     var note by remember(visible, sessionKey) { mutableStateOf(editingProfile?.note.orEmpty()) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
+    var showEndCalendar by remember(visible, sessionKey) { mutableStateOf(false) }
 
     val parsedDaily = dailyAmountText.trim().replace(',', '.').toFloatOrNull()
     val canSave = brandName.isNotBlank() && parsedDaily != null && parsedDaily > 0f
@@ -142,6 +174,128 @@ fun AddFoodProfileSheet(
                             tint = colors.textPrimary,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+
+                // Food type: Main vs Temporary (overrides main)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Тип корма",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SelectablePillChip(
+                            label = "Основной",
+                            selected = !isTemporary,
+                            onClick = {
+                                haptics.tick()
+                                isTemporary = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectablePillChip(
+                            label = "Временный",
+                            selected = isTemporary,
+                            accentTint = colors.honey,
+                            accentBg = colors.honeyBg,
+                            accentText = colors.honeyText,
+                            onClick = {
+                                haptics.tick()
+                                isTemporary = true
+                                if (overridesFoodUuid == null) {
+                                    overridesFoodUuid = mainFoods.firstOrNull { it.isCurrent }?.uuid
+                                        ?: mainFoods.firstOrNull()?.uuid
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (isTemporary) {
+                        Text(
+                            text = "Временный (лечебный) корм ставит основной на паузу — задачи и списания идут только по нему.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.honeyText
+                        )
+                    }
+                }
+
+                if (isTemporary) {
+                    val candidateMains = mainFoods.filter { it.uuid != editingProfile?.uuid }
+                    if (candidateMains.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Перекрывает основной корм",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                candidateMains.forEach { main ->
+                                    SelectablePillChip(
+                                        label = main.brandName,
+                                        selected = overridesFoodUuid == main.uuid,
+                                        onClick = {
+                                            haptics.tick()
+                                            overridesFoodUuid = main.uuid
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    GlassSwitchRow(
+                        title = "Есть дата окончания",
+                        subtitle = if (hasEndDate) "После даты вернётся основной корм" else "До ручного завершения",
+                        checked = hasEndDate,
+                        onCheckedChange = { hasEndDate = it }
+                    )
+                    if (hasEndDate) {
+                        DatePickPill(
+                            label = "Дата окончания",
+                            date = endDate,
+                            onClick = { showEndCalendar = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (activeEpisodes.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Привязка к курсу лечения (необяз.)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SelectablePillChip(
+                                    label = "Без привязки",
+                                    selected = selectedEpisodeUuid == null,
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedEpisodeUuid = null
+                                    }
+                                )
+                                activeEpisodes.forEach { ep ->
+                                    SelectablePillChip(
+                                        label = ep.title,
+                                        selected = selectedEpisodeUuid == ep.uuid,
+                                        onClick = {
+                                            haptics.tick()
+                                            selectedEpisodeUuid = ep.uuid
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -313,10 +467,17 @@ fun AddFoodProfileSheet(
                 )
 
                 GlassSwitchRow(
-                    title = "Текущий основной рацион",
+                    title = if (isTemporary) "Активировать временный корм" else "Текущий основной рацион",
                     subtitle = "Задачи кормления будут в ленте «Сегодня»",
                     checked = isCurrent,
                     onCheckedChange = { isCurrent = it }
+                )
+
+                GlassSwitchRow(
+                    title = "Автосписание по графику",
+                    subtitle = "Если день прошёл без отметок, списывается норма (потом можно поправить на 1/3, 2/3 или 0)",
+                    checked = autoDeductEnabled,
+                    onCheckedChange = { autoDeductEnabled = it }
                 )
 
                 GlassInputField(
@@ -332,6 +493,7 @@ fun AddFoodProfileSheet(
 
                 GlassPrimaryButton(
                     text = "Сохранить корм",
+                    height = PetPulseDimens.ButtonHeight,
                     enabled = canSave,
                     onClick = {
                         haptics.confirm()
@@ -357,6 +519,12 @@ fun AddFoodProfileSheet(
                                 reaction = reaction,
                                 forbiddenFoodsNote = forbiddenFoods.trim().takeIf { it.isNotEmpty() },
                                 note = note.trim().takeIf { it.isNotEmpty() },
+                                isTemporary = isTemporary,
+                                overridesFoodUuid = if (isTemporary) overridesFoodUuid else null,
+                                endDateEpochDay = if (isTemporary && hasEndDate) endDate.toEpochDay() else null,
+                                episodeUuid = if (isTemporary) selectedEpisodeUuid else null,
+                                autoDeductEnabled = autoDeductEnabled,
+                                autoDeductBufferMinutes = editingProfile?.autoDeductBufferMinutes ?: 60,
                                 createdAt = editingProfile?.createdAt ?: 0L
                             )
                         )
@@ -374,6 +542,17 @@ fun AddFoodProfileSheet(
                 val minutes = picked.hour * 60 + picked.minute
                 feedingTimes = (feedingTimes + minutes).distinct().sorted()
                 showTimePicker = false
+            }
+        )
+
+        GlassCalendarSheet(
+            visible = showEndCalendar,
+            initialDate = endDate,
+            title = "Окончание временного корма",
+            onDismiss = { showEndCalendar = false },
+            onConfirm = { picked ->
+                endDate = picked
+                showEndCalendar = false
             }
         )
     }

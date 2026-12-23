@@ -164,8 +164,8 @@ fun AddPreventativeSheet(
 
                 // Species-prioritized type chips
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     orderedTypes.forEach { candidate ->
                         SelectablePillChip(
@@ -212,7 +212,8 @@ fun AddPreventativeSheet(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
                     DatePickPill(
                         label = "Дата проведения",

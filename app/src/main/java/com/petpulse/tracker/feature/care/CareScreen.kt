@@ -61,9 +61,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.petpulse.tracker.core.designsystem.GlassSurface
+import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimate
 import com.petpulse.tracker.core.domain.care.FoodTransitionDayPlan
 import com.petpulse.tracker.core.domain.care.VaccinationReminderPlanner
@@ -78,6 +80,7 @@ import com.petpulse.tracker.core.model.PreventativeRecord
 import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.SchedulePattern
+import com.petpulse.tracker.core.model.TaskActionLog
 import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.model.CachedCityClinic
 import com.petpulse.tracker.core.model.VetClinic
@@ -104,6 +107,7 @@ fun CareScreen(
     onOpenAddPreventative: (initialType: PreventativeType?) -> Unit,
     onOpenAddFood: (editingProfile: FoodProfile?) -> Unit,
     onOpenStartTransition: () -> Unit,
+    onRequestAdjustDayPortion: (profile: FoodProfile, epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _, _ -> },
     onOpenAddClinic: (VetClinic?) -> Unit = {},
     onOpenAddDoctor: (editingDoctor: VetDoctor?, preselectedClinicUuid: String?) -> Unit = { _, _ -> },
     onOpenCityPicker: () -> Unit = {},
@@ -463,18 +467,24 @@ fun CareScreen(
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 GlassPrimaryButton(
                                     text = if (state.currentFood == null) "Добавить корм" else "Новый корм",
                                     leadingIcon = Icons.Rounded.Add,
+                                    height = PetPulseDimens.ButtonHeight,
+                                    horizontalPadding = 12.dp,
                                     onClick = { onOpenAddFood(null) },
                                     modifier = Modifier.weight(1f)
                                 )
                                 GlassSecondaryButton(
                                     text = "Переход",
                                     leadingIcon = Icons.Rounded.SwapHoriz,
-                                    onClick = onOpenStartTransition
+                                    height = PetPulseDimens.ButtonHeight,
+                                    horizontalPadding = 12.dp,
+                                    onClick = onOpenStartTransition,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -494,17 +504,68 @@ fun CareScreen(
                             }
                         }
 
+                        val expiredTemp = state.expiredTemporaryFood
+                        if (expiredTemp != null) {
+                            item {
+                                GlassSurface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = PetPulseRadii.Card,
+                                    borderColor = colors.honey.copy(alpha = 0.7f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Срок временного корма «${expiredTemp.brandName}» истёк",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.honeyText
+                                        )
+                                        GlassSecondaryButton(
+                                            text = "Вернуть основной корм",
+                                            tintColor = colors.primary,
+                                            height = PetPulseDimens.SecondaryButtonHeight,
+                                            onClick = {
+                                                viewModel.finishTemporaryFood(expiredTemp.uuid) {
+                                                    toastState.show("Основной корм возвращён")
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         val currentFood = state.currentFood
+                        val activeTemp = state.activeTemporaryFood
+                        val pausedMain = state.pausedMainFood
+
                         if (currentFood != null) {
                             item {
                                 CurrentFoodCard(
                                     profile = currentFood,
                                     estimate = state.foodStockEstimate,
+                                    isTemporaryActive = activeTemp != null,
+                                    overriddenMainName = pausedMain?.brandName,
+                                    recentLogs = state.foodLogs,
                                     onEdit = { onOpenAddFood(currentFood) },
                                     onDeductDay = {
                                         viewModel.deductOneDayFood(currentFood) {
                                             toastState.show("Списана суточная норма")
                                         }
+                                    },
+                                    onFinishTemporary = if (activeTemp != null) {
+                                        {
+                                            viewModel.finishTemporaryFood(activeTemp.uuid) {
+                                                toastState.show("Временный корм завершён, основной возвращён")
+                                            }
+                                        }
+                                    } else null,
+                                    onAdjustDay = { epochDay, existingGrams, existingFraction ->
+                                        onRequestAdjustDayPortion(currentFood, epochDay, existingGrams, existingFraction)
                                     }
                                 )
                             }
@@ -514,6 +575,18 @@ fun CareScreen(
                                     icon = Icons.Rounded.Restaurant,
                                     title = "Рацион не задан",
                                     body = "Укажите текущий корм, время кормлений и остаток пачки, чтобы получать напоминания о покупке."
+                                )
+                            }
+                        }
+
+                        if (pausedMain != null && activeTemp != null) {
+                            item {
+                                PausedMainFoodCard(
+                                    profile = pausedMain,
+                                    estimate = state.pausedMainStockEstimate,
+                                    tempFoodName = activeTemp.brandName,
+                                    tempEndDateEpochDay = activeTemp.endDateEpochDay,
+                                    onEdit = { onOpenAddFood(pausedMain) }
                                 )
                             }
                         }
@@ -888,21 +961,30 @@ private fun PreventativeCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CurrentFoodCard(
     profile: FoodProfile,
     estimate: FoodStockEstimate?,
+    isTemporaryActive: Boolean,
+    overriddenMainName: String?,
+    recentLogs: List<TaskActionLog>,
     onEdit: () -> Unit,
-    onDeductDay: () -> Unit
+    onDeductDay: () -> Unit,
+    onFinishTemporary: (() -> Unit)? = null,
+    onAdjustDay: (epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _ -> }
 ) {
     val colors = PetPulseTheme.colors
     val isAllergy = profile.reaction == FoodReaction.ALLERGY_AVOID
+    val today = remember { LocalDate.now() }
+    val recentDays = remember(today) { (0L..4L).map { today.minusDays(it) } }
 
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = PetPulseRadii.Card,
         borderColor = when {
             isAllergy -> colors.terracotta.copy(alpha = 0.65f)
+            isTemporaryActive -> colors.honey.copy(alpha = 0.72f)
             estimate?.isLowStock == true -> colors.honey.copy(alpha = 0.7f)
             else -> colors.glassBorder
         }
@@ -942,12 +1024,28 @@ private fun CurrentFoodCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isTemporaryActive) {
+                    val endText = profile.endDateEpochDay?.let {
+                        " до ${formatShortDateRu(LocalDate.ofEpochDay(it))}"
+                    }.orEmpty()
+                    TinyChip(
+                        text = if (overriddenMainName != null) "Временный · перекрывает $overriddenMainName$endText"
+                        else "Временный корм$endText",
+                        isHoney = true
+                    )
+                }
                 TinyChip(text = profile.reaction.labelRu, isDanger = isAllergy, isAccent = profile.reaction == FoodReaction.GOOD)
                 if (profile.feedingTimesMinutes.isNotEmpty()) {
                     TinyChip(
                         text = profile.feedingTimesMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
                     )
+                }
+                if (profile.autoDeductEnabled) {
+                    TinyChip(text = "Автосписание вкл.", isAccent = true)
                 }
             }
 
@@ -977,7 +1075,7 @@ private fun CurrentFoodCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Остаток: ${formatShortNum(estimate.remainingGrams)} г (~${estimate.daysLeft} дн.)",
+                            text = "Остаток: ${FoodFeedingLogic.roundGramsInt(estimate.remainingGrams)} г (~${estimate.daysLeft} дн.)",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -995,25 +1093,191 @@ private fun CurrentFoodCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
+                            .height(8.dp)
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.secondarySurface)
+                            .background(colors.textSecondary.copy(alpha = 0.16f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(estimate.fillFraction)
-                                .height(7.dp)
+                                .height(8.dp)
                                 .clip(RoundedCornerShape(PetPulseRadii.Pill))
                                 .background(if (estimate.isLowStock) colors.honey else colors.primary)
                         )
                     }
-                    GlassSecondaryButton(
-                        text = "Списать день (−${formatShortNum(estimate.dailyGrams)} г)",
-                        onClick = onDeductDay,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassSecondaryButton(
+                            text = "Списать день (−${FoodFeedingLogic.roundGramsInt(estimate.dailyGrams)} г)",
+                            height = PetPulseDimens.SecondaryButtonHeight,
+                            horizontalPadding = 12.dp,
+                            onClick = onDeductDay,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassSecondaryButton(
+                            text = "Порция",
+                            height = PetPulseDimens.SecondaryButtonHeight,
+                            horizontalPadding = 12.dp,
+                            tintColor = colors.primary,
+                            onClick = {
+                                val todayDay = today.toEpochDay()
+                                val dayLog = recentLogs.firstOrNull {
+                                    it.occurrenceKey == FoodFeedingLogic.dayOccurrenceKey(profile.uuid, todayDay)
+                                }
+                                onAdjustDay(todayDay, dayLog?.actualAmountGrams, dayLog?.portionFraction)
+                            }
+                        )
+                    }
                 }
             }
+
+            // Recent days portion history (tap any day to set 0, 1/3, 1/2, 2/3, 1 or custom grams)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Порция по дням (нажмите, чтобы изменить)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    recentDays.forEachIndexed { idx, date ->
+                        val epochDay = date.toEpochDay()
+                        val dayKey = FoodFeedingLogic.dayOccurrenceKey(profile.uuid, epochDay)
+                        val dayLog = recentLogs.firstOrNull { it.occurrenceKey == dayKey }
+                        val feedLogs = recentLogs.filter { it.occurrenceKey.startsWith("food:${profile.uuid}:$epochDay:") }
+                        val loggedGrams = dayLog?.actualAmountGrams
+                            ?: feedLogs.takeIf { it.any { l -> l.actualAmountGrams != null } }
+                                ?.sumOf { (it.actualAmountGrams ?: 0f).toDouble() }?.toFloat()
+                        val loggedFraction = dayLog?.portionFraction
+                        val isAuto = dayLog?.isAutoLogged == true
+                        val dayLabel = when (idx) {
+                            0 -> "Сегодня"
+                            1 -> "Вчера"
+                            else -> formatShortDateRu(date)
+                        }
+                        val valueLabel = when {
+                            loggedGrams != null -> {
+                                val preset = FoodFeedingLogic.fractionForPreset(loggedFraction)
+                                val gText = "${FoodFeedingLogic.roundGramsInt(loggedGrams)} ${profile.amountUnit.symbolRu}"
+                                when {
+                                    isAuto -> "Авто · $gText"
+                                    preset != null && preset != "1" -> "$preset · $gText"
+                                    else -> gText
+                                }
+                            }
+                            else -> "—"
+                        }
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(
+                                    if (loggedGrams != null) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
+                                    else colors.secondarySurface
+                                )
+                                .border(
+                                    1.dp,
+                                    if (loggedGrams != null) colors.primary.copy(alpha = 0.35f) else colors.glassBorder,
+                                    RoundedCornerShape(PetPulseRadii.Medium)
+                                )
+                                .clickable { onAdjustDay(epochDay, loggedGrams, loggedFraction) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = dayLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = valueLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (loggedGrams != null) colors.primary else colors.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onFinishTemporary != null) {
+                GlassPrimaryButton(
+                    text = "Завершить и вернуть основной корм",
+                    height = PetPulseDimens.SecondaryButtonHeight,
+                    containerColor = colors.honey,
+                    contentColor = colors.honeyText,
+                    onClick = onFinishTemporary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PausedMainFoodCard(
+    profile: FoodProfile,
+    estimate: FoodStockEstimate?,
+    tempFoodName: String,
+    tempEndDateEpochDay: Long?,
+    onEdit: () -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    val untilSuffix = tempEndDateEpochDay?.let { " до ${formatShortDateRu(LocalDate.ofEpochDay(it))}" }.orEmpty()
+
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = PetPulseRadii.Card,
+        tintColor = colors.secondarySurface.copy(alpha = 0.7f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile.brandName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textSecondary
+                    )
+                    estimate?.let {
+                        Text(
+                            text = "Остаток: ${FoodFeedingLogic.roundGramsInt(it.remainingGrams)} г · на паузе",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.canvas.copy(alpha = 0.6f))
+                        .clickable(onClick = onEdit),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+            TinyChip(
+                text = "На паузе · перекрыт: $tempFoodName$untilSuffix",
+                isHoney = true
+            )
         }
     }
 }

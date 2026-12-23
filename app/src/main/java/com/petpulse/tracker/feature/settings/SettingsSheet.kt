@@ -63,7 +63,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
-import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.preferences.PresetCities
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.preferences.UserPreferences
@@ -80,7 +79,6 @@ fun SettingsSheet(
     preferences: UserPreferences,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
-    onHandednessChange: (HandednessMode) -> Unit,
     onCitySelected: (String) -> Unit,
     cloudStatusLabel: String = "Локальный режим · вход не требуется",
     isCloudActive: Boolean = false,
@@ -230,31 +228,6 @@ fun SettingsSheet(
                             onClick = {
                                 haptics.tick()
                                 onThemeModeChange(mode)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Handedness mode
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Управление одной рукой",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textSecondary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    HandednessMode.entries.forEach { mode ->
-                        SelectablePillChip(
-                            label = mode.labelRu,
-                            selected = preferences.handednessMode == mode,
-                            onClick = {
-                                haptics.tick()
-                                onHandednessChange(mode)
                             },
                             modifier = Modifier.weight(1f)
                         )

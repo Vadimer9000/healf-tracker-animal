@@ -46,7 +46,10 @@ data class CareTaskItem(
     val isOverdue: Boolean,
     val isSnoozed: Boolean,
     val timeBadge: String,
-    val dosageOrDetail: String? = null
+    val dosageOrDetail: String? = null,
+    val portionFraction: Float? = null,
+    val actualAmountGrams: Float? = null,
+    val isAutoLogged: Boolean = false
 ) {
     val isCompleted: Boolean get() = actionStatus == TaskActionStatus.COMPLETED
     val isSkipped: Boolean get() = actionStatus == TaskActionStatus.SKIPPED
@@ -137,28 +140,47 @@ object TodayTaskGenerator {
                 )
             }
 
-        // 3. Food feedings
+        // 3. Food feedings (temporary food overrides main food cleanly — never duplicate tasks)
         foodProfiles
-            .filter { !it.isDeleted && it.isCurrent && it.petUuid in activePetsById }
-            .forEach { profile ->
-                val pet = activePetsById.getValue(profile.petUuid)
+            .filter { !it.isDeleted && it.petUuid in activePetsById }
+            .groupBy { it.petUuid }
+            .forEach { (petUuid, petFoods) ->
+                val resolution = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay)
+                val profile = resolution.effectiveFood ?: return@forEach
+                val pet = activePetsById.getValue(petUuid)
+                val count = profile.feedingTimesMinutes.distinct().size.takeIf { it > 0 }
+                    ?: profile.feedingsPerDay.coerceAtLeast(1)
+                val nominalPerFeeding = if (profile.amountUnit == com.petpulse.tracker.core.model.FoodAmountUnit.GRAMS) {
+                    FoodFeedingLogic.roundGrams(profile.dailyAmount / count.toFloat())
+                } else {
+                    profile.dailyAmount / count.toFloat()
+                }
                 profile.feedingTimesMinutes.distinct().sorted().forEach { minuteOfDay ->
                     val scheduledAt = toEpochMillis(todayEpochDay, minuteOfDay, zoneId)
-                    val portionText = if (profile.feedingsPerDay > 0) {
-                        val portion = profile.dailyAmount / profile.feedingsPerDay.toFloat()
-                        "~${formatCompactFloat(portion)} ${profile.amountUnit.symbolRu}"
+                    val occKey = FoodFeedingLogic.feedingOccurrenceKey(profile.uuid, todayEpochDay, minuteOfDay)
+                    val log = latestLogByKey[occKey]
+                    val dayLog = latestLogByKey[FoodFeedingLogic.dayOccurrenceKey(profile.uuid, todayEpochDay)]
+                    val portionText = if (log != null && (log.actualAmountGrams != null || log.portionFraction != null)) {
+                        FoodFeedingLogic.formatPortionBadge(
+                            fraction = log.portionFraction,
+                            actualGrams = log.actualAmountGrams,
+                            unitSymbol = profile.amountUnit.symbolRu,
+                            isAutoLogged = log.isAutoLogged
+                        )
+                    } else if (dayLog != null && dayLog.isAutoLogged) {
+                        "Авто · ${formatCompactFloat(nominalPerFeeding)} ${profile.amountUnit.symbolRu}"
                     } else {
-                        "${formatCompactFloat(profile.dailyAmount)} ${profile.amountUnit.symbolRu}/день"
+                        "~${formatCompactFloat(nominalPerFeeding)} ${profile.amountUnit.symbolRu}"
                     }
                     rawTasks.add(
                         RawTask(
-                            occurrenceKey = "food:${profile.uuid}:$todayEpochDay:$minuteOfDay",
+                            occurrenceKey = occKey,
                             sourceType = TaskSourceType.FOOD_FEEDING,
                             sourceUuid = profile.uuid,
                             petUuid = pet.uuid,
                             petName = pet.name,
                             petAccentColorIndex = pet.accentColorIndex,
-                            title = "Кормление: ${profile.brandName}",
+                            title = if (profile.isTemporary) "Лечебный корм: ${profile.brandName}" else "Кормление: ${profile.brandName}",
                             subtitle = buildString {
                                 append(pet.name)
                                 append(" · ")
@@ -170,7 +192,10 @@ object TodayTaskGenerator {
                             },
                             scheduledAtMillis = scheduledAt,
                             priority = ReminderPriority.REGULAR,
-                            dosageOrDetail = portionText
+                            dosageOrDetail = portionText,
+                            portionFraction = log?.portionFraction,
+                            actualAmountGrams = log?.actualAmountGrams ?: nominalPerFeeding,
+                            isAutoLogged = log?.isAutoLogged == true || dayLog?.isAutoLogged == true
                         )
                     )
                 }
@@ -230,6 +255,7 @@ object TodayTaskGenerator {
                 formatMinuteBadge(effectiveAt, zoneId)
             }
 
+            val isAuto = log?.isAutoLogged == true || raw.isAutoLogged
             CareTaskItem(
                 occurrenceKey = raw.occurrenceKey,
                 sourceType = raw.sourceType,
@@ -250,7 +276,10 @@ object TodayTaskGenerator {
                 isOverdue = isOverdue,
                 isSnoozed = isSnoozed,
                 timeBadge = timeBadge,
-                dosageOrDetail = raw.dosageOrDetail
+                dosageOrDetail = raw.dosageOrDetail,
+                portionFraction = log?.portionFraction ?: raw.portionFraction,
+                actualAmountGrams = log?.actualAmountGrams ?: raw.actualAmountGrams,
+                isAutoLogged = isAuto
             )
         }.sortedWith(
             compareBy<CareTaskItem> { it.effectiveAtMillis }
@@ -564,6 +593,9 @@ object TodayTaskGenerator {
         val priority: ReminderPriority,
         val courseDay: Int? = null,
         val courseTotalDays: Int? = null,
-        val dosageOrDetail: String? = null
+        val dosageOrDetail: String? = null,
+        val portionFraction: Float? = null,
+        val actualAmountGrams: Float? = null,
+        val isAutoLogged: Boolean = false
     )
 }

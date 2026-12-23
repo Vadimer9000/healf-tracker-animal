@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
@@ -660,40 +661,43 @@ internal fun DatePickPill(
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
 
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(PetPulseRadii.Medium))
-            .background(colors.secondarySurface)
-            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-            .clickable {
-                haptics.tick()
-                onClick()
-            }
-            .padding(horizontal = 12.dp, vertical = 9.dp)
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textSecondary,
+            maxLines = 1
         )
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(PetPulseDimens.InputHeight)
+                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                .background(colors.secondarySurface)
+                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                .clickable {
+                    haptics.tick()
+                    onClick()
+                }
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.CalendarMonth,
                 contentDescription = null,
                 tint = colors.primary,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = formatShortDateRu(date),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.Medium,
                     fontFeatureSettings = "tnum"
                 ),
-                color = colors.textPrimary
+                color = colors.textPrimary,
+                maxLines = 1
             )
         }
     }

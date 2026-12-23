@@ -76,12 +76,14 @@ import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.TodaySection
 import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
 import com.petpulse.tracker.core.model.ReminderPriority
+import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.notifications.ReminderScheduler
 import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.ui.components.AmbidextrousSwipeCard
@@ -107,6 +109,7 @@ fun TodayScreen(
     onAddPetClick: () -> Unit,
     onPetCardClick: (Pet) -> Unit,
     onRequestSkip: (CareTaskItem) -> Unit,
+    onRequestAdjustPortion: (CareTaskItem) -> Unit = {},
     onOpenCareTab: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: TodayViewModel = hiltViewModel()
@@ -388,14 +391,14 @@ fun TodayScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(8.dp)
+                                .height(10.dp)
                                 .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(colors.secondarySurface)
+                                .background(colors.textSecondary.copy(alpha = if (colors.isDark) 0.28f else 0.16f))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(animatedProgress)
-                                    .height(8.dp)
+                                    .height(10.dp)
                                     .clip(RoundedCornerShape(PetPulseRadii.Pill))
                                     .background(colors.primary)
                             )
@@ -519,6 +522,15 @@ fun TodayScreen(
                     val isCritical = task.priority == ReminderPriority.CRITICAL
                     val badge = buildList {
                         if (isCritical) add("Крит.")
+                        if (task.sourceType == TaskSourceType.FOOD_FEEDING && (task.portionFraction != null || task.isAutoLogged)) {
+                            add(
+                                FoodFeedingLogic.formatPortionBadge(
+                                    fraction = task.portionFraction,
+                                    actualGrams = task.actualAmountGrams,
+                                    isAutoLogged = task.isAutoLogged
+                                )
+                            )
+                        }
                         task.courseBadgeText?.let { add(it) }
                     }.joinToString(" · ").takeIf { it.isNotBlank() }
 
@@ -534,6 +546,9 @@ fun TodayScreen(
                         isOverdue = task.isOverdue,
                         isSkipped = task.isSkipped,
                         priorityIcon = if (isCritical) Icons.Rounded.PriorityHigh else null,
+                        onAdjustPortion = if (task.sourceType == TaskSourceType.FOOD_FEEDING) {
+                            { onRequestAdjustPortion(task) }
+                        } else null,
                         onComplete = {
                             viewModel.completeTask(task) {
                                 toastState.show(
@@ -602,7 +617,17 @@ fun TodayScreen(
                             completed = task.isCompleted,
                             handednessMode = handednessMode,
                             accentDotColor = accent.tint,
+                            badgeText = if (task.sourceType == TaskSourceType.FOOD_FEEDING && (task.portionFraction != null || task.isAutoLogged)) {
+                                FoodFeedingLogic.formatPortionBadge(
+                                    fraction = task.portionFraction,
+                                    actualGrams = task.actualAmountGrams,
+                                    isAutoLogged = task.isAutoLogged
+                                )
+                            } else null,
                             isSkipped = task.isSkipped,
+                            onAdjustPortion = if (task.sourceType == TaskSourceType.FOOD_FEEDING) {
+                                { onRequestAdjustPortion(task) }
+                            } else null,
                             onComplete = {
                                 viewModel.undoTaskAction(task.occurrenceKey)
                                 toastState.show("Возвращено в список: ${task.title}")

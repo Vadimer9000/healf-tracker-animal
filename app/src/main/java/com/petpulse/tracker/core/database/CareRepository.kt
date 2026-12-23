@@ -1,6 +1,8 @@
 package com.petpulse.tracker.core.database
 
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.model.EpisodeStatus
+import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodTransition
 import com.petpulse.tracker.core.model.MedicationSchedule
@@ -12,7 +14,11 @@ import com.petpulse.tracker.core.model.TaskActionStatus
 import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.model.TreatmentEpisode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -51,6 +57,20 @@ interface CareRepository {
 
     suspend fun saveFoodProfile(profile: FoodProfile): FoodProfile
     suspend fun deductFoodGrams(uuid: String, amountGrams: Float)
+    suspend fun finishTemporaryFood(tempFoodUuid: String)
+    suspend fun recordFoodPortion(
+        profile: FoodProfile,
+        occurrenceKey: String,
+        scheduledAt: Long,
+        actualGrams: Float,
+        portionFraction: Float?,
+        isAutoLogged: Boolean = false,
+        note: String? = null
+    ): TaskActionLog
+    suspend fun runFoodAutoMaintenance(
+        nowMillis: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Int
     suspend fun softDeleteFoodProfile(uuid: String)
 
     suspend fun saveFoodTransition(transition: FoodTransition): FoodTransition
@@ -261,20 +281,33 @@ class CareRepositoryImpl(
         val existing = careDao.getFoodProfileById(resolvedUuid)
         val createdAt = existing?.createdAt ?: if (profile.createdAt > 0L) profile.createdAt else now
         if (profile.isCurrent) {
-            careDao.clearOtherCurrentFoodProfiles(
+            // Only deactivate other foods of the same type so a temporary food pauses (never overwrites) the main food.
+            careDao.clearOtherCurrentFoodProfilesOfType(
                 petUuid = profile.petUuid,
                 excludeUuid = resolvedUuid,
+                isTemporary = profile.isTemporary,
                 updatedAt = now,
                 syncStatus = SyncStatus.PENDING_UPLOAD
             )
+        }
+        val roundedDaily = if (profile.amountUnit == FoodAmountUnit.GRAMS) {
+            FoodFeedingLogic.roundGrams(profile.dailyAmount)
+        } else {
+            profile.dailyAmount
         }
         val entity = profile.copy(
             uuid = resolvedUuid,
             brandName = profile.brandName.trim(),
             flavorOrType = profile.flavorOrType?.trim()?.takeIf { it.isNotEmpty() },
+            dailyAmount = roundedDaily,
+            packWeightGrams = profile.packWeightGrams?.let { FoodFeedingLogic.roundGrams(it) },
+            remainingGrams = profile.remainingGrams?.let { FoodFeedingLogic.roundGrams(it) },
             feedingTimesMinutes = profile.feedingTimesMinutes.distinct().sorted(),
             forbiddenFoodsNote = profile.forbiddenFoodsNote?.trim()?.takeIf { it.isNotEmpty() },
             note = profile.note?.trim()?.takeIf { it.isNotEmpty() },
+            overridesFoodUuid = if (profile.isTemporary) profile.overridesFoodUuid else null,
+            endDateEpochDay = if (profile.isTemporary) profile.endDateEpochDay else null,
+            episodeUuid = if (profile.isTemporary) profile.episodeUuid else null,
             createdAt = createdAt,
             updatedAt = now,
             isDeleted = false,
@@ -288,7 +321,11 @@ class CareRepositoryImpl(
     override suspend fun deductFoodGrams(uuid: String, amountGrams: Float) {
         val existing = careDao.getFoodProfileById(uuid) ?: return
         val current = existing.remainingGrams ?: return
-        val updated = (current - amountGrams).coerceAtLeast(0f)
+        val updated = FoodFeedingLogic.computeRemainingAfterAdjustment(
+            currentRemainingGrams = current,
+            previousDeductedGrams = 0f,
+            newDeductedGrams = amountGrams
+        )
         careDao.updateFoodRemainingGrams(
             uuid = uuid,
             remainingGrams = updated,
@@ -296,6 +333,159 @@ class CareRepositoryImpl(
             syncStatus = SyncStatus.PENDING_UPLOAD
         )
         rescheduler.rescheduleAll()
+    }
+
+    override suspend fun finishTemporaryFood(tempFoodUuid: String) {
+        val now = clock()
+        val temp = careDao.getFoodProfileById(tempFoodUuid) ?: return
+        careDao.upsertFoodProfile(
+            temp.copy(
+                isCurrent = false,
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_UPLOAD
+            )
+        )
+        val mainTargetId = temp.overridesFoodUuid
+        if (!mainTargetId.isNullOrBlank()) {
+            val main = careDao.getFoodProfileById(mainTargetId)
+            if (main != null && !main.isDeleted && !main.isCurrent) {
+                careDao.upsertFoodProfile(
+                    main.copy(
+                        isCurrent = true,
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_UPLOAD
+                    )
+                )
+            }
+        }
+        rescheduler.rescheduleAll()
+    }
+
+    override suspend fun recordFoodPortion(
+        profile: FoodProfile,
+        occurrenceKey: String,
+        scheduledAt: Long,
+        actualGrams: Float,
+        portionFraction: Float?,
+        isAutoLogged: Boolean,
+        note: String?
+    ): TaskActionLog {
+        val now = clock()
+        val cleanNewGrams = FoodFeedingLogic.roundGrams(actualGrams)
+        val existingLog = careDao.getLatestTaskActionByKey(occurrenceKey)
+        val previousDeducted = if (existingLog != null && !existingLog.isDeleted) {
+            existingLog.actualAmountGrams ?: when {
+                existingLog.status == TaskActionStatus.COMPLETED -> {
+                    if (occurrenceKey.startsWith("food_day:")) FoodFeedingLogic.roundGrams(profile.dailyAmount)
+                    else FoodFeedingLogic.nominalFeedingGrams(profile)
+                }
+                else -> 0f
+            }
+        } else {
+            0f
+        }
+
+        // Recalculate remainingGrams by delta only (never double deduct on edit)
+        if (profile.amountUnit == FoodAmountUnit.GRAMS) {
+            val freshProfile = careDao.getFoodProfileById(profile.uuid)
+            val currentRemaining = freshProfile?.remainingGrams
+            if (currentRemaining != null) {
+                val updatedRemaining = FoodFeedingLogic.computeRemainingAfterAdjustment(
+                    currentRemainingGrams = currentRemaining,
+                    previousDeductedGrams = previousDeducted,
+                    newDeductedGrams = cleanNewGrams
+                )
+                careDao.updateFoodRemainingGrams(
+                    uuid = profile.uuid,
+                    remainingGrams = updatedRemaining,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_UPLOAD
+                )
+            }
+        }
+
+        val status = if (cleanNewGrams <= 0f && (portionFraction == null || portionFraction <= 0f)) {
+            TaskActionStatus.SKIPPED
+        } else {
+            TaskActionStatus.COMPLETED
+        }
+        val skipReason = if (status == TaskActionStatus.SKIPPED) SkipReason.REFUSED_FOOD else null
+        val uuid = existingLog?.uuid ?: UUID.randomUUID().toString()
+        val createdAt = existingLog?.createdAt ?: now
+        val entity = TaskActionLogEntity(
+            uuid = uuid,
+            petUuid = profile.petUuid,
+            occurrenceKey = occurrenceKey,
+            sourceType = TaskSourceType.FOOD_FEEDING,
+            sourceUuid = profile.uuid,
+            scheduledAt = scheduledAt,
+            status = status,
+            actedAt = now,
+            snoozedUntil = null,
+            skipReason = skipReason,
+            note = note?.trim()?.takeIf { it.isNotEmpty() },
+            actualAmountGrams = cleanNewGrams,
+            portionFraction = portionFraction,
+            isAutoLogged = isAutoLogged,
+            createdAt = createdAt,
+            updatedAt = now,
+            isDeleted = false,
+            syncStatus = SyncStatus.PENDING_UPLOAD
+        )
+        careDao.upsertTaskActionLog(entity)
+        rescheduler.rescheduleAll()
+        return entity.toDomain()
+    }
+
+    override suspend fun runFoodAutoMaintenance(nowMillis: Long, zoneId: ZoneId): Int {
+        val todayEpochDay = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate().toEpochDay()
+        val allFoods = careDao.observeAllFoodProfiles().first().map(FoodProfileEntity::toDomain)
+        val allLogs = careDao.observeAllTaskActionLogs().first().map(TaskActionLogEntity::toDomain)
+        var autoDeductedCount = 0
+
+        val byPet = allFoods.groupBy { it.petUuid }
+        byPet.forEach { (_, petFoods) ->
+            val resolution = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay)
+
+            // 1. Auto-return main food when a temporary food's end date has passed
+            val expiredTemp = resolution.expiredTemporaryFood
+            if (expiredTemp != null) {
+                finishTemporaryFood(expiredTemp.uuid)
+            }
+
+            // 2. Idempotent auto-deduction only for the effective active food (paused main is never deducted)
+            val activeFood = resolution.effectiveFood ?: return@forEach
+            val eligibleDays = FoodFeedingLogic.eligibleAutoDeductDays(
+                profile = activeFood,
+                isPaused = false,
+                nowMillis = nowMillis,
+                zoneId = zoneId,
+                existingLogs = allLogs
+            )
+            eligibleDays.forEach { dayEpochDay ->
+                val occKey = FoodFeedingLogic.dayOccurrenceKey(activeFood.uuid, dayEpochDay)
+                val scheduledAt = LocalDate.ofEpochDay(dayEpochDay)
+                    .atTime(
+                        (activeFood.feedingTimesMinutes.maxOrNull() ?: (20 * 60)) / 60,
+                        (activeFood.feedingTimesMinutes.maxOrNull() ?: (20 * 60)) % 60
+                    )
+                    .atZone(zoneId)
+                    .toInstant()
+                    .toEpochMilli()
+                val dailyGrams = FoodFeedingLogic.roundGrams(activeFood.dailyAmount)
+                recordFoodPortion(
+                    profile = activeFood,
+                    occurrenceKey = occKey,
+                    scheduledAt = scheduledAt,
+                    actualGrams = dailyGrams,
+                    portionFraction = 1f,
+                    isAutoLogged = true,
+                    note = "Автосписание"
+                )
+                autoDeductedCount++
+            }
+        }
+        return autoDeductedCount
     }
 
     override suspend fun softDeleteFoodProfile(uuid: String) {

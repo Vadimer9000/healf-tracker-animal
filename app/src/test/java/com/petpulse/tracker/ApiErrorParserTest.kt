@@ -78,6 +78,26 @@ class ApiErrorParserTest {
     }
 
     @Test
+    fun `distinguishes AI_PROVIDER_OVERLOADED from AI_NOT_CONFIGURED on 503`() {
+        val overloaded = ApiErrorParser.parse(
+            503,
+            """{"code":"AI_PROVIDER_OVERLOADED","message":"ИИ-сервис временно перегружен"}"""
+        )
+        assertEquals(ApiErrorCodes.AI_PROVIDER_OVERLOADED, overloaded.errorCode)
+        assertEquals(false, overloaded.isAiNotConfigured)
+
+        val fallback503 = ApiErrorParser.parse(503, "Service Unavailable")
+        assertEquals(ApiErrorCodes.AI_PROVIDER_OVERLOADED, fallback503.errorCode)
+        assertTrue(fallback503.message.contains("перегружен", ignoreCase = true))
+
+        val notConfigured = ApiErrorParser.parse(
+            503,
+            """{"code":"AI_NOT_CONFIGURED","message":"Нет ключа"}"""
+        )
+        assertTrue(notConfigured.isAiNotConfigured)
+    }
+
+    @Test
     fun `default account session uses preset server URL with port and path`() {
         val defaultSession = AccountSession()
         assertEquals("https://rvha-home.duckdns.org:8443/petpulse", defaultSession.serverBaseUrl)

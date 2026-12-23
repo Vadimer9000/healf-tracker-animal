@@ -148,8 +148,25 @@ private class FakeCareDao : CareDao {
         foods.value = LinkedHashMap(foods.value).apply { entities.forEach { put(it.uuid, it) } }
     }
 
+    override suspend fun clearOtherCurrentFoodProfilesOfType(
+        petUuid: String,
+        excludeUuid: String,
+        isTemporary: Boolean,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    ) {
+        val next = LinkedHashMap(foods.value)
+        next.values
+            .filter { it.petUuid == petUuid && it.uuid != excludeUuid && it.isTemporary == isTemporary && it.isCurrent && !it.isDeleted }
+            .forEach { f -> next[f.uuid] = f.copy(isCurrent = false, updatedAt = updatedAt, syncStatus = syncStatus) }
+        foods.value = next
+    }
+
     override suspend fun clearOtherCurrentFoodProfiles(petUuid: String, excludeUuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
-    override suspend fun updateFoodRemainingGrams(uuid: String, remainingGrams: Float, updatedAt: Long, syncStatus: SyncStatus) = Unit
+    override suspend fun updateFoodRemainingGrams(uuid: String, remainingGrams: Float, updatedAt: Long, syncStatus: SyncStatus) {
+        val cur = foods.value[uuid] ?: return
+        upsertFoodProfile(cur.copy(remainingGrams = remainingGrams, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
     override suspend fun softDeleteFoodProfile(uuid: String, updatedAt: Long, syncStatus: SyncStatus) = Unit
     override suspend fun deleteAllFoodProfiles() {
         foods.value = linkedMapOf()
@@ -337,5 +354,84 @@ class CareRepositoryTest {
         assertTrue(repo.observeAllTaskActionLogs().first().isEmpty())
         assertTrue(dao.rawTaskLogs().single().isDeleted)
         assertEquals(2, rescheduleCount)
+    }
+
+    @Test
+    fun temporaryFoodPreservesMainAndAutoMaintenanceIsIdempotent() = runTest {
+        val zone = java.time.ZoneId.of("UTC")
+        val baseDay = java.time.LocalDate.of(2026, 12, 20).toEpochDay()
+        val startMillis = java.time.LocalDate.ofEpochDay(baseDay - 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val nowMillis = java.time.LocalDate.ofEpochDay(baseDay).atTime(22, 0).atZone(zone).toInstant().toEpochMilli()
+        var currentClock = startMillis
+
+        val dao = FakeCareDao()
+        val repo = CareRepositoryImpl(
+            careDao = dao,
+            rescheduler = ReminderRescheduler {},
+            clock = { currentClock }
+        )
+
+        val main = repo.saveFoodProfile(
+            com.petpulse.tracker.core.model.FoodProfile(
+                uuid = "main-1",
+                petUuid = "pet-1",
+                brandName = "MainBrand",
+                dailyAmount = 210f,
+                amountUnit = com.petpulse.tracker.core.model.FoodAmountUnit.GRAMS,
+                feedingTimesMinutes = listOf(8 * 60, 20 * 60),
+                isCurrent = true,
+                packWeightGrams = 2000f,
+                remainingGrams = 1000f,
+                isTemporary = false,
+                autoDeductEnabled = true
+            )
+        )
+
+        currentClock = nowMillis
+        val temp = repo.saveFoodProfile(
+            com.petpulse.tracker.core.model.FoodProfile(
+                uuid = "temp-1",
+                petUuid = "pet-1",
+                brandName = "Gastro",
+                dailyAmount = 180f,
+                amountUnit = com.petpulse.tracker.core.model.FoodAmountUnit.GRAMS,
+                feedingTimesMinutes = listOf(8 * 60, 20 * 60),
+                isCurrent = true,
+                packWeightGrams = 1000f,
+                remainingGrams = 1000f,
+                isTemporary = true,
+                overridesFoodUuid = main.uuid,
+                autoDeductEnabled = true
+            )
+        )
+
+        // Main food remains isCurrent=true (paused, NOT overwritten)
+        assertTrue(dao.getFoodProfileById(main.uuid)!!.isCurrent)
+
+        // Finish temporary food -> only main remains active
+        repo.finishTemporaryFood(temp.uuid)
+        assertFalse(dao.getFoodProfileById(temp.uuid)!!.isCurrent)
+        assertTrue(dao.getFoodProfileById(main.uuid)!!.isCurrent)
+
+        // First auto-maintenance deducts baseDay-1 and baseDay (2 * 210 = 420 g -> 580 g remaining)
+        val firstRun = repo.runFoodAutoMaintenance(nowMillis = nowMillis, zoneId = zone)
+        assertEquals(2, firstRun)
+        assertEquals(580f, dao.getFoodProfileById(main.uuid)!!.remainingGrams!!, 0.001f)
+
+        // Second auto-maintenance is strictly idempotent (0 new deductions)
+        val secondRun = repo.runFoodAutoMaintenance(nowMillis = nowMillis, zoneId = zone)
+        assertEquals(0, secondRun)
+        assertEquals(580f, dao.getFoodProfileById(main.uuid)!!.remainingGrams!!, 0.001f)
+
+        // Correcting yesterday from 1.0 (210 g) to 1/3 (70 g) restores 140 g -> 720 g
+        repo.recordFoodPortion(
+            profile = main,
+            occurrenceKey = com.petpulse.tracker.core.domain.care.FoodFeedingLogic.dayOccurrenceKey(main.uuid, baseDay - 1),
+            scheduledAt = startMillis,
+            actualGrams = 70f,
+            portionFraction = 1f / 3f,
+            isAutoLogged = false
+        )
+        assertEquals(720f, dao.getFoodProfileById(main.uuid)!!.remainingGrams!!, 0.001f)
     }
 }

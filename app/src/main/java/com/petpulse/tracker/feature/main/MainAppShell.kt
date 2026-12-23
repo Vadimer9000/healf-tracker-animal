@@ -37,6 +37,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.OrganicMeshBackground
@@ -57,6 +62,7 @@ import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.export.backup.PetPulseBackupPayload
 import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
@@ -86,6 +92,7 @@ import com.petpulse.tracker.feature.care.CareViewModel
 import com.petpulse.tracker.feature.care.sheets.AddFoodProfileSheet
 import com.petpulse.tracker.feature.care.sheets.AddPreventativeSheet
 import com.petpulse.tracker.feature.care.sheets.AddTreatmentSheet
+import com.petpulse.tracker.feature.care.sheets.PortionAdjustSheet
 import com.petpulse.tracker.feature.care.sheets.SkipReasonSheet
 import com.petpulse.tracker.feature.care.sheets.StartFoodTransitionSheet
 import com.petpulse.tracker.feature.clinics.ClinicsViewModel
@@ -120,6 +127,7 @@ fun MainAppShell(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val todayViewModel: TodayViewModel = hiltViewModel()
+    val todayState by todayViewModel.uiState.collectAsStateWithLifecycle()
     val careViewModel: CareViewModel = hiltViewModel()
     val careState by careViewModel.uiState.collectAsStateWithLifecycle()
     val clinicsViewModel: ClinicsViewModel = hiltViewModel()
@@ -150,6 +158,8 @@ fun MainAppShell(
     var showFoodSheet by remember { mutableStateOf(false) }
     var editingFoodProfile by remember { mutableStateOf<FoodProfile?>(null) }
     var showTransitionSheet by remember { mutableStateOf(false) }
+    var taskPendingPortion by remember { mutableStateOf<CareTaskItem?>(null) }
+    var dayPendingPortion by remember { mutableStateOf<Triple<FoodProfile, Long, Pair<Float?, Float?>>?>(null) }
     var showClinicSheet by remember { mutableStateOf(false) }
     var editingClinic by remember { mutableStateOf<VetClinic?>(null) }
     var showDoctorSheet by remember { mutableStateOf(false) }
@@ -168,6 +178,21 @@ fun MainAppShell(
     var aiTargetPet by remember { mutableStateOf<Pet?>(null) }
     var lastBackPressAt by remember { mutableLongStateOf(0L) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(Unit) {
+        careViewModel.runFoodAutoMaintenance()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                careViewModel.runFoodAutoMaintenance()
+                todayViewModel.refreshClock()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val hasActiveOverlay = showQuickAddSheet ||
         showAddEditSheet ||
         emergencyCardPet != null ||
@@ -177,6 +202,8 @@ fun MainAppShell(
         activeVitalSheet != null ||
         viewingPhotoPath != null ||
         taskPendingSkip != null ||
+        taskPendingPortion != null ||
+        dayPendingPortion != null ||
         showTreatmentSheet ||
         showPreventativeSheet ||
         showFoodSheet ||
@@ -291,6 +318,7 @@ fun MainAppShell(
                             viewModel.selectTab(DockTab.PET)
                         },
                         onRequestSkip = { task -> taskPendingSkip = task },
+                        onRequestAdjustPortion = { task -> taskPendingPortion = task },
                         onOpenCareTab = { viewModel.selectTab(DockTab.CARE) },
                         viewModel = todayViewModel
                     )
@@ -364,6 +392,9 @@ fun MainAppShell(
                             showFoodSheet = true
                         },
                         onOpenStartTransition = { showTransitionSheet = true },
+                        onRequestAdjustDayPortion = { profile, epochDay, existingGrams, existingFraction ->
+                            dayPendingPortion = Triple(profile, epochDay, existingGrams to existingFraction)
+                        },
                         onOpenAddClinic = { clinic ->
                             editingClinic = clinic
                             showClinicSheet = true
@@ -492,7 +523,6 @@ fun MainAppShell(
                 preferences = state.userPreferences,
                 onDismiss = { showSettingsSheet = false },
                 onThemeModeChange = viewModel::setThemeMode,
-                onHandednessChange = viewModel::setHandednessMode,
                 onCitySelected = { city ->
                     viewModel.setSelectedCity(city)
                     toastState.show("Город сохранён: $city")
@@ -782,12 +812,71 @@ fun MainAppShell(
                 visible = showFoodSheet,
                 pet = careTargetPet,
                 editingProfile = editingFoodProfile,
+                mainFoods = careState.mainFoods,
+                activeEpisodes = careState.activeEpisodes,
                 onDismiss = { showFoodSheet = false },
                 onSave = { profile ->
                     careViewModel.saveFoodProfile(profile) {
                         showFoodSheet = false
                         editingFoodProfile = null
                         toastState.show("Корм сохранён")
+                    }
+                }
+            )
+
+            // Portion adjust sheet for Today feeding task
+            val portionTask = taskPendingPortion
+            val portionTaskFood = portionTask?.let { todayState.foodProfilesById[it.sourceUuid] }
+            PortionAdjustSheet(
+                visible = portionTask != null && portionTaskFood != null,
+                title = "Фактическая порция",
+                subtitle = portionTask?.title.orEmpty(),
+                baseGrams = portionTaskFood?.let { FoodFeedingLogic.nominalFeedingGrams(it) } ?: 100f,
+                unitSymbol = portionTaskFood?.amountUnit?.symbolRu ?: "г",
+                initialGrams = portionTask?.actualAmountGrams,
+                initialFraction = portionTask?.portionFraction,
+                onDismiss = { taskPendingPortion = null },
+                onConfirm = { actualGrams, fraction ->
+                    if (portionTask != null) {
+                        todayViewModel.recordFoodTaskPortion(portionTask, actualGrams, fraction) {
+                            taskPendingPortion = null
+                            toastState.show(
+                                "Учтено: ${FoodFeedingLogic.formatPortionBadge(fraction, actualGrams, portionTaskFood?.amountUnit?.symbolRu ?: "г")}"
+                            )
+                        }
+                    }
+                }
+            )
+
+            // Portion adjust sheet for Care food day history
+            val dayPortionTarget = dayPendingPortion
+            PortionAdjustSheet(
+                visible = dayPortionTarget != null,
+                title = dayPortionTarget?.let {
+                    val d = LocalDate.ofEpochDay(it.second)
+                    val today = LocalDate.now()
+                    when (d) {
+                        today -> "Порция за сегодня"
+                        today.minusDays(1) -> "Порция за вчера"
+                        else -> "Порция за ${d.format(DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru")))}"
+                    }
+                }.orEmpty(),
+                subtitle = dayPortionTarget?.first?.brandName.orEmpty(),
+                baseGrams = dayPortionTarget?.first?.dailyAmount ?: 100f,
+                unitSymbol = dayPortionTarget?.first?.amountUnit?.symbolRu ?: "г",
+                initialGrams = dayPortionTarget?.third?.first,
+                initialFraction = dayPortionTarget?.third?.second,
+                onDismiss = { dayPendingPortion = null },
+                onConfirm = { actualGrams, fraction ->
+                    val target = dayPortionTarget ?: return@PortionAdjustSheet
+                    careViewModel.recordFoodPortionForDay(
+                        profile = target.first,
+                        epochDay = target.second,
+                        actualGrams = actualGrams,
+                        portionFraction = fraction
+                    ) {
+                        dayPendingPortion = null
+                        toastState.show("Порция дня обновлена (остаток пересчитан)")
                     }
                 }
             )

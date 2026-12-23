@@ -441,3 +441,35 @@ val MIGRATION_4_5: Migration = object : Migration(4, 5) {
         )
     }
 }
+
+val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `food_profiles` ADD COLUMN `isTemporary` INTEGER NOT NULL DEFAULT 0"
+        )
+        db.execSQL(
+            "ALTER TABLE `food_profiles` ADD COLUMN `overridesFoodUuid` TEXT"
+        )
+        db.execSQL(
+            "ALTER TABLE `food_profiles` ADD COLUMN `endDateEpochDay` INTEGER"
+        )
+        db.execSQL(
+            "ALTER TABLE `food_profiles` ADD COLUMN `episodeUuid` TEXT"
+        )
+        db.execSQL(
+            "ALTER TABLE `food_profiles` ADD COLUMN `autoDeductEnabled` INTEGER NOT NULL DEFAULT 1"
+        )
+        db.execSQL(
+            "ALTER TABLE `food_profiles` ADD COLUMN `autoDeductBufferMinutes` INTEGER NOT NULL DEFAULT 60"
+        )
+        db.execSQL(
+            "ALTER TABLE `task_action_logs` ADD COLUMN `actualAmountGrams` REAL"
+        )
+        db.execSQL(
+            "ALTER TABLE `task_action_logs` ADD COLUMN `portionFraction` REAL"
+        )
+        db.execSQL(
+            "ALTER TABLE `task_action_logs` ADD COLUMN `isAutoLogged` INTEGER NOT NULL DEFAULT 0"
+        )
+    }
+}
