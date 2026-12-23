@@ -62,15 +62,24 @@ import com.petpulse.tracker.core.designsystem.GlassSurface
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
+import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
+import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.SpeciesPresets
+import com.petpulse.tracker.core.model.WeightFormatter
+import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.core.ui.components.RulerPickerLogic
 import com.petpulse.tracker.core.ui.components.RulerZone
 import com.petpulse.tracker.core.ui.components.moduleIcon
+import com.petpulse.tracker.feature.vitals.VitalSheetType
+import com.petpulse.tracker.feature.vitals.formatSignedDelta
+import com.petpulse.tracker.feature.vitals.weightStatusBg
+import com.petpulse.tracker.feature.vitals.weightStatusText
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
 
@@ -78,10 +87,12 @@ import java.util.Locale
 fun PetProfileScreen(
     pets: List<Pet>,
     selectedPetUuid: String?,
+    weightAnalysesByPet: Map<String, WeightAnalysisResult> = emptyMap(),
     onPetSwiped: (Pet) -> Unit,
     onAddPetClick: () -> Unit,
     onEditPetClick: (Pet) -> Unit,
     onOpenEmergencyCard: (Pet) -> Unit,
+    onOpenVitalSheet: (VitalSheetType, Pet) -> Unit = { _, _ -> },
     onArchivePetClick: (Pet) -> Unit,
     onDeletePetClick: (Pet) -> Unit,
     modifier: Modifier = Modifier
@@ -257,8 +268,10 @@ fun PetProfileScreen(
             val pet = pets.getOrNull(page) ?: return@HorizontalPager
             SinglePetPage(
                 pet = pet,
+                weightAnalysis = weightAnalysesByPet[pet.uuid],
                 onEditClick = { onEditPetClick(pet) },
                 onEmergencyClick = { onOpenEmergencyCard(pet) },
+                onOpenVitalSheet = { sheetType -> onOpenVitalSheet(sheetType, pet) },
                 onArchiveClick = { onArchivePetClick(pet) },
                 onDeleteClick = { onDeletePetClick(pet) },
                 onAddAnotherClick = onAddPetClick
@@ -271,8 +284,10 @@ fun PetProfileScreen(
 @Composable
 private fun SinglePetPage(
     pet: Pet,
+    weightAnalysis: WeightAnalysisResult?,
     onEditClick: () -> Unit,
     onEmergencyClick: () -> Unit,
+    onOpenVitalSheet: (VitalSheetType) -> Unit,
     onArchiveClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onAddAnotherClick: () -> Unit
@@ -472,6 +487,10 @@ private fun SinglePetPage(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
                                 .background(colors.secondarySurface)
+                                .clickable {
+                                    haptics.tick()
+                                    onOpenVitalSheet(VitalSheetType.WEIGHT)
+                                }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             Column {
@@ -486,12 +505,51 @@ private fun SinglePetPage(
                                     style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                                     color = colors.textPrimary
                                 )
-                                Text(
-                                    text = "Порог: −${String.format(Locale.US, "%.0f", pet.effectiveWeightDropPercent)}% / ${preset.weightDropWindowDays} дн",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1
-                                )
+                                val wStatus = weightAnalysis?.status
+                                val deltaG = weightAnalysis?.deltaGrams
+                                if (wStatus == WeightTrendStatus.ALERT_DROP) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .background(weightStatusBg(wStatus, colors))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "−${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% тревога",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = weightStatusText(wStatus, colors),
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else if (deltaG != null && wStatus != null) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .background(weightStatusBg(wStatus, colors))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = formatSignedDelta(
+                                                deltaValue = WeightFormatter.fromGrams(deltaG, pet.weightUnit),
+                                                deltaPercent = weightAnalysis.deltaPercent,
+                                                unitSymbol = pet.weightUnit.symbolRu,
+                                                isGrams = pet.weightUnit == WeightUnit.GRAMS
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = weightStatusText(wStatus, colors),
+                                            maxLines = 1
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Порог: −${String.format(Locale.US, "%.0f", pet.effectiveWeightDropPercent)}% / ${preset.weightDropWindowDays} дн",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
 
@@ -500,6 +558,10 @@ private fun SinglePetPage(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
                                 .background(colors.secondarySurface)
+                                .clickable {
+                                    haptics.tick()
+                                    onOpenVitalSheet(VitalSheetType.TEMPERATURE)
+                                }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             Column {
@@ -589,8 +651,26 @@ private fun SinglePetPage(
                     maxItemsInEachRow = 2
                 ) {
                     pet.enabledModules.forEach { module ->
+                        val linkedSheet = when (module) {
+                            PetModule.WEIGHT -> VitalSheetType.WEIGHT
+                            PetModule.TEMPERATURE -> VitalSheetType.TEMPERATURE
+                            PetModule.BREATHING_RR -> VitalSheetType.BREATHING
+                            PetModule.SYMPTOMS -> VitalSheetType.SYMPTOM
+                            else -> null
+                        }
                         GlassSurface(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (linkedSheet != null) {
+                                        Modifier.clickable {
+                                            haptics.tick()
+                                            onOpenVitalSheet(linkedSheet)
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                             cornerRadius = PetPulseRadii.Card
                         ) {
                             Column(

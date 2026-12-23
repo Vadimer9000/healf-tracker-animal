@@ -21,7 +21,9 @@ object DatabaseModule {
         context,
         PetPulseDatabase::class.java,
         PetPulseDatabase.DATABASE_NAME
-    ).build()
+    )
+        .addMigrations(MIGRATION_1_2)
+        .build()
 
     @Provides
     @Singleton
@@ -29,5 +31,16 @@ object DatabaseModule {
 
     @Provides
     @Singleton
+    fun provideVitalsDao(database: PetPulseDatabase): VitalsDao = database.vitalsDao()
+
+    @Provides
+    @Singleton
     fun providePetRepository(petDao: PetDao): PetRepository = PetRepositoryImpl(petDao)
+
+    @Provides
+    @Singleton
+    fun provideVitalsRepository(
+        vitalsDao: VitalsDao,
+        petDao: PetDao
+    ): VitalsRepository = VitalsRepositoryImpl(vitalsDao = vitalsDao, petDao = petDao)
 }

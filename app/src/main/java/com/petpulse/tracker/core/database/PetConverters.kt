@@ -4,10 +4,18 @@ import androidx.room.TypeConverter
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PetSex
 import com.petpulse.tracker.core.model.PetSpecies
+import com.petpulse.tracker.core.model.SymptomSeverity
+import com.petpulse.tracker.core.model.SymptomTag
 import com.petpulse.tracker.core.model.SyncStatus
+import com.petpulse.tracker.core.model.TempMeasurementSite
 import com.petpulse.tracker.core.model.WeightUnit
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 
 class PetConverters {
+    private val stringListSerializer = ListSerializer(String.serializer())
+
     @TypeConverter
     fun fromPetSpecies(value: PetSpecies): String = value.name
 
@@ -49,5 +57,48 @@ class PetConverters {
                 PetModule.entries.firstOrNull { it.name == trimmed }
             }
             .toCollection(linkedSetOf())
+    }
+
+    @TypeConverter
+    fun fromTempMeasurementSite(value: TempMeasurementSite): String = value.name
+
+    @TypeConverter
+    fun toTempMeasurementSite(raw: String): TempMeasurementSite =
+        TempMeasurementSite.entries.firstOrNull { it.name == raw } ?: TempMeasurementSite.OTHER
+
+    @TypeConverter
+    fun fromSymptomSeverity(value: SymptomSeverity): String = value.name
+
+    @TypeConverter
+    fun toSymptomSeverity(raw: String): SymptomSeverity =
+        SymptomSeverity.entries.firstOrNull { it.name == raw } ?: SymptomSeverity.MILD
+
+    @TypeConverter
+    fun fromSymptomTags(tags: Set<SymptomTag>): String =
+        tags.joinToString(separator = ",") { it.name }
+
+    @TypeConverter
+    fun toSymptomTags(raw: String): Set<SymptomTag> {
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',')
+            .mapNotNull { name ->
+                val trimmed = name.trim()
+                SymptomTag.entries.firstOrNull { it.name == trimmed }
+            }
+            .toCollection(linkedSetOf())
+    }
+
+    @TypeConverter
+    fun fromStringList(paths: List<String>): String =
+        if (paths.isEmpty()) "[]" else Json.encodeToString(stringListSerializer, paths)
+
+    @TypeConverter
+    fun toStringList(raw: String): List<String> {
+        if (raw.isBlank() || raw == "[]") return emptyList()
+        return runCatching {
+            Json.decodeFromString(stringListSerializer, raw)
+        }.getOrElse {
+            raw.split('|').mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        }
     }
 }

@@ -38,18 +38,40 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.vitals.BreathingCounterLogic
+import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
+import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
+import com.petpulse.tracker.core.model.BreathingRecord
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
+import com.petpulse.tracker.core.model.SpeciesPresets
+import com.petpulse.tracker.core.model.SymptomLog
+import com.petpulse.tracker.core.model.WeightFormatter
+import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.PetAvatar
+import com.petpulse.tracker.feature.vitals.breathingStatusBg
+import com.petpulse.tracker.feature.vitals.breathingStatusText
+import com.petpulse.tracker.feature.vitals.formatSignedDelta
+import com.petpulse.tracker.feature.vitals.severityBg
+import com.petpulse.tracker.feature.vitals.severityText
+import com.petpulse.tracker.feature.vitals.weightStatusBg
+import com.petpulse.tracker.feature.vitals.weightStatusText
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VetEmergencyCardSheet(
     visible: Boolean,
     pet: Pet?,
+    weightAnalysis: WeightAnalysisResult? = null,
+    latestBreathing: BreathingRecord? = null,
+    recentSymptoms: List<SymptomLog> = emptyList(),
     onDismiss: () -> Unit,
     onChipCopied: () -> Unit
 ) {
@@ -165,6 +187,20 @@ fun VetEmergencyCardSheet(
             }
 
             // Current vitals row
+            val preset = remember(pet.species) { SpeciesPresets.forSpecies(pet.species) }
+            val weightSubtitle = weightAnalysis?.let { wa ->
+                when {
+                    wa.status == WeightTrendStatus.ALERT_DROP ->
+                        "Тревога: −${String.format(Locale.US, "%.1f", wa.dropFromPeakPercent)}% / ${wa.windowDays} дн"
+                    wa.deltaGrams != null -> formatSignedDelta(
+                        deltaValue = WeightFormatter.fromGrams(wa.deltaGrams, pet.weightUnit),
+                        deltaPercent = wa.deltaPercent,
+                        unitSymbol = pet.weightUnit.symbolRu,
+                        isGrams = pet.weightUnit == WeightUnit.GRAMS
+                    )
+                    else -> null
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -172,6 +208,13 @@ fun VetEmergencyCardSheet(
                 EmergencyMetricTile(
                     label = "Актуальный вес",
                     value = pet.formattedLatestWeight ?: "Не указан",
+                    subtitle = weightSubtitle,
+                    highlightBg = weightAnalysis?.status?.takeIf {
+                        it == WeightTrendStatus.ALERT_DROP || it == WeightTrendStatus.WATCH_DROP
+                    }?.let { weightStatusBg(it, colors) },
+                    highlightColor = weightAnalysis?.status?.takeIf {
+                        it == WeightTrendStatus.ALERT_DROP || it == WeightTrendStatus.WATCH_DROP
+                    }?.let { weightStatusText(it, colors) },
                     modifier = Modifier.weight(1f)
                 )
                 EmergencyMetricTile(
@@ -179,6 +222,64 @@ fun VetEmergencyCardSheet(
                     value = pet.formattedLatestTemp ?: "Нет замера",
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            // Latest sleeping breathing rate (ЧДД)
+            val breathingStatus = latestBreathing?.let {
+                BreathingCounterLogic.evaluate(it.breathsPerMinute, preset)
+            }
+            EmergencyMetricTile(
+                label = "Последнее ЧДД",
+                value = latestBreathing?.let {
+                    "${it.breathsPerMinute} /мин (${if (it.isSleeping) "во сне" else "в покое"})"
+                } ?: "Нет замера",
+                subtitle = latestBreathing?.let {
+                    "Норма: ${preset.sleepingRrMin}–${preset.sleepingRrMax}/мин · ${breathingStatus?.labelRu.orEmpty()}"
+                },
+                highlightBg = breathingStatus?.let { breathingStatusBg(it, colors) },
+                highlightColor = breathingStatus?.let { breathingStatusText(it, colors) },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Recent symptoms (last 7 days)
+            if (recentSymptoms.isNotEmpty()) {
+                val maxSeverity = recentSymptoms.maxByOrNull { it.severity.ordinal }?.severity
+                    ?: recentSymptoms.first().severity
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                        .background(severityBg(maxSeverity, colors))
+                        .border(1.dp, severityText(maxSeverity, colors).copy(alpha = 0.4f), RoundedCornerShape(PetPulseRadii.Medium))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Симптомы за последние 7 дней (${recentSymptoms.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = severityText(maxSeverity, colors)
+                    )
+                    val uniqueTags = recentSymptoms.flatMap { it.tags }.distinct()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        uniqueTags.forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.canvas.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = tag.labelRu,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Allergies (highlighted in terracotta if present)
@@ -377,14 +478,21 @@ fun VetEmergencyCardSheet(
 private fun EmergencyMetricTile(
     label: String,
     value: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    highlightBg: androidx.compose.ui.graphics.Color? = null,
+    highlightColor: androidx.compose.ui.graphics.Color? = null
 ) {
     val colors = PetPulseTheme.colors
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(PetPulseRadii.Medium))
-            .background(colors.secondarySurface)
-            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+            .background(highlightBg ?: colors.secondarySurface)
+            .border(
+                width = 1.dp,
+                color = highlightColor?.copy(alpha = 0.4f) ?: colors.glassBorder,
+                shape = RoundedCornerShape(PetPulseRadii.Medium)
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Text(
@@ -398,6 +506,14 @@ private fun EmergencyMetricTile(
             style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
             color = colors.textPrimary
         )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = highlightColor ?: colors.textSecondary
+            )
+        }
     }
 }
 

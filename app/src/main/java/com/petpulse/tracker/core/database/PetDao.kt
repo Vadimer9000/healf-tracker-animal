@@ -55,4 +55,26 @@ interface PetDao {
         updatedAt: Long,
         syncStatus: SyncStatus
     )
+
+    @Query(
+        "UPDATE pets SET latestWeightGrams = :weightGrams, updatedAt = :updatedAt, syncStatus = :syncStatus " +
+            "WHERE uuid = :petUuid"
+    )
+    suspend fun updateLatestWeight(
+        petUuid: String,
+        weightGrams: Float?,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    )
+
+    @Query(
+        "UPDATE pets SET latestTempCelsius = :tempCelsius, updatedAt = :updatedAt, syncStatus = :syncStatus " +
+            "WHERE uuid = :petUuid"
+    )
+    suspend fun updateLatestTemp(
+        petUuid: String,
+        tempCelsius: Float?,
+        updatedAt: Long,
+        syncStatus: SyncStatus
+    )
 }

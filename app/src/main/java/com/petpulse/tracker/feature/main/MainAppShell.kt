@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.MonitorWeight
@@ -51,16 +52,23 @@ import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastHost
+import com.petpulse.tracker.core.ui.components.RadialQuickAction
 import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
 import com.petpulse.tracker.feature.care.CarePlaceholderScreen
-import com.petpulse.tracker.feature.medcard.MedcardPlaceholderScreen
+import com.petpulse.tracker.feature.medcard.MedcardScreen
 import com.petpulse.tracker.feature.pet.PetProfileScreen
 import com.petpulse.tracker.feature.pet.VetEmergencyCardSheet
 import com.petpulse.tracker.feature.pet.wizard.AddEditPetSheet
 import com.petpulse.tracker.feature.settings.SettingsSheet
 import com.petpulse.tracker.feature.today.PetFilterPillBar
 import com.petpulse.tracker.feature.today.TodayScreen
+import com.petpulse.tracker.feature.vitals.AddSymptomSheet
+import com.petpulse.tracker.feature.vitals.AddTemperatureSheet
+import com.petpulse.tracker.feature.vitals.AddWeightSheet
+import com.petpulse.tracker.feature.vitals.BreathingCounterSheet
+import com.petpulse.tracker.feature.vitals.PhotoViewerSheet
+import com.petpulse.tracker.feature.vitals.VitalSheetType
 
 @Composable
 fun MainAppShell(
@@ -79,6 +87,9 @@ fun MainAppShell(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var petPendingDelete by remember { mutableStateOf<Pet?>(null) }
     var petPendingArchive by remember { mutableStateOf<Pet?>(null) }
+    var activeVitalSheet by remember { mutableStateOf<VitalSheetType?>(null) }
+    var vitalSheetPetUuid by remember { mutableStateOf<String?>(null) }
+    var viewingPhotoPath by remember { mutableStateOf<String?>(null) }
 
     val openAddWizard: () -> Unit = {
         editingPet = null
@@ -89,6 +100,20 @@ fun MainAppShell(
         editingPet = pet
         showAddEditSheet = true
     }
+
+    val openVitalForPet: (VitalSheetType, Pet?) -> Unit = { sheetType, pet ->
+        if (pet == null) {
+            toastState.show("Сначала добавьте питомца")
+            openAddWizard()
+        } else {
+            vitalSheetPetUuid = pet.uuid
+            activeVitalSheet = sheetType
+        }
+    }
+
+    val vitalTargetPet = vitalSheetPetUuid?.let { id ->
+        state.pets.firstOrNull { it.uuid == id }
+    } ?: state.activePet
 
     OrganicMeshBackground(accentColorIndex = state.activeMeshAccentIndex) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -112,6 +137,7 @@ fun MainAppShell(
                     DockTab.PET -> PetProfileScreen(
                         pets = state.pets,
                         selectedPetUuid = state.selectedPetUuid,
+                        weightAnalysesByPet = state.weightAnalysesByPet,
                         onPetSwiped = { pet ->
                             if (pet.uuid != state.selectedPetUuid) {
                                 viewModel.selectPet(pet.uuid)
@@ -120,12 +146,16 @@ fun MainAppShell(
                         onAddPetClick = openAddWizard,
                         onEditPetClick = openEditWizard,
                         onOpenEmergencyCard = { pet -> emergencyCardPet = pet },
+                        onOpenVitalSheet = { sheetType, pet -> openVitalForPet(sheetType, pet) },
                         onArchivePetClick = { pet -> petPendingArchive = pet },
                         onDeletePetClick = { pet -> petPendingDelete = pet }
                     )
 
-                    DockTab.MEDCARD -> MedcardPlaceholderScreen(
-                        activePet = state.activePet
+                    DockTab.MEDCARD -> MedcardScreen(
+                        toastState = toastState,
+                        onAddPetClick = openAddWizard,
+                        onOpenVitalSheet = { sheetType, pet -> openVitalForPet(sheetType, pet) },
+                        onViewPhoto = { path -> viewingPhotoPath = path }
                     )
 
                     DockTab.CARE -> CarePlaceholderScreen(
@@ -168,7 +198,12 @@ fun MainAppShell(
                 onTabSelected = viewModel::selectTab,
                 onQuickAddClick = { showQuickAddSheet = true },
                 onRadialAction = { action ->
-                    toastState.show("«${action.labelRu}» — будет подключено на следующем этапе")
+                    when (action) {
+                        RadialQuickAction.WEIGHT -> openVitalForPet(VitalSheetType.WEIGHT, state.activePet)
+                        RadialQuickAction.TEMPERATURE -> openVitalForPet(VitalSheetType.TEMPERATURE, state.activePet)
+                        RadialQuickAction.SYMPTOM -> openVitalForPet(VitalSheetType.SYMPTOM, state.activePet)
+                        RadialQuickAction.DOSAGE -> toastState.show("Лечение и расписание — Этап 4")
+                    }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
@@ -181,9 +216,13 @@ fun MainAppShell(
                     showQuickAddSheet = false
                     openAddWizard()
                 },
-                onUpcomingAction = { label ->
+                onOpenVital = { sheetType ->
                     showQuickAddSheet = false
-                    toastState.show("«$label» — будет подключено на следующем этапе")
+                    openVitalForPet(sheetType, state.activePet)
+                },
+                onMedicationUpcoming = {
+                    showQuickAddSheet = false
+                    toastState.show("Лечение и расписание — Этап 4")
                 }
             )
 
@@ -202,11 +241,15 @@ fun MainAppShell(
             )
 
             // Vet Emergency Card sheet
+            val resolvedEmergencyPet = emergencyCardPet?.let { current ->
+                state.pets.firstOrNull { it.uuid == current.uuid } ?: current
+            }
             VetEmergencyCardSheet(
-                visible = emergencyCardPet != null,
-                pet = emergencyCardPet?.let { current ->
-                    state.pets.firstOrNull { it.uuid == current.uuid } ?: current
-                },
+                visible = resolvedEmergencyPet != null,
+                pet = resolvedEmergencyPet,
+                weightAnalysis = resolvedEmergencyPet?.let { state.weightAnalysesByPet[it.uuid] },
+                latestBreathing = resolvedEmergencyPet?.let { state.latestBreathingByPet[it.uuid] },
+                recentSymptoms = resolvedEmergencyPet?.let { state.recentSymptomsByPet[it.uuid].orEmpty() }.orEmpty(),
                 onDismiss = { emergencyCardPet = null },
                 onChipCopied = { toastState.show("Номер чипа скопирован") }
             )
@@ -335,6 +378,66 @@ fun MainAppShell(
                     }
                 }
             )
+
+            // Quick-entry Vitals sheets (Stage 3)
+            AddWeightSheet(
+                visible = activeVitalSheet == VitalSheetType.WEIGHT,
+                pet = vitalTargetPet,
+                weightHistory = vitalTargetPet?.let { state.weightsByPet[it.uuid].orEmpty() }.orEmpty(),
+                onDismiss = { activeVitalSheet = null },
+                onSave = { weightGrams, recordedAt, note ->
+                    val target = vitalTargetPet ?: return@AddWeightSheet
+                    viewModel.saveWeight(target.uuid, weightGrams, recordedAt, note) {
+                        activeVitalSheet = null
+                        toastState.show("Вес сохранён")
+                    }
+                }
+            )
+
+            AddTemperatureSheet(
+                visible = activeVitalSheet == VitalSheetType.TEMPERATURE,
+                pet = vitalTargetPet,
+                onDismiss = { activeVitalSheet = null },
+                onSave = { tempCelsius, site, recordedAt, note ->
+                    val target = vitalTargetPet ?: return@AddTemperatureSheet
+                    viewModel.saveTemperature(target.uuid, tempCelsius, site, recordedAt, note) {
+                        activeVitalSheet = null
+                        toastState.show("Температура сохранена")
+                    }
+                }
+            )
+
+            BreathingCounterSheet(
+                visible = activeVitalSheet == VitalSheetType.BREATHING,
+                pet = vitalTargetPet,
+                onDismiss = { activeVitalSheet = null },
+                onSave = { bpm, durationSec, tapCount, isSleeping, recordedAt, note ->
+                    val target = vitalTargetPet ?: return@BreathingCounterSheet
+                    viewModel.saveBreathing(target.uuid, bpm, durationSec, tapCount, isSleeping, recordedAt, note) {
+                        activeVitalSheet = null
+                        toastState.show("ЧДД сохранено: $bpm/мин")
+                    }
+                }
+            )
+
+            AddSymptomSheet(
+                visible = activeVitalSheet == VitalSheetType.SYMPTOM,
+                pet = vitalTargetPet,
+                onDismiss = { activeVitalSheet = null },
+                onSave = { tags, severity, description, photoUris, recordedAt ->
+                    val target = vitalTargetPet ?: return@AddSymptomSheet
+                    viewModel.saveSymptom(target.uuid, tags, severity, description, photoUris, recordedAt) {
+                        activeVitalSheet = null
+                        toastState.show("Симптом записан")
+                    }
+                }
+            )
+
+            // Full-screen symptom photo viewer with pinch-to-zoom & swipe-down dismiss
+            PhotoViewerSheet(
+                photoPath = viewingPhotoPath,
+                onDismiss = { viewingPhotoPath = null }
+            )
         }
     }
 }
@@ -344,7 +447,8 @@ private fun QuickAddSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     onAddPet: () -> Unit,
-    onUpcomingAction: (String) -> Unit
+    onOpenVital: (VitalSheetType) -> Unit,
+    onMedicationUpcoming: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -362,50 +466,58 @@ private fun QuickAddSheet(
             Spacer(modifier = Modifier.height(2.dp))
 
             QuickAddRow(
-                icon = Icons.Rounded.Pets,
-                title = "Добавить питомца",
-                subtitle = "Профиль, фото, видовые нормы и паспорт",
-                highlighted = true,
-                onClick = {
-                    haptics.confirm()
-                    onAddPet()
-                }
-            )
-
-            QuickAddRow(
                 icon = Icons.Rounded.MonitorWeight,
                 title = "Вес",
-                subtitle = "Будет подключено на Этапе 3",
+                subtitle = "Точная линейка с расчётом тренда и тревоги",
+                highlighted = true,
                 onClick = {
                     haptics.tick()
-                    onUpcomingAction("Вес")
+                    onOpenVital(VitalSheetType.WEIGHT)
                 }
             )
             QuickAddRow(
                 icon = Icons.Rounded.Thermostat,
                 title = "Температура",
-                subtitle = "Будет подключено на Этапе 3",
+                subtitle = "Сравнение с видовым диапазоном нормы",
                 onClick = {
                     haptics.tick()
-                    onUpcomingAction("Температура")
+                    onOpenVital(VitalSheetType.TEMPERATURE)
+                }
+            )
+            QuickAddRow(
+                icon = Icons.Rounded.Air,
+                title = "Счётчик ЧДД во сне",
+                subtitle = "Таймер 30/60 сек, одна кнопка под палец",
+                onClick = {
+                    haptics.tick()
+                    onOpenVital(VitalSheetType.BREATHING)
                 }
             )
             QuickAddRow(
                 icon = Icons.Rounded.ReportProblem,
                 title = "Симптом",
-                subtitle = "Будет подключено на Этапе 3",
+                subtitle = "Теги для вида, тяжесть и до 3 фото",
                 onClick = {
                     haptics.tick()
-                    onUpcomingAction("Симптом")
+                    onOpenVital(VitalSheetType.SYMPTOM)
                 }
             )
             QuickAddRow(
                 icon = Icons.Rounded.Medication,
                 title = "Лекарство",
-                subtitle = "Будет подключено на Этапе 4",
+                subtitle = "Лечение и расписание — Этап 4",
                 onClick = {
                     haptics.tick()
-                    onUpcomingAction("Лекарство")
+                    onMedicationUpcoming()
+                }
+            )
+            QuickAddRow(
+                icon = Icons.Rounded.Pets,
+                title = "Добавить питомца",
+                subtitle = "Профиль, фото, видовые нормы и паспорт",
+                onClick = {
+                    haptics.confirm()
+                    onAddPet()
                 }
             )
         }

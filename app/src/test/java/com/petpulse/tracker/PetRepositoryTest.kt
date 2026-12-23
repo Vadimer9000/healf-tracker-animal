@@ -57,6 +57,16 @@ private class FakePetDao : PetDao {
         val current = store.value[uuid] ?: return
         upsertPet(current.copy(sortOrder = sortOrder, updatedAt = updatedAt, syncStatus = syncStatus))
     }
+
+    override suspend fun updateLatestWeight(petUuid: String, weightGrams: Float?, updatedAt: Long, syncStatus: SyncStatus) {
+        val current = store.value[petUuid] ?: return
+        upsertPet(current.copy(latestWeightGrams = weightGrams, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
+
+    override suspend fun updateLatestTemp(petUuid: String, tempCelsius: Float?, updatedAt: Long, syncStatus: SyncStatus) {
+        val current = store.value[petUuid] ?: return
+        upsertPet(current.copy(latestTempCelsius = tempCelsius, updatedAt = updatedAt, syncStatus = syncStatus))
+    }
 }
 
 class PetRepositoryTest {

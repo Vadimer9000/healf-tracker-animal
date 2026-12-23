@@ -6,11 +6,22 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
+import com.petpulse.tracker.core.database.VitalsRepository
+import com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer
+import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
+import com.petpulse.tracker.core.model.BreathingRecord
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PetSex
 import com.petpulse.tracker.core.model.PetSpecies
+import com.petpulse.tracker.core.model.SpeciesPresets
+import com.petpulse.tracker.core.model.SymptomLog
+import com.petpulse.tracker.core.model.SymptomSeverity
+import com.petpulse.tracker.core.model.SymptomTag
+import com.petpulse.tracker.core.model.TempMeasurementSite
+import com.petpulse.tracker.core.model.TemperatureRecord
 import com.petpulse.tracker.core.model.WeightFormatter
+import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.preferences.ThemeMode
@@ -26,6 +37,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
+
+private const val MILLIS_PER_DAY = 86_400_000L
 
 @Immutable
 data class PetDraft(
@@ -60,7 +73,11 @@ data class MainAppUiState(
     val userPreferences: UserPreferences = UserPreferences(),
     val selectedTab: DockTab = DockTab.TODAY,
     val selectedPetUuid: String? = null,
-    val todayFilterPetUuid: String? = null
+    val todayFilterPetUuid: String? = null,
+    val weightsByPet: Map<String, List<WeightRecord>> = emptyMap(),
+    val weightAnalysesByPet: Map<String, WeightAnalysisResult> = emptyMap(),
+    val latestBreathingByPet: Map<String, BreathingRecord> = emptyMap(),
+    val recentSymptomsByPet: Map<String, List<SymptomLog>> = emptyMap()
 ) {
     val activePet: Pet?
         get() = pets.firstOrNull { it.uuid == selectedPetUuid } ?: pets.firstOrNull()
@@ -78,6 +95,7 @@ data class MainAppUiState(
 @HiltViewModel
 class MainAppViewModel @Inject constructor(
     private val petRepository: PetRepository,
+    private val vitalsRepository: VitalsRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val photoStorage: PetPhotoStorage
 ) : ViewModel() {
@@ -85,17 +103,52 @@ class MainAppViewModel @Inject constructor(
     private val selectedTab = MutableStateFlow(DockTab.TODAY)
     private val todayFilterPetUuid = MutableStateFlow<String?>(null)
 
+    private data class VitalsSnapshot(
+        val weights: List<WeightRecord>,
+        val breathings: List<BreathingRecord>,
+        val symptoms: List<SymptomLog>
+    )
+
+    private val vitalsSnapshotFlow = combine(
+        vitalsRepository.observeAllWeights(),
+        vitalsRepository.observeAllBreathings(),
+        vitalsRepository.observeAllSymptoms()
+    ) { weights, breathings, symptoms ->
+        VitalsSnapshot(weights = weights, breathings = breathings, symptoms = symptoms)
+    }
+
     val uiState: StateFlow<MainAppUiState> = combine(
         petRepository.observeActivePets(),
         preferencesRepository.preferences,
         selectedTab,
-        todayFilterPetUuid
-    ) { pets, prefs, tab, filterUuid ->
+        todayFilterPetUuid,
+        vitalsSnapshotFlow
+    ) { pets, prefs, tab, filterUuid, vitals ->
         val resolvedSelectedUuid = prefs.lastSelectedPetUuid
             ?.takeIf { id -> pets.any { it.uuid == id } }
             ?: pets.firstOrNull()?.uuid
         val resolvedFilterUuid = filterUuid
             ?.takeIf { id -> pets.any { it.uuid == id } }
+
+        val weightsByPet = vitals.weights.groupBy { it.petUuid }
+        val weightAnalysesByPet = pets.associate { pet ->
+            val petWeights = weightsByPet[pet.uuid].orEmpty()
+            pet.uuid to WeightAlertAnalyzer.analyze(
+                records = petWeights,
+                preset = SpeciesPresets.forSpecies(pet.species),
+                customWeightDropPercent = pet.customWeightDropPercent
+            )
+        }
+        val latestBreathingByPet = vitals.breathings
+            .groupBy { it.petUuid }
+            .mapValues { (_, list) ->
+                list.maxWith(compareBy<BreathingRecord> { it.recordedAt }.thenBy { it.createdAt })
+            }
+        val sevenDaysAgo = System.currentTimeMillis() - 7L * MILLIS_PER_DAY
+        val recentSymptomsByPet = vitals.symptoms
+            .filter { it.recordedAt >= sevenDaysAgo }
+            .groupBy { it.petUuid }
+            .mapValues { (_, list) -> list.sortedByDescending { it.recordedAt } }
 
         MainAppUiState(
             isLoaded = true,
@@ -103,7 +156,11 @@ class MainAppViewModel @Inject constructor(
             userPreferences = prefs,
             selectedTab = tab,
             selectedPetUuid = resolvedSelectedUuid,
-            todayFilterPetUuid = resolvedFilterUuid
+            todayFilterPetUuid = resolvedFilterUuid,
+            weightsByPet = weightsByPet,
+            weightAnalysesByPet = weightAnalysesByPet,
+            latestBreathingByPet = latestBreathingByPet,
+            recentSymptomsByPet = recentSymptomsByPet
         )
     }.stateIn(
         scope = viewModelScope,
@@ -184,6 +241,106 @@ class MainAppViewModel @Inject constructor(
             val saved = petRepository.savePet(petToSave)
             preferencesRepository.setLastSelectedPetUuid(saved.uuid)
             onSaved(saved, isNew)
+        }
+    }
+
+    fun saveWeight(
+        petUuid: String,
+        weightGrams: Float,
+        recordedAt: Long,
+        note: String?,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            vitalsRepository.saveWeight(
+                WeightRecord(
+                    uuid = UUID.randomUUID().toString(),
+                    petUuid = petUuid,
+                    weightGrams = weightGrams,
+                    recordedAt = recordedAt,
+                    note = note
+                )
+            )
+            onSaved()
+        }
+    }
+
+    fun saveTemperature(
+        petUuid: String,
+        tempCelsius: Float,
+        site: TempMeasurementSite,
+        recordedAt: Long,
+        note: String?,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            vitalsRepository.saveTemperature(
+                TemperatureRecord(
+                    uuid = UUID.randomUUID().toString(),
+                    petUuid = petUuid,
+                    tempCelsius = tempCelsius,
+                    measurementSite = site,
+                    recordedAt = recordedAt,
+                    note = note
+                )
+            )
+            onSaved()
+        }
+    }
+
+    fun saveBreathing(
+        petUuid: String,
+        breathsPerMinute: Int,
+        durationSeconds: Int,
+        tapCount: Int,
+        isSleeping: Boolean,
+        recordedAt: Long,
+        note: String?,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            vitalsRepository.saveBreathing(
+                BreathingRecord(
+                    uuid = UUID.randomUUID().toString(),
+                    petUuid = petUuid,
+                    breathsPerMinute = breathsPerMinute,
+                    durationSeconds = durationSeconds,
+                    tapCount = tapCount,
+                    isSleeping = isSleeping,
+                    recordedAt = recordedAt,
+                    note = note
+                )
+            )
+            onSaved()
+        }
+    }
+
+    fun saveSymptom(
+        petUuid: String,
+        tags: Set<SymptomTag>,
+        severity: SymptomSeverity,
+        description: String?,
+        photoUris: List<Uri>,
+        recordedAt: Long,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val logUuid = UUID.randomUUID().toString()
+            val savedPaths = photoUris.take(3).mapIndexedNotNull { idx, uri ->
+                photoStorage.saveSymptomPhoto(uri, logUuid, idx)
+            }
+            vitalsRepository.saveSymptom(
+                SymptomLog(
+                    uuid = logUuid,
+                    petUuid = petUuid,
+                    tags = tags,
+                    severity = severity,
+                    description = description,
+                    photoPaths = savedPaths,
+                    recordedAt = recordedAt
+                )
+            )
+            onSaved()
         }
     }
 

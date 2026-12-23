@@ -24,53 +24,83 @@ class PetPhotoStorage @Inject constructor(
             if (!exists()) mkdirs()
         }
 
+    private val symptomPhotosDir: File
+        get() = File(context.filesDir, SYMPTOM_PHOTOS_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+        }
+
     suspend fun savePetPhoto(sourceUri: Uri, petUuid: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val orientation = readExifOrientation(sourceUri)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(sourceUri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return@withContext null
+        saveCompressedImage(
+            sourceUri = sourceUri,
+            targetFile = File(photosDir, "$petUuid.jpg"),
+            maxDimensionPx = MAX_DIMENSION_PX
+        )
+    }
 
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-
-            val decodeOptions = BitmapFactory.Options().apply {
-                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION_PX)
-            }
-
-            val rawBitmap = context.contentResolver.openInputStream(sourceUri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOptions)
-            } ?: return@withContext null
-
-            val rotated = applyExifOrientation(rawBitmap, orientation)
-            if (rotated !== rawBitmap) {
-                rawBitmap.recycle()
-            }
-
-            val scaled = scaleDownIfNeeded(rotated, MAX_DIMENSION_PX)
-            if (scaled !== rotated) {
-                rotated.recycle()
-            }
-
-            val targetFile = File(photosDir, "$petUuid.jpg")
-            try {
-                FileOutputStream(targetFile).use { out ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                    out.flush()
-                }
-            } finally {
-                scaled.recycle()
-            }
-
-            targetFile.absolutePath
-        }.getOrNull()
+    suspend fun saveSymptomPhoto(sourceUri: Uri, logUuid: String, index: Int): String? = withContext(Dispatchers.IO) {
+        saveCompressedImage(
+            sourceUri = sourceUri,
+            targetFile = File(symptomPhotosDir, "${logUuid}_$index.jpg"),
+            maxDimensionPx = SYMPTOM_MAX_DIMENSION_PX
+        )
     }
 
     suspend fun deletePetPhoto(photoPath: String?) = withContext(Dispatchers.IO) {
-        if (photoPath.isNullOrBlank()) return@withContext
+        deleteFileSafely(photoPath, photosDir)
+    }
+
+    suspend fun deleteSymptomPhoto(photoPath: String?) = withContext(Dispatchers.IO) {
+        deleteFileSafely(photoPath, symptomPhotosDir)
+    }
+
+    private fun saveCompressedImage(
+        sourceUri: Uri,
+        targetFile: File,
+        maxDimensionPx: Int
+    ): String? = runCatching {
+        val orientation = readExifOrientation(sourceUri)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(sourceUri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
+        }
+
+        val rawBitmap = context.contentResolver.openInputStream(sourceUri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOptions)
+        } ?: return null
+
+        val rotated = applyExifOrientation(rawBitmap, orientation)
+        if (rotated !== rawBitmap) {
+            rawBitmap.recycle()
+        }
+
+        val scaled = scaleDownIfNeeded(rotated, maxDimensionPx)
+        if (scaled !== rotated) {
+            rotated.recycle()
+        }
+
+        try {
+            FileOutputStream(targetFile).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                out.flush()
+            }
+        } finally {
+            scaled.recycle()
+        }
+
+        targetFile.absolutePath
+    }.getOrNull()
+
+    private fun deleteFileSafely(photoPath: String?, baseDir: File) {
+        if (photoPath.isNullOrBlank()) return
         runCatching {
             val file = File(photoPath)
-            val baseCanonical = photosDir.canonicalPath
+            val baseCanonical = baseDir.canonicalPath
             val fileCanonical = file.canonicalPath
             if (fileCanonical.startsWith(baseCanonical) && file.exists()) {
                 file.delete()
@@ -128,7 +158,9 @@ class PetPhotoStorage @Inject constructor(
 
     companion object {
         private const val PHOTOS_DIR_NAME = "pet_photos"
+        private const val SYMPTOM_PHOTOS_DIR_NAME = "symptom_photos"
         private const val MAX_DIMENSION_PX = 1024
+        private const val SYMPTOM_MAX_DIMENSION_PX = 1280
         private const val JPEG_QUALITY = 85
     }
 }
