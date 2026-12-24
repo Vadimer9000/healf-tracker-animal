@@ -19,6 +19,9 @@ import com.petpulse.tracker.core.navigation.MainShellRoute
 import com.petpulse.tracker.core.navigation.ShowcaseRoute
 import com.petpulse.tracker.core.notifications.CareEntryPoint
 import com.petpulse.tracker.core.preferences.ThemeMode
+import com.petpulse.tracker.feature.account.AccountViewModel
+import com.petpulse.tracker.feature.account.AuthGateScreen
+import com.petpulse.tracker.feature.account.AuthLoadingScreen
 import com.petpulse.tracker.feature.aichat.AiChatScreen
 import com.petpulse.tracker.feature.main.MainAppShell
 import com.petpulse.tracker.feature.main.MainAppViewModel
@@ -41,7 +44,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val mainViewModel: MainAppViewModel = hiltViewModel()
+            val accountViewModel: AccountViewModel = hiltViewModel()
             val state by mainViewModel.uiState.collectAsStateWithLifecycle()
+            val accountState by accountViewModel.uiState.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (state.userPreferences.themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -66,26 +71,53 @@ class MainActivity : ComponentActivity() {
                 colorPalette = state.userPreferences.colorPalette,
                 hapticsEnabled = state.userPreferences.hapticsEnabled
             ) {
-                val navController = rememberNavController()
-                NavHost(
-                    navController = navController,
-                    startDestination = MainShellRoute
-                ) {
-                    composable<MainShellRoute> {
-                        MainAppShell(
-                            viewModel = mainViewModel,
-                            onOpenShowcase = { navController.navigate(ShowcaseRoute) },
-                            onOpenAiChat = { navController.navigate(AiChatRoute) }
+                when {
+                    !accountState.isSessionLoaded -> {
+                        AuthLoadingScreen()
+                    }
+                    !accountState.session.isAuthenticated -> {
+                        AuthGateScreen(
+                            state = accountState,
+                            onCheckHealth = accountViewModel::checkHealth,
+                            onLogin = { url, email, pass ->
+                                accountViewModel.login(url, email, pass)
+                            },
+                            onRegister = { url, email, pass, confirmPass, name ->
+                                accountViewModel.register(url, email, pass, confirmPass, name)
+                            },
+                            onForgotPassword = { url, email, onCodeSent ->
+                                accountViewModel.forgotPassword(url, email, onCodeSent)
+                            },
+                            onResetPassword = { url, email, code, newPass, confirmNewPass, onSuccess ->
+                                accountViewModel.resetPassword(url, email, code, newPass, confirmNewPass, onSuccess)
+                            },
+                            onClearMessages = accountViewModel::clearMessages
                         )
                     }
-                    composable<AiChatRoute> {
-                        AiChatScreen(
-                            onBack = { navController.popBackStack() },
-                            activePetUuid = state.activePet?.uuid
-                        )
-                    }
-                    composable<ShowcaseRoute> {
-                        DesignShowcaseScreen()
+                    else -> {
+                        val navController = rememberNavController()
+                        NavHost(
+                            navController = navController,
+                            startDestination = MainShellRoute
+                        ) {
+                            composable<MainShellRoute> {
+                                MainAppShell(
+                                    viewModel = mainViewModel,
+                                    accountViewModel = accountViewModel,
+                                    onOpenShowcase = { navController.navigate(ShowcaseRoute) },
+                                    onOpenAiChat = { navController.navigate(AiChatRoute) }
+                                )
+                            }
+                            composable<AiChatRoute> {
+                                AiChatScreen(
+                                    onBack = { navController.popBackStack() },
+                                    activePetUuid = state.activePet?.uuid
+                                )
+                            }
+                            composable<ShowcaseRoute> {
+                                DesignShowcaseScreen()
+                            }
+                        }
                     }
                 }
             }

@@ -39,6 +39,7 @@ sealed interface HealthCheckStatus {
 
 @Immutable
 data class AccountUiState(
+    val isSessionLoaded: Boolean = false,
     val session: AccountSession = AccountSession(),
     val pendingUploadCount: Int = 0,
     val healthStatus: HealthCheckStatus = HealthCheckStatus.Idle,
@@ -101,6 +102,7 @@ class AccountViewModel @Inject constructor(
         combine(household, activeInvite, messages) { hh, inv, msg -> Triple(hh, inv, msg) }
     ) { session, pendingCount, health, busy, hhBundle ->
         AccountUiState(
+            isSessionLoaded = true,
             session = session,
             pendingUploadCount = pendingCount,
             healthStatus = health,

@@ -498,7 +498,7 @@ fun AccountCloudSheet(
                             )
 
                             Text(
-                                text = "Локальный трекер полностью работает без аккаунта и интернета. Вход нужен только для облачной синхронизации, семьи и ИИ-помощника.",
+                                text = "Для использования PetPulse требуется аккаунт. С тарифом Premium также доступны облачная синхронизация, семья и ИИ-помощник.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(horizontal = 4.dp)

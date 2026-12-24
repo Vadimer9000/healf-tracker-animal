@@ -132,6 +132,7 @@ import java.util.Locale
 @Composable
 fun MainAppShell(
     viewModel: MainAppViewModel,
+    accountViewModel: AccountViewModel = hiltViewModel(),
     onOpenShowcase: () -> Unit,
     onOpenAiChat: () -> Unit = {}
 ) {
@@ -142,7 +143,6 @@ fun MainAppShell(
     val careState by careViewModel.uiState.collectAsStateWithLifecycle()
     val clinicsViewModel: ClinicsViewModel = hiltViewModel()
     val clinicsState by clinicsViewModel.uiState.collectAsStateWithLifecycle()
-    val accountViewModel: AccountViewModel = hiltViewModel()
     val accountState by accountViewModel.uiState.collectAsStateWithLifecycle()
     val aiViewModel: AiAssistantViewModel = hiltViewModel()
     val medcardViewModel: MedcardViewModel = hiltViewModel()
@@ -535,7 +535,7 @@ fun MainAppShell(
 
             // Settings sheet
             val cloudStatusText = when {
-                !accountState.session.isAuthenticated -> "Локальный режим · вход не требуется"
+                !accountState.session.isAuthenticated -> "Требуется вход в аккаунт"
                 accountState.session.isPremium -> "Premium активен · ${accountState.session.email}"
                 else -> "Тариф Free · ${accountState.session.email}"
             }

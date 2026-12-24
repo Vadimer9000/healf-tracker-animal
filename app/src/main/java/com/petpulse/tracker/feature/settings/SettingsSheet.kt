@@ -128,7 +128,7 @@ fun SettingsSheet(
     loadCacheSizeBytes: suspend () -> Long = { 0L },
     onClearCacheClick: () -> Unit = {},
     onResetLocalDataClick: () -> Unit = {},
-    cloudStatusLabel: String = "Локальный режим · вход не требуется",
+    cloudStatusLabel: String = "Требуется вход в аккаунт",
     accountDisplayName: String = "",
     accountLocalAvatarPath: String? = null,
     isCloudActive: Boolean = false,
