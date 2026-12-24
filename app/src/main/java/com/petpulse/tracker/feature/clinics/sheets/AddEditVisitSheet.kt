@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
@@ -49,6 +51,7 @@ import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightFormatter
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
@@ -88,6 +91,8 @@ fun AddEditVisitSheet(
     var selectedTime by remember(visible, editingVisit) { mutableStateOf(initialDateTime.toLocalTime()) }
     var showCalendarOverlay by remember(visible) { mutableStateOf(false) }
     var showTimeOverlay by remember(visible) { mutableStateOf(false) }
+    var linkingExpanded by remember(visible, editingVisit) { mutableStateOf(false) }
+    var detailsExpanded by remember(visible, editingVisit) { mutableStateOf(false) }
 
     var selectedClinicUuid by remember(visible, editingVisit) { mutableStateOf(editingVisit?.clinicUuid) }
     var selectedDoctorUuid by remember(visible, editingVisit) { mutableStateOf(editingVisit?.doctorUuid) }
@@ -198,88 +203,107 @@ fun AddEditVisitSheet(
                     placeholder = "Плановый осмотр, прививка, чихание..."
                 )
 
-                if (clinics.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Клиника", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SelectablePillChip(
-                                label = "Не выбрана",
-                                selected = selectedClinicUuid == null,
-                                onClick = {
-                                    haptics.tick()
-                                    selectedClinicUuid = null
-                                }
-                            )
-                            clinics.forEach { clinic ->
-                                SelectablePillChip(
-                                    label = clinic.name,
-                                    selected = selectedClinicUuid == clinic.uuid,
-                                    onClick = {
-                                        haptics.tick()
-                                        selectedClinicUuid = clinic.uuid
+                val hasLinkingOptions = clinics.isNotEmpty() || availableDoctors.isNotEmpty() || episodes.isNotEmpty()
+                if (hasLinkingOptions) {
+                    val linkedCount = listOf(selectedClinicUuid, selectedDoctorUuid, selectedEpisodeUuid).count { it != null }
+                    CollapsibleGlassSection(
+                        title = "Клиника, врач и курс",
+                        subtitle = buildList {
+                            clinics.firstOrNull { it.uuid == selectedClinicUuid }?.let { add(it.name) }
+                            doctors.firstOrNull { it.uuid == selectedDoctorUuid }?.let { add(it.fullName) }
+                            episodes.firstOrNull { it.uuid == selectedEpisodeUuid }?.let { add(it.title) }
+                        }.joinToString(" · ").ifBlank { "Необязательная привязка" },
+                        badgeText = if (linkedCount > 0) "$linkedCount" else null,
+                        expanded = linkingExpanded,
+                        onToggle = {
+                            haptics.tick()
+                            linkingExpanded = !linkingExpanded
+                        }
+                    ) {
+                        if (clinics.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Клиника", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SelectablePillChip(
+                                        label = "Не выбрана",
+                                        selected = selectedClinicUuid == null,
+                                        onClick = {
+                                            haptics.tick()
+                                            selectedClinicUuid = null
+                                        }
+                                    )
+                                    clinics.forEach { clinic ->
+                                        SelectablePillChip(
+                                            label = clinic.name,
+                                            selected = selectedClinicUuid == clinic.uuid,
+                                            onClick = {
+                                                haptics.tick()
+                                                selectedClinicUuid = clinic.uuid
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
-                    }
-                }
 
-                if (availableDoctors.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Врач", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SelectablePillChip(
-                                label = "Не выбран",
-                                selected = selectedDoctorUuid == null,
-                                onClick = {
-                                    haptics.tick()
-                                    selectedDoctorUuid = null
-                                }
-                            )
-                            availableDoctors.forEach { doc ->
-                                SelectablePillChip(
-                                    label = doc.fullName,
-                                    selected = selectedDoctorUuid == doc.uuid,
-                                    onClick = {
-                                        haptics.tick()
-                                        selectedDoctorUuid = doc.uuid
+                        if (availableDoctors.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Врач", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SelectablePillChip(
+                                        label = "Не выбран",
+                                        selected = selectedDoctorUuid == null,
+                                        onClick = {
+                                            haptics.tick()
+                                            selectedDoctorUuid = null
+                                        }
+                                    )
+                                    availableDoctors.forEach { doc ->
+                                        SelectablePillChip(
+                                            label = doc.fullName,
+                                            selected = selectedDoctorUuid == doc.uuid,
+                                            onClick = {
+                                                haptics.tick()
+                                                selectedDoctorUuid = doc.uuid
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
-                    }
-                }
 
-                if (episodes.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Курс лечения", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SelectablePillChip(
-                                label = "Без привязки",
-                                selected = selectedEpisodeUuid == null,
-                                onClick = {
-                                    haptics.tick()
-                                    selectedEpisodeUuid = null
-                                }
-                            )
-                            episodes.forEach { ep ->
-                                SelectablePillChip(
-                                    label = ep.title,
-                                    selected = selectedEpisodeUuid == ep.uuid,
-                                    onClick = {
-                                        haptics.tick()
-                                        selectedEpisodeUuid = ep.uuid
+                        if (episodes.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Курс лечения", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SelectablePillChip(
+                                        label = "Без привязки",
+                                        selected = selectedEpisodeUuid == null,
+                                        onClick = {
+                                            haptics.tick()
+                                            selectedEpisodeUuid = null
+                                        }
+                                    )
+                                    episodes.forEach { ep ->
+                                        SelectablePillChip(
+                                            label = ep.title,
+                                            selected = selectedEpisodeUuid == ep.uuid,
+                                            onClick = {
+                                                haptics.tick()
+                                                selectedEpisodeUuid = ep.uuid
+                                            }
+                                        )
                                     }
-                                )
+                                }
                             }
                         }
                     }
@@ -303,100 +327,118 @@ fun AddEditVisitSheet(
                     maxLines = 4
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GlassInputField(
-                        value = weightText,
-                        onValueChange = { weightText = it },
-                        label = "Вес (${pet.weightUnit.symbolRu})",
-                        placeholder = "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassInputField(
-                        value = tempText,
-                        onValueChange = { tempText = it },
-                        label = "Темп. (°C)",
-                        placeholder = "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassInputField(
-                        value = costText,
-                        onValueChange = { costText = it },
-                        label = "Цена (₽)",
-                        placeholder = "—",
-                        modifier = Modifier.weight(1f)
-                    )
+                val detailsCount = remember(weightText, tempText, costText, note, keptAttachmentPaths, newPhotoUris, newPdfUris) {
+                    listOf(weightText, tempText, costText, note).count { it.isNotBlank() } +
+                        keptAttachmentPaths.size + newPhotoUris.size + newPdfUris.size
                 }
-
-                // Attachments: Photo & PDF
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Вложения (фото анализов, PDF-выписки)", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                CollapsibleGlassSection(
+                    title = "Замеры, цена и вложения",
+                    subtitle = "Вес, температура, стоимость, фото/PDF, заметка",
+                    badgeText = if (detailsCount > 0) "$detailsCount" else null,
+                    expanded = detailsExpanded,
+                    onToggle = {
+                        haptics.tick()
+                        detailsExpanded = !detailsExpanded
+                    }
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        GlassSecondaryButton(
-                            text = "Фото",
-                            leadingIcon = Icons.Rounded.AddPhotoAlternate,
-                            onClick = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
+                        GlassInputField(
+                            value = weightText,
+                            onValueChange = { weightText = it },
+                            label = "Вес (${pet.weightUnit.symbolRu})",
+                            placeholder = "—",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
-                        GlassSecondaryButton(
-                            text = "PDF",
-                            leadingIcon = Icons.Rounded.PictureAsPdf,
-                            onClick = {
-                                pdfPicker.launch(arrayOf("application/pdf"))
-                            },
+                        GlassInputField(
+                            value = tempText,
+                            onValueChange = { tempText = it },
+                            label = "Темп. (°C)",
+                            placeholder = "—",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassInputField(
+                            value = costText,
+                            onValueChange = { costText = it },
+                            label = "Цена (₽)",
+                            placeholder = "—",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    val hasAttachments = keptAttachmentPaths.isNotEmpty() || newPhotoUris.isNotEmpty() || newPdfUris.isNotEmpty()
-                    if (hasAttachments) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    // Attachments: Photo & PDF
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Вложения (фото анализов, PDF-выписки)", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            keptAttachmentPaths.forEach { path ->
-                                val isPdf = path.endsWith(".pdf", ignoreCase = true)
-                                AttachmentChip(
-                                    label = File(path).name.take(18),
-                                    isPdf = isPdf,
-                                    onRemove = { keptAttachmentPaths = keptAttachmentPaths - path }
-                                )
-                            }
-                            newPhotoUris.forEachIndexed { idx, uri ->
-                                AttachmentChip(
-                                    label = "Новое фото ${idx + 1}",
-                                    isPdf = false,
-                                    onRemove = { newPhotoUris = newPhotoUris.filterNot { it == uri } }
-                                )
-                            }
-                            newPdfUris.forEachIndexed { idx, uri ->
-                                AttachmentChip(
-                                    label = "Новый PDF ${idx + 1}",
-                                    isPdf = true,
-                                    onRemove = { newPdfUris = newPdfUris.filterNot { it == uri } }
-                                )
+                            GlassSecondaryButton(
+                                text = "Фото",
+                                leadingIcon = Icons.Rounded.AddPhotoAlternate,
+                                onClick = {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassSecondaryButton(
+                                text = "PDF",
+                                leadingIcon = Icons.Rounded.PictureAsPdf,
+                                onClick = {
+                                    pdfPicker.launch(arrayOf("application/pdf"))
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        val hasAttachments = keptAttachmentPaths.isNotEmpty() || newPhotoUris.isNotEmpty() || newPdfUris.isNotEmpty()
+                        if (hasAttachments) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                keptAttachmentPaths.forEach { path ->
+                                    val isPdf = path.endsWith(".pdf", ignoreCase = true)
+                                    AttachmentChip(
+                                        label = File(path).name.take(18),
+                                        isPdf = isPdf,
+                                        onRemove = { keptAttachmentPaths = keptAttachmentPaths - path }
+                                    )
+                                }
+                                newPhotoUris.forEachIndexed { idx, uri ->
+                                    AttachmentChip(
+                                        label = "Новое фото ${idx + 1}",
+                                        isPdf = false,
+                                        onRemove = { newPhotoUris = newPhotoUris.filterNot { it == uri } }
+                                    )
+                                }
+                                newPdfUris.forEachIndexed { idx, uri ->
+                                    AttachmentChip(
+                                        label = "Новый PDF ${idx + 1}",
+                                        isPdf = true,
+                                        onRemove = { newPdfUris = newPdfUris.filterNot { it == uri } }
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                GlassInputField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = "Заметка",
-                    placeholder = "Вопросы к следующему визиту",
-                    singleLine = false,
-                    maxLines = 4
-                )
+                    GlassInputField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = "Заметка",
+                        placeholder = "Вопросы к следующему визиту",
+                        singleLine = false,
+                        maxLines = 4
+                    )
+                }
 
                 GlassPrimaryButton(
                     text = if (editingVisit == null) "Сохранить приём" else "Обновить приём",

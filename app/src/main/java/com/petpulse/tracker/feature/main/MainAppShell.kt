@@ -352,9 +352,7 @@ fun MainAppShell(
                             aiTargetPet = pet
                             aiInitialSegment = AiSegment.DOCUMENT
                             showAiSheet = true
-                        },
-                        onArchivePetClick = { pet -> petPendingArchive = pet },
-                        onDeletePetClick = { pet -> petPendingDelete = pet }
+                        }
                     )
 
                     DockTab.MEDCARD -> MedcardScreen(
@@ -679,12 +677,15 @@ fun MainAppShell(
                 }
             }
 
-            // 3-step Add / Edit Pet Wizard
+            // Single-screen Add / Edit Pet form with dirty-state protection
             AddEditPetSheet(
                 visible = showAddEditSheet,
                 editingPet = editingPet,
                 nextAccentIndex = state.pets.size,
-                onDismiss = { showAddEditSheet = false },
+                onDismiss = {
+                    showAddEditSheet = false
+                    editingPet = null
+                },
                 onSave = { draft, photoUri ->
                     viewModel.savePet(draft, photoUri) { _, isNew ->
                         showAddEditSheet = false
@@ -692,7 +693,9 @@ fun MainAppShell(
                         viewModel.selectTab(DockTab.PET)
                         toastState.show(if (isNew) "Питомец добавлен" else "Профиль обновлён")
                     }
-                }
+                },
+                onArchiveClick = { pet -> petPendingArchive = pet },
+                onDeleteClick = { pet -> petPendingDelete = pet }
             )
 
             // Quick-entry Vitals sheets (Stage 3)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -29,12 +30,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.model.ClinicSpecialization
 import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -66,6 +69,11 @@ fun AddEditClinicSheet(
         mutableStateOf(editingClinic?.specializations.orEmpty())
     }
     var note by remember(visible, editingClinic) { mutableStateOf(editingClinic?.note.orEmpty()) }
+    var extraExpanded by remember(visible, editingClinic) { mutableStateOf(false) }
+
+    val extraCount = remember(workingHours, is24Hours, selectedSpecs, note) {
+        listOf(workingHours.isNotBlank(), is24Hours, selectedSpecs.isNotEmpty(), note.isNotBlank()).count { it }
+    }
 
     val canSave = name.isNotBlank() && city.isNotBlank()
 
@@ -121,64 +129,77 @@ fun AddEditClinicSheet(
                 value = phone,
                 onValueChange = { phone = it },
                 label = "Телефон",
-                placeholder = "+7 (999) 000-00-00"
-            )
-            GlassInputField(
-                value = workingHours,
-                onValueChange = { workingHours = it },
-                label = "Часы работы",
-                placeholder = "09:00–22:00 или 24/7"
+                placeholder = "+7 (999) 000-00-00",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
             )
 
-            GlassSwitchRow(
-                title = "Круглосуточно (24/7)",
-                subtitle = "Пометить как доступную в любое время",
-                checked = is24Hours,
-                onCheckedChange = { checked ->
-                    is24Hours = checked
-                    selectedSpecs = if (checked) {
-                        selectedSpecs + ClinicSpecialization.EMERGENCY_24_7
-                    } else {
-                        selectedSpecs - ClinicSpecialization.EMERGENCY_24_7
-                    }
+            CollapsibleGlassSection(
+                title = "График, специализации и заметка",
+                subtitle = "Часы работы, 24/7, профиль клиники",
+                badgeText = if (extraCount > 0) "$extraCount" else null,
+                expanded = extraExpanded,
+                onToggle = {
+                    haptics.tick()
+                    extraExpanded = !extraExpanded
                 }
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Специализации",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textSecondary
+            ) {
+                GlassInputField(
+                    value = workingHours,
+                    onValueChange = { workingHours = it },
+                    label = "Часы работы",
+                    placeholder = "09:00–22:00 или 24/7"
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ClinicSpecialization.entries.forEach { spec ->
-                        val selected = spec in selectedSpecs
-                        SelectablePillChip(
-                            label = spec.labelRu,
-                            selected = selected,
-                            onClick = {
-                                haptics.tick()
-                                selectedSpecs = if (selected) selectedSpecs - spec else selectedSpecs + spec
-                                if (spec == ClinicSpecialization.EMERGENCY_24_7) {
-                                    is24Hours = !selected
+
+                GlassSwitchRow(
+                    title = "Круглосуточно (24/7)",
+                    subtitle = "Пометить как доступную в любое время",
+                    checked = is24Hours,
+                    onCheckedChange = { checked ->
+                        is24Hours = checked
+                        selectedSpecs = if (checked) {
+                            selectedSpecs + ClinicSpecialization.EMERGENCY_24_7
+                        } else {
+                            selectedSpecs - ClinicSpecialization.EMERGENCY_24_7
+                        }
+                    }
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Специализации",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ClinicSpecialization.entries.forEach { spec ->
+                            val selected = spec in selectedSpecs
+                            SelectablePillChip(
+                                label = spec.labelRu,
+                                selected = selected,
+                                onClick = {
+                                    haptics.tick()
+                                    selectedSpecs = if (selected) selectedSpecs - spec else selectedSpecs + spec
+                                    if (spec == ClinicSpecialization.EMERGENCY_24_7) {
+                                        is24Hours = !selected
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
-            }
 
-            GlassInputField(
-                value = note,
-                onValueChange = { note = it },
-                label = "Заметка",
-                placeholder = "Парковка, вход со двора, рекомендуемые врачи",
-                singleLine = false,
-                maxLines = 4
-            )
+                GlassInputField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = "Заметка",
+                    placeholder = "Парковка, вход со двора, рекомендуемые врачи",
+                    singleLine = false,
+                    maxLines = 4
+                )
+            }
 
             GlassPrimaryButton(
                 text = "Сохранить клинику",

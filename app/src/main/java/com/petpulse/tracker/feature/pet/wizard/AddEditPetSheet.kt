@@ -4,11 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,18 +20,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Icon
@@ -48,12 +44,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -66,8 +64,8 @@ import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PetSex
 import com.petpulse.tracker.core.model.PetSpecies
 import com.petpulse.tracker.core.model.SpeciesPresets
-import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
@@ -79,15 +77,18 @@ import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.moduleIcon
 import com.petpulse.tracker.core.ui.components.speciesIcon
 import com.petpulse.tracker.feature.main.PetDraft
+import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDate
+import java.time.Period
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val STEP_IDENTITY = 0
-private const val STEP_PARAMS = 1
-private const val STEP_PASSPORT = 2
+private enum class BirthInputMode(val labelRu: String) {
+    DATE("Точная дата"),
+    AGE("По возрасту")
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -96,62 +97,138 @@ fun AddEditPetSheet(
     editingPet: Pet?,
     nextAccentIndex: Int,
     onDismiss: () -> Unit,
-    onSave: (draft: PetDraft, newPhotoUri: Uri?) -> Unit
+    onSave: (draft: PetDraft, newPhotoUri: Uri?) -> Unit,
+    onArchiveClick: ((Pet) -> Unit)? = null,
+    onDeleteClick: ((Pet) -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
     val isEditing = editingPet != null
+    val today = remember { LocalDate.now() }
 
-    val sessionKey = editingPet?.uuid ?: "new_$visible"
+    val sessionKey = "${editingPet?.uuid ?: "new"}_$visible"
     val initialSpecies = editingPet?.species ?: PetSpecies.CAT
     val initialPreset = remember(initialSpecies) { SpeciesPresets.forSpecies(initialSpecies) }
     val initialUnit = editingPet?.weightUnit ?: initialPreset.defaultWeightUnit
     val initialWeightConfig = initialPreset.weightConfigFor(initialUnit)
-    val initialStartWeight = editingPet?.latestWeightGrams
-        ?.let { WeightFormatter.fromGrams(it, initialUnit) }
-        ?.coerceIn(initialWeightConfig.min, initialWeightConfig.max)
-        ?: initialWeightConfig.defaultValue
+    val initialAccent = editingPet?.accentColorIndex ?: (nextAccentIndex % colors.petAccents.size)
+    val initialModules = editingPet?.enabledModules ?: initialPreset.defaultModules
+    val initialTempMin = editingPet?.customTempMin ?: initialPreset.tempNormalMin
+    val initialTempMax = editingPet?.customTempMax ?: initialPreset.tempNormalMax
 
-    var currentStep by remember(visible, sessionKey) { mutableIntStateOf(STEP_IDENTITY) }
-    var species by remember(visible, sessionKey) { mutableStateOf(initialSpecies) }
-    var customSpeciesName by remember(visible, sessionKey) { mutableStateOf(editingPet?.customSpeciesName.orEmpty()) }
-    var name by remember(visible, sessionKey) { mutableStateOf(editingPet?.name.orEmpty()) }
-    var showNameError by remember(visible, sessionKey) { mutableStateOf(false) }
-    var accentColorIndex by remember(visible, sessionKey) {
-        mutableIntStateOf(editingPet?.accentColorIndex ?: (nextAccentIndex % colors.petAccents.size))
+    val initialPeriod = remember(sessionKey, editingPet?.birthDateEpochDay) {
+        editingPet?.birthDateEpochDay?.let {
+            val bd = LocalDate.ofEpochDay(it)
+            if (!bd.isAfter(today)) Period.between(bd, today) else null
+        }
     }
 
-    var pickedPhotoUri by remember(visible, sessionKey) { mutableStateOf<Uri?>(null) }
-    var removeExistingPhoto by remember(visible, sessionKey) { mutableStateOf(false) }
+    var species by remember(sessionKey) { mutableStateOf(initialSpecies) }
+    var customSpeciesName by remember(sessionKey) { mutableStateOf(editingPet?.customSpeciesName.orEmpty()) }
+    var name by remember(sessionKey) { mutableStateOf(editingPet?.name.orEmpty()) }
+    var showNameError by remember(sessionKey) { mutableStateOf(false) }
+    var accentColorIndex by remember(sessionKey) { mutableIntStateOf(initialAccent) }
 
-    var sex by remember(visible, sessionKey) { mutableStateOf(editingPet?.sex ?: PetSex.UNKNOWN) }
-    var isNeutered by remember(visible, sessionKey) { mutableStateOf(editingPet?.isNeutered ?: false) }
-    var breed by remember(visible, sessionKey) { mutableStateOf(editingPet?.breed.orEmpty()) }
-    var birthDateEpochDay by remember(visible, sessionKey) { mutableStateOf(editingPet?.birthDateEpochDay) }
-    var isBirthDateApproximate by remember(visible, sessionKey) {
+    var pickedPhotoUri by remember(sessionKey) { mutableStateOf<Uri?>(null) }
+    var removeExistingPhoto by remember(sessionKey) { mutableStateOf(false) }
+
+    var sex by remember(sessionKey) { mutableStateOf(editingPet?.sex ?: PetSex.UNKNOWN) }
+    var isNeutered by remember(sessionKey) { mutableStateOf(editingPet?.isNeutered ?: false) }
+    var breed by remember(sessionKey) { mutableStateOf(editingPet?.breed.orEmpty()) }
+
+    var birthDateEpochDay by remember(sessionKey) { mutableStateOf(editingPet?.birthDateEpochDay) }
+    var isBirthDateApproximate by remember(sessionKey) {
         mutableStateOf(editingPet?.isBirthDateApproximate ?: false)
     }
-
-    var weightUnit by remember(visible, sessionKey) { mutableStateOf(initialUnit) }
-    var startWeight by remember(visible, sessionKey) { mutableFloatStateOf(initialStartWeight) }
-
-    var microchipNumber by remember(visible, sessionKey) { mutableStateOf(editingPet?.microchipNumber.orEmpty()) }
-    var bloodType by remember(visible, sessionKey) { mutableStateOf(editingPet?.bloodType.orEmpty()) }
-    var allergies by remember(visible, sessionKey) { mutableStateOf(editingPet?.allergies.orEmpty()) }
-    var chronicConditions by remember(visible, sessionKey) { mutableStateOf(editingPet?.chronicConditions.orEmpty()) }
-    var vetNotes by remember(visible, sessionKey) { mutableStateOf(editingPet?.vetNotes.orEmpty()) }
-
-    var customTempMin by remember(visible, sessionKey) {
-        mutableFloatStateOf(editingPet?.customTempMin ?: initialPreset.tempNormalMin)
+    var birthInputMode by remember(sessionKey) {
+        mutableStateOf(
+            if (editingPet?.isBirthDateApproximate == true) BirthInputMode.AGE else BirthInputMode.DATE
+        )
     }
-    var customTempMax by remember(visible, sessionKey) {
-        mutableFloatStateOf(editingPet?.customTempMax ?: initialPreset.tempNormalMax)
+    var ageYearsText by remember(sessionKey) {
+        mutableStateOf(initialPeriod?.years?.takeIf { it > 0 }?.toString().orEmpty())
     }
-    var enabledModules by remember(visible, sessionKey) {
-        mutableStateOf(editingPet?.enabledModules ?: initialPreset.defaultModules)
+    var ageMonthsText by remember(sessionKey) {
+        mutableStateOf(initialPeriod?.months?.takeIf { it > 0 }?.toString().orEmpty())
     }
 
-    var showCalendarSheet by remember(visible, sessionKey) { mutableStateOf(false) }
+    // Only editable during creation; editing keeps existing weight untouched until user logs a measurement
+    var weightUnit by remember(sessionKey) { mutableStateOf(initialUnit) }
+    var hasStartWeight by remember(sessionKey) { mutableStateOf(false) }
+    var startWeight by remember(sessionKey) { mutableFloatStateOf(initialWeightConfig.defaultValue) }
+
+    var microchipNumber by remember(sessionKey) { mutableStateOf(editingPet?.microchipNumber.orEmpty()) }
+    var bloodType by remember(sessionKey) { mutableStateOf(editingPet?.bloodType.orEmpty()) }
+    var allergies by remember(sessionKey) { mutableStateOf(editingPet?.allergies.orEmpty()) }
+    var chronicConditions by remember(sessionKey) { mutableStateOf(editingPet?.chronicConditions.orEmpty()) }
+    var vetNotes by remember(sessionKey) { mutableStateOf(editingPet?.vetNotes.orEmpty()) }
+
+    var customTempMin by remember(sessionKey) { mutableFloatStateOf(initialTempMin) }
+    var customTempMax by remember(sessionKey) { mutableFloatStateOf(initialTempMax) }
+    var enabledModules by remember(sessionKey) { mutableStateOf(initialModules) }
+
+    var passportExpanded by remember(sessionKey) { mutableStateOf(false) }
+    var advancedExpanded by remember(sessionKey) { mutableStateOf(initialSpecies == PetSpecies.CUSTOM) }
+    var showCalendarSheet by remember(sessionKey) { mutableStateOf(false) }
+    var showDiscardConfirm by remember(sessionKey) { mutableStateOf(false) }
+
+    val passportFilledCount = remember(microchipNumber, bloodType, allergies, chronicConditions, vetNotes) {
+        listOf(microchipNumber, bloodType, allergies, chronicConditions, vetNotes).count { it.isNotBlank() }
+    }
+
+    val isDirty = remember(
+        editingPet, name, species, customSpeciesName, accentColorIndex,
+        pickedPhotoUri, removeExistingPhoto, sex, isNeutered, breed,
+        birthDateEpochDay, isBirthDateApproximate, weightUnit, hasStartWeight,
+        microchipNumber, bloodType, allergies, chronicConditions, vetNotes,
+        customTempMin, customTempMax, enabledModules
+    ) {
+        if (editingPet == null) {
+            name.isNotBlank() ||
+                species != PetSpecies.CAT ||
+                customSpeciesName.isNotBlank() ||
+                pickedPhotoUri != null ||
+                sex != PetSex.UNKNOWN ||
+                isNeutered ||
+                breed.isNotBlank() ||
+                birthDateEpochDay != null ||
+                hasStartWeight ||
+                passportFilledCount > 0 ||
+                enabledModules != initialModules
+        } else {
+            name.trim() != editingPet.name ||
+                species != editingPet.species ||
+                customSpeciesName.trim() != editingPet.customSpeciesName.orEmpty() ||
+                accentColorIndex != editingPet.accentColorIndex ||
+                pickedPhotoUri != null ||
+                removeExistingPhoto ||
+                sex != editingPet.sex ||
+                isNeutered != editingPet.isNeutered ||
+                breed.trim() != editingPet.breed.orEmpty() ||
+                birthDateEpochDay != editingPet.birthDateEpochDay ||
+                isBirthDateApproximate != editingPet.isBirthDateApproximate ||
+                weightUnit != editingPet.weightUnit ||
+                microchipNumber.trim() != editingPet.microchipNumber.orEmpty() ||
+                bloodType.trim() != editingPet.bloodType.orEmpty() ||
+                allergies.trim() != editingPet.allergies.orEmpty() ||
+                chronicConditions.trim() != editingPet.chronicConditions.orEmpty() ||
+                vetNotes.trim() != editingPet.vetNotes.orEmpty() ||
+                customTempMin != initialTempMin ||
+                customTempMax != initialTempMax ||
+                enabledModules != editingPet.enabledModules
+        }
+    }
+
+    val requestDismiss: () -> Unit = {
+        if (isDirty) {
+            haptics.warning()
+            showDiscardConfirm = true
+        } else {
+            onDismiss()
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -185,15 +262,35 @@ fun AddEditPetSheet(
                 val cfg = newPreset.weightConfigFor(weightUnit)
                 startWeight = startWeight.coerceIn(cfg.min, cfg.max)
             }
+            if (newSpecies == PetSpecies.CUSTOM) {
+                advancedExpanded = true
+            }
             haptics.tick()
+        }
+    }
+
+    val applyAgeInput: (String, String) -> Unit = { yRaw, mRaw ->
+        val years = yRaw.trim().toIntOrNull()?.coerceIn(0, 50)
+        val months = mRaw.trim().toIntOrNull()?.coerceIn(0, 11)
+        if ((years == null || years == 0) && (months == null || months == 0)) {
+            birthDateEpochDay = null
+            isBirthDateApproximate = false
+        } else {
+            val estimated = PetAgeFormatter.estimateBirthDate(
+                years = years ?: 0,
+                months = months ?: 0,
+                today = today
+            )
+            birthDateEpochDay = estimated.toEpochDay()
+            isBirthDateApproximate = true
         }
     }
 
     val submitPet: () -> Unit = submitPet@{
         if (name.trim().isEmpty()) {
             showNameError = true
-            currentStep = STEP_IDENTITY
             haptics.warning()
+            scope.launch { scrollState.animateScrollTo(0) }
             return@submitPet
         }
 
@@ -206,7 +303,7 @@ fun AddEditPetSheet(
             sex = sex,
             isNeutered = isNeutered,
             birthDateEpochDay = birthDateEpochDay,
-            isBirthDateApproximate = isBirthDateApproximate,
+            isBirthDateApproximate = birthDateEpochDay != null && isBirthDateApproximate,
             accentColorIndex = accentColorIndex,
             microchipNumber = microchipNumber.trim().takeIf { it.isNotEmpty() },
             bloodType = bloodType.trim().takeIf { it.isNotEmpty() },
@@ -214,7 +311,7 @@ fun AddEditPetSheet(
             chronicConditions = chronicConditions.trim().takeIf { it.isNotEmpty() },
             vetNotes = vetNotes.trim().takeIf { it.isNotEmpty() },
             weightUnit = weightUnit,
-            startWeightInUnit = startWeight,
+            startWeightInUnit = if (!isEditing && hasStartWeight) startWeight else null,
             customTempMin = if (species == PetSpecies.CUSTOM) customTempMin else editingPet?.customTempMin,
             customTempMax = if (species == PetSpecies.CUSTOM) customTempMax else editingPet?.customTempMax,
             customWeightDropPercent = editingPet?.customWeightDropPercent,
@@ -226,58 +323,33 @@ fun AddEditPetSheet(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        GlassBottomSheet(visible = visible, onDismiss = onDismiss) {
+        GlassBottomSheet(visible = visible, onDismiss = requestDismiss) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 620.dp)
+                    .heightIn(max = 650.dp)
             ) {
-                // Header with step back / close
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (currentStep > STEP_IDENTITY) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.secondarySurface)
-                                    .clickable {
-                                        haptics.tick()
-                                        currentStep -= 1
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Назад",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        Column {
-                            Text(
-                                text = if (isEditing) "Редактирование питомца" else "Новый питомец",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = when (currentStep) {
-                                    STEP_IDENTITY -> "Шаг 1 из 3 · Кто это?"
-                                    STEP_PARAMS -> "Шаг 2 из 3 · Параметры"
-                                    else -> "Шаг 3 из 3 · Паспорт и модули"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
+                    Column {
+                        Text(
+                            text = if (isEditing) "Редактирование" else "Новый питомец",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = if (isEditing) {
+                                editingPet?.name.orEmpty()
+                            } else {
+                                "Достаточно клички и вида — остальное можно позже"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
                     }
 
                     Box(
@@ -285,7 +357,7 @@ fun AddEditPetSheet(
                             .size(34.dp)
                             .clip(CircleShape)
                             .background(colors.secondarySurface)
-                            .clickable(onClick = onDismiss),
+                            .clickable(onClick = requestDismiss),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -297,561 +369,703 @@ fun AddEditPetSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Step progress bars
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    for (step in 0..2) {
-                        val filled = step <= currentStep
-                        val activeAccent = colors.accentAt(accentColorIndex)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(
-                                    if (filled) activeAccent.tint else colors.secondarySurface
-                                )
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Scrollable step body
+                // Single scrollable form body
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(scrollState),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    AnimatedContent(
-                        targetState = currentStep,
-                        transitionSpec = {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(120))
-                        },
-                        label = "wizardStep"
-                    ) { step ->
-                        when (step) {
-                            STEP_IDENTITY -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    // Photo picker row
-                                    val accent = colors.accentAt(accentColorIndex)
-                                    val existingFile = remember(editingPet?.photoPath, removeExistingPhoto) {
-                                        if (removeExistingPhoto) null
-                                        else editingPet?.photoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
-                                    }
-                                    val imageModel: Any? = pickedPhotoUri ?: existingFile
+                    // Photo picker row
+                    val accent = colors.accentAt(accentColorIndex)
+                    val existingFile = remember(editingPet?.photoPath, removeExistingPhoto) {
+                        if (removeExistingPhoto) null
+                        else editingPet?.photoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                    }
+                    val imageModel: Any? = pickedPhotoUri ?: existingFile
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(accent.badgeBg)
+                                .border(2.dp, accent.tint.copy(alpha = 0.65f), CircleShape)
+                                .clickable {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (imageModel != null) {
+                                AsyncImage(
+                                    model = imageModel,
+                                    contentDescription = "Фото питомца",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = speciesIcon(species),
+                                    contentDescription = null,
+                                    tint = accent.badgeText,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Фотография",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SelectablePillChip(
+                                    label = if (imageModel != null) "Заменить" else "Выбрать фото",
+                                    icon = Icons.Rounded.PhotoCamera,
+                                    selected = true,
+                                    accentTint = accent.tint,
+                                    accentBg = accent.badgeBg,
+                                    accentText = accent.badgeText,
+                                    onClick = {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                )
+                                if (imageModel != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.secondarySurface)
+                                            .border(1.dp, colors.glassBorder, CircleShape)
+                                            .clickable {
+                                                pickedPhotoUri = null
+                                                removeExistingPhoto = true
+                                                haptics.tick()
+                                            },
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(72.dp)
-                                                .clip(CircleShape)
-                                                .background(accent.badgeBg)
-                                                .border(2.dp, accent.tint.copy(alpha = 0.65f), CircleShape)
-                                                .clickable {
-                                                    photoPickerLauncher.launch(
-                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                    )
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (imageModel != null) {
-                                                AsyncImage(
-                                                    model = imageModel,
-                                                    contentDescription = "Фото питомца",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Убрать фото",
+                                            tint = colors.terracotta,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Required name field
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        GlassInputField(
+                            value = name,
+                            onValueChange = {
+                                name = it
+                                if (showNameError && it.isNotBlank()) showNameError = false
+                            },
+                            label = "Кличка *",
+                            placeholder = "Например, Бусинка",
+                            isError = showNameError
+                        )
+                        if (showNameError) {
+                            Text(
+                                text = "Укажите кличку питомца",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.terracotta
+                            )
+                        }
+                    }
+
+                    // Species 2-column grid
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Вид питомца",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            maxItemsInEachRow = 2
+                        ) {
+                            PetSpecies.entries.forEach { sp ->
+                                val selected = sp == species
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(if (selected) accent.badgeBg else colors.secondarySurface)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) accent.tint else colors.glassBorder,
+                                            shape = RoundedCornerShape(PetPulseRadii.Medium)
+                                        )
+                                        .clickable { applySpeciesSelection(sp) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = speciesIcon(sp),
+                                        contentDescription = null,
+                                        tint = if (selected) accent.badgeText else colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = sp.labelRu,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) accent.badgeText else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (species == PetSpecies.CUSTOM) {
+                        GlassInputField(
+                            value = customSpeciesName,
+                            onValueChange = { customSpeciesName = it },
+                            label = "Название вида",
+                            placeholder = "Например, Хомяк, Шиншилла, Хорёк"
+                        )
+                    }
+
+                    // 6 pastel accent color swatches
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Цвет карточки",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            colors.petAccents.forEach { swatch ->
+                                val selected = accentColorIndex == swatch.index
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch.tint)
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(3.dp, colors.textPrimary, CircleShape)
                                             } else {
-                                                Icon(
-                                                    imageVector = speciesIcon(species),
-                                                    contentDescription = null,
-                                                    tint = accent.badgeText,
-                                                    modifier = Modifier.size(32.dp)
-                                                )
+                                                Modifier.border(1.dp, colors.glassBorder, CircleShape)
                                             }
-                                        }
-
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = "Фотография",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = colors.textPrimary
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                SelectablePillChip(
-                                                    label = if (imageModel != null) "Заменить" else "Выбрать фото",
-                                                    icon = Icons.Rounded.PhotoCamera,
-                                                    selected = true,
-                                                    accentTint = accent.tint,
-                                                    accentBg = accent.badgeBg,
-                                                    accentText = accent.badgeText,
-                                                    onClick = {
-                                                        photoPickerLauncher.launch(
-                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                        )
-                                                    }
-                                                )
-                                                if (imageModel != null) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(34.dp)
-                                                            .clip(CircleShape)
-                                                            .background(colors.secondarySurface)
-                                                            .border(1.dp, colors.glassBorder, CircleShape)
-                                                            .clickable {
-                                                                pickedPhotoUri = null
-                                                                removeExistingPhoto = true
-                                                                haptics.tick()
-                                                            },
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Delete,
-                                                            contentDescription = "Убрать фото",
-                                                            tint = colors.terracotta,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Required name field
-                                    GlassInputField(
-                                        value = name,
-                                        onValueChange = {
-                                            name = it
-                                            if (showNameError && it.isNotBlank()) showNameError = false
+                                        )
+                                        .clickable {
+                                            accentColorIndex = swatch.index
+                                            haptics.tick()
                                         },
-                                        label = "Кличка *",
-                                        placeholder = "Например, Бусинка",
-                                        isError = showNameError
-                                    )
-                                    if (showNameError) {
-                                        Text(
-                                            text = "Укажите кличку питомца",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.terracotta
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = swatch.labelRu,
+                                            tint = colors.canvas,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
 
-                                    // Species 2-column grid
-                                    Text(
-                                        text = "Вид питомца",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.textSecondary
-                                    )
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        maxItemsInEachRow = 2
-                                    ) {
-                                        PetSpecies.entries.forEach { sp ->
-                                            val selected = sp == species
-                                            val spAccent = colors.accentAt(accentColorIndex)
-                                            Row(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                                    .background(
-                                                        if (selected) spAccent.badgeBg else colors.secondarySurface
-                                                    )
-                                                    .border(
-                                                        width = if (selected) 1.5.dp else 1.dp,
-                                                        color = if (selected) spAccent.tint else colors.glassBorder,
-                                                        shape = RoundedCornerShape(PetPulseRadii.Medium)
-                                                    )
-                                                    .clickable { applySpeciesSelection(sp) }
-                                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = speciesIcon(sp),
-                                                    contentDescription = null,
-                                                    tint = if (selected) spAccent.badgeText else colors.textSecondary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Text(
-                                                    text = sp.labelRu,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = if (selected) spAccent.badgeText else colors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
+                    // Sex segmented chips
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Пол",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PetSex.entries.forEach { option ->
+                                SelectablePillChip(
+                                    label = option.labelRu,
+                                    selected = sex == option,
+                                    onClick = {
+                                        sex = option
+                                        haptics.tick()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
 
-                                    if (species == PetSpecies.CUSTOM) {
-                                        GlassInputField(
-                                            value = customSpeciesName,
-                                            onValueChange = { customSpeciesName = it },
-                                            label = "Название вида",
-                                            placeholder = "Например, Хомяк, Шиншилла, Хорёк"
-                                        )
-                                    }
+                    GlassSwitchRow(
+                        title = "Стерилизован / Кастрирован",
+                        checked = isNeutered,
+                        onCheckedChange = {
+                            isNeutered = it
+                            haptics.tick()
+                        }
+                    )
 
-                                    // 6 pastel accent color swatches
-                                    Text(
-                                        text = "Цвет карточки питомца",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.textSecondary
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        colors.petAccents.forEach { swatch ->
-                                            val selected = accentColorIndex == swatch.index
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(PetPulseRadii.Small))
-                                                    .clickable {
-                                                        accentColorIndex = swatch.index
-                                                        haptics.tick()
-                                                    }
-                                                    .padding(vertical = 4.dp, horizontal = 2.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(CircleShape)
-                                                        .background(swatch.tint)
-                                                        .then(
-                                                            if (selected) {
-                                                                Modifier.border(3.dp, colors.textPrimary, CircleShape)
-                                                            } else {
-                                                                Modifier.border(1.dp, colors.glassBorder, CircleShape)
-                                                            }
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (selected) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Check,
-                                                            contentDescription = swatch.labelRu,
-                                                            tint = colors.canvas,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    }
+                    GlassInputField(
+                        value = breed,
+                        onValueChange = { breed = it },
+                        label = "Порода (необязательно)",
+                        placeholder = "Например, Метис, Дамбо, Корги"
+                    )
+
+                    // Birth date / Age switcher
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Возраст / дата рождения",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.secondarySurface)
+                                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
+                                .padding(3.dp)
+                        ) {
+                            BirthInputMode.entries.forEach { mode ->
+                                val selected = birthInputMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                        .background(if (selected) colors.primary else colors.canvas.copy(alpha = 0f))
+                                        .clickable {
+                                            haptics.tick()
+                                            birthInputMode = mode
+                                            if (mode == BirthInputMode.AGE && birthDateEpochDay != null) {
+                                                val bd = LocalDate.ofEpochDay(birthDateEpochDay!!)
+                                                if (!bd.isAfter(today)) {
+                                                    val p = Period.between(bd, today)
+                                                    ageYearsText = p.years.takeIf { it > 0 }?.toString().orEmpty()
+                                                    ageMonthsText = p.months.takeIf { it > 0 }?.toString().orEmpty()
                                                 }
-                                                Spacer(modifier = Modifier.height(3.dp))
-                                                Text(
-                                                    text = swatch.labelRu.split(" ").last(),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (selected) colors.textPrimary else colors.textSecondary,
-                                                    maxLines = 1
-                                                )
                                             }
                                         }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.labelRu,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) colors.onPrimary else colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        if (birthInputMode == BirthInputMode.DATE) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                    .background(colors.secondarySurface)
+                                    .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                    .clickable {
+                                        haptics.tick()
+                                        showCalendarSheet = true
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarMonth,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = birthDateEpochDay?.let {
+                                                LocalDate.ofEpochDay(it).format(dateFormatter)
+                                            } ?: "Выбрать дату",
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                            color = if (birthDateEpochDay != null) colors.textPrimary else colors.textSecondary
+                                        )
+                                        if (birthDateEpochDay != null) {
+                                            Text(
+                                                text = PetAgeFormatter.format(birthDateEpochDay, isBirthDateApproximate),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                if (birthDateEpochDay != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.canvas.copy(alpha = 0.6f))
+                                            .clickable {
+                                                birthDateEpochDay = null
+                                                isBirthDateApproximate = false
+                                                ageYearsText = ""
+                                                ageMonthsText = ""
+                                                haptics.tick()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Очистить дату",
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
                             }
 
-                            STEP_PARAMS -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    // Sex segmented chips
-                                    Text(
-                                        text = "Пол",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.textSecondary
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        PetSex.entries.forEach { option ->
-                                            SelectablePillChip(
-                                                label = option.labelRu,
-                                                selected = sex == option,
-                                                onClick = {
-                                                    sex = option
-                                                    haptics.tick()
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
+                            if (birthDateEpochDay != null) {
+                                GlassSwitchRow(
+                                    title = "Примерная дата",
+                                    subtitle = "Возраст будет помечен знаком «~»",
+                                    checked = isBirthDateApproximate,
+                                    onCheckedChange = {
+                                        isBirthDateApproximate = it
+                                        haptics.tick()
                                     }
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassInputField(
+                                    value = ageYearsText,
+                                    onValueChange = { raw ->
+                                        val cleaned = raw.filter(Char::isDigit).take(2)
+                                        ageYearsText = cleaned
+                                        applyAgeInput(cleaned, ageMonthsText)
+                                    },
+                                    label = "Лет",
+                                    placeholder = "12",
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                GlassInputField(
+                                    value = ageMonthsText,
+                                    onValueChange = { raw ->
+                                        val cleaned = raw.filter(Char::isDigit).take(2)
+                                        ageMonthsText = cleaned
+                                        applyAgeInput(ageYearsText, cleaned)
+                                    },
+                                    label = "Месяцев",
+                                    placeholder = "0–11",
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (birthDateEpochDay != null) {
+                                Text(
+                                    text = "Ориентировочная дата: ${LocalDate.ofEpochDay(birthDateEpochDay!!).format(dateFormatter)} · ${PetAgeFormatter.format(birthDateEpochDay, true)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary
+                                )
+                            } else {
+                                Text(
+                                    text = "Укажите возраст — дата рождения посчитается автоматически как примерная",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
 
-                                    // Neutered toggle
-                                    GlassSwitchRow(
-                                        title = "Стерилизован / Кастрирован",
-                                        subtitle = "Отображается в экстренной карте для врача",
-                                        checked = isNeutered,
-                                        onCheckedChange = {
-                                            isNeutered = it
+                    // Weight: optional on create, read-only reminder on edit
+                    if (!isEditing) {
+                        GlassSwitchRow(
+                            title = "Указать текущий вес",
+                            subtitle = if (hasStartWeight) {
+                                "Сохранится как первый замер в истории"
+                            } else {
+                                "Можно добавить позже в замерах"
+                            },
+                            checked = hasStartWeight,
+                            onCheckedChange = {
+                                hasStartWeight = it
+                                haptics.tick()
+                            }
+                        )
+                        if (hasStartWeight) {
+                            PrecisionRulerPicker(
+                                label = "Вес (${weightConfig.unit.symbolRu}) · нажмите на число для ввода",
+                                value = startWeight.coerceIn(weightConfig.min, weightConfig.max),
+                                minValue = weightConfig.min,
+                                maxValue = weightConfig.max,
+                                step = weightConfig.step,
+                                unit = weightConfig.unit.symbolRu,
+                                normalRange = weightConfig.min..weightConfig.max,
+                                decimals = if (weightConfig.unit == WeightUnit.GRAMS) 0 else if (weightConfig.step == 0.05f) 2 else 1,
+                                showNormalBadge = false,
+                                onValueChange = { startWeight = it }
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.secondarySurface.copy(alpha = 0.7f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MonitorWeight,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Текущий вес: ${editingPet?.formattedLatestWeight ?: "не указан"}",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Вес меняется только через замеры в профиле или медкарте",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    // Collapsible section 1: Passport & health
+                    CollapsibleGlassSection(
+                        title = "Паспорт и здоровье",
+                        subtitle = "Чип, группа крови, аллергии, заметки для врача",
+                        badgeText = if (passportFilledCount > 0) "$passportFilledCount заполн." else null,
+                        expanded = passportExpanded,
+                        onToggle = {
+                            haptics.tick()
+                            passportExpanded = !passportExpanded
+                        }
+                    ) {
+                        GlassInputField(
+                            value = microchipNumber,
+                            onValueChange = { microchipNumber = it },
+                            label = "Номер чипа",
+                            placeholder = "15 цифр (необязательно)",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                        GlassInputField(
+                            value = bloodType,
+                            onValueChange = { bloodType = it },
+                            label = "Группа крови",
+                            placeholder = "Например, A, B, DEA 1.1+"
+                        )
+                        GlassInputField(
+                            value = allergies,
+                            onValueChange = { allergies = it },
+                            label = "Аллергии и непереносимости",
+                            placeholder = "Выделяются красным блоком для врача",
+                            singleLine = false,
+                            maxLines = 3
+                        )
+                        GlassInputField(
+                            value = chronicConditions,
+                            onValueChange = { chronicConditions = it },
+                            label = "Хронические состояния",
+                            placeholder = "Например, респираторный синдром, ХБП",
+                            singleLine = false,
+                            maxLines = 3
+                        )
+                        GlassInputField(
+                            value = vetNotes,
+                            onValueChange = { vetNotes = it },
+                            label = "Заметки для ветеринара",
+                            placeholder = "Особенности характера, диеты и т. п.",
+                            singleLine = false,
+                            maxLines = 3
+                        )
+                    }
+
+                    // Collapsible section 2: Advanced (modules + custom species norms)
+                    CollapsibleGlassSection(
+                        title = "Дополнительно",
+                        subtitle = "Активные модули (${enabledModules.size})" +
+                            if (species == PetSpecies.CUSTOM) " · нормы вида" else "",
+                        badgeText = if (species == PetSpecies.CUSTOM) "Свой вид" else null,
+                        expanded = advancedExpanded,
+                        onToggle = {
+                            haptics.tick()
+                            advancedExpanded = !advancedExpanded
+                        }
+                    ) {
+                        if (species == PetSpecies.CUSTOM) {
+                            Text(
+                                text = "Единицы веса для своего вида",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                WeightUnit.entries.forEach { unit ->
+                                    SelectablePillChip(
+                                        label = unit.labelRu,
+                                        selected = weightUnit == unit,
+                                        onClick = {
+                                            if (weightUnit != unit) {
+                                                weightUnit = unit
+                                                startWeight = currentPreset.weightConfigFor(unit).defaultValue
+                                                haptics.tick()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Норма температуры (°C)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                TempBoundStepper(
+                                    label = "Мин",
+                                    value = customTempMin,
+                                    onDecrement = {
+                                        customTempMin = ((customTempMin - 0.1f) * 10f).roundToInt() / 10f
+                                        haptics.tick()
+                                    },
+                                    onIncrement = {
+                                        val next = ((customTempMin + 0.1f) * 10f).roundToInt() / 10f
+                                        if (next <= customTempMax) {
+                                            customTempMin = next
                                             haptics.tick()
                                         }
-                                    )
-
-                                    // Breed optional
-                                    GlassInputField(
-                                        value = breed,
-                                        onValueChange = { breed = it },
-                                        label = "Порода (необязательно)",
-                                        placeholder = "Например, Метис, Дамбо, Корги"
-                                    )
-
-                                    // Birth date -> custom GlassCalendarSheet
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = "Дата рождения",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.textSecondary
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                                .background(colors.secondarySurface)
-                                                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                                                .clickable {
-                                                    haptics.tick()
-                                                    showCalendarSheet = true
-                                                }
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.CalendarMonth,
-                                                    contentDescription = null,
-                                                    tint = colors.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Column {
-                                                    Text(
-                                                        text = birthDateEpochDay?.let {
-                                                            LocalDate.ofEpochDay(it).format(dateFormatter)
-                                                        } ?: "Выбрать дату",
-                                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                                        color = if (birthDateEpochDay != null) colors.textPrimary else colors.textSecondary
-                                                    )
-                                                    if (birthDateEpochDay != null) {
-                                                        Text(
-                                                            text = PetAgeFormatter.format(birthDateEpochDay, isBirthDateApproximate),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = colors.primary
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (birthDateEpochDay != null) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
-                                                        .background(colors.canvas.copy(alpha = 0.6f))
-                                                        .clickable {
-                                                            birthDateEpochDay = null
-                                                            isBirthDateApproximate = false
-                                                            haptics.tick()
-                                                        },
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Close,
-                                                        contentDescription = "Очистить дату",
-                                                        tint = colors.textSecondary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                            }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TempBoundStepper(
+                                    label = "Макс",
+                                    value = customTempMax,
+                                    onDecrement = {
+                                        val next = ((customTempMax - 0.1f) * 10f).roundToInt() / 10f
+                                        if (next >= customTempMin) {
+                                            customTempMax = next
+                                            haptics.tick()
                                         }
-
-                                        if (birthDateEpochDay != null) {
-                                            GlassSwitchRow(
-                                                title = "Примерная дата",
-                                                subtitle = "Возраст будет помечен знаком «~»",
-                                                checked = isBirthDateApproximate,
-                                                onCheckedChange = {
-                                                    isBirthDateApproximate = it
-                                                    haptics.tick()
-                                                }
-                                            )
-                                        }
-                                    }
-
-                                    // Starting weight using PrecisionRulerPicker
-                                    PrecisionRulerPicker(
-                                        label = "Стартовый вес (${weightConfig.unit.symbolRu})",
-                                        value = startWeight.coerceIn(weightConfig.min, weightConfig.max),
-                                        minValue = weightConfig.min,
-                                        maxValue = weightConfig.max,
-                                        step = weightConfig.step,
-                                        unit = weightConfig.unit.symbolRu,
-                                        normalRange = weightConfig.min..weightConfig.max,
-                                        decimals = if (weightConfig.unit == WeightUnit.GRAMS) 0 else if (weightConfig.step == 0.05f) 2 else 1,
-                                        onValueChange = { startWeight = it }
-                                    )
-                                }
+                                    },
+                                    onIncrement = {
+                                        customTempMax = ((customTempMax + 0.1f) * 10f).roundToInt() / 10f
+                                        haptics.tick()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
+                        }
 
-                            else -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    // Custom species settings (weight unit + temp normal range)
-                                    if (species == PetSpecies.CUSTOM) {
-                                        Text(
-                                            text = "Единицы веса для своего вида",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.textSecondary
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            WeightUnit.entries.forEach { unit ->
-                                                SelectablePillChip(
-                                                    label = unit.labelRu,
-                                                    selected = weightUnit == unit,
-                                                    onClick = {
-                                                        if (weightUnit != unit) {
-                                                            weightUnit = unit
-                                                            startWeight = currentPreset.weightConfigFor(unit).defaultValue
-                                                            haptics.tick()
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
+                        Text(
+                            text = "Активные модули",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PetModule.entries.forEach { module ->
+                                val active = module in enabledModules
+                                SelectablePillChip(
+                                    label = module.titleRu,
+                                    icon = moduleIcon(module),
+                                    selected = active,
+                                    accentTint = accent.tint,
+                                    accentBg = accent.badgeBg,
+                                    accentText = accent.badgeText,
+                                    onClick = {
+                                        enabledModules = if (active) {
+                                            if (enabledModules.size > 1) enabledModules - module else enabledModules
+                                        } else {
+                                            enabledModules + module
                                         }
-
-                                        Text(
-                                            text = "Норма температуры (°C)",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.textSecondary
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            TempBoundStepper(
-                                                label = "Мин",
-                                                value = customTempMin,
-                                                onDecrement = {
-                                                    customTempMin = ((customTempMin - 0.1f) * 10f).roundToInt() / 10f
-                                                    haptics.tick()
-                                                },
-                                                onIncrement = {
-                                                    val next = ((customTempMin + 0.1f) * 10f).roundToInt() / 10f
-                                                    if (next <= customTempMax) {
-                                                        customTempMin = next
-                                                        haptics.tick()
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            TempBoundStepper(
-                                                label = "Макс",
-                                                value = customTempMax,
-                                                onDecrement = {
-                                                    val next = ((customTempMax - 0.1f) * 10f).roundToInt() / 10f
-                                                    if (next >= customTempMin) {
-                                                        customTempMax = next
-                                                        haptics.tick()
-                                                    }
-                                                },
-                                                onIncrement = {
-                                                    customTempMax = ((customTempMax + 0.1f) * 10f).roundToInt() / 10f
-                                                    haptics.tick()
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
+                                        haptics.tick()
                                     }
+                                )
+                            }
+                        }
+                    }
 
-                                    GlassInputField(
-                                        value = microchipNumber,
-                                        onValueChange = { microchipNumber = it },
-                                        label = "Номер чипа",
-                                        placeholder = "15 цифр (необязательно)"
-                                    )
-                                    GlassInputField(
-                                        value = bloodType,
-                                        onValueChange = { bloodType = it },
-                                        label = "Группа крови",
-                                        placeholder = "Например, A, B, DEA 1.1+"
-                                    )
-                                    GlassInputField(
-                                        value = allergies,
-                                        onValueChange = { allergies = it },
-                                        label = "Аллергии и непереносимости",
-                                        placeholder = "Выделяются красным блоком для врача",
-                                        singleLine = false,
-                                        maxLines = 3
-                                    )
-                                    GlassInputField(
-                                        value = chronicConditions,
-                                        onValueChange = { chronicConditions = it },
-                                        label = "Хронические состояния",
-                                        placeholder = "Например, респираторный синдром, ХБП",
-                                        singleLine = false,
-                                        maxLines = 3
-                                    )
-                                    GlassInputField(
-                                        value = vetNotes,
-                                        onValueChange = { vetNotes = it },
-                                        label = "Заметки для ветеринара",
-                                        placeholder = "Особенности характера, диеты и т. п.",
-                                        singleLine = false,
-                                        maxLines = 3
-                                    )
-
-                                    // Modules toggle chips
-                                    Text(
-                                        text = "Активные модули",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.textSecondary
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        PetModule.entries.forEach { module ->
-                                            val active = module in enabledModules
-                                            val accent = colors.accentAt(accentColorIndex)
-                                            SelectablePillChip(
-                                                label = module.titleRu,
-                                                icon = moduleIcon(module),
-                                                selected = active,
-                                                accentTint = accent.tint,
-                                                accentBg = accent.badgeBg,
-                                                accentText = accent.badgeText,
-                                                onClick = {
-                                                    enabledModules = if (active) {
-                                                        if (enabledModules.size > 1) enabledModules - module else enabledModules
-                                                    } else {
-                                                        enabledModules + module
-                                                    }
-                                                    haptics.tick()
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
+                    // Danger zone when editing (moved from PetProfileScreen)
+                    if (isEditing && editingPet != null && (onArchiveClick != null || onDeleteClick != null)) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (onArchiveClick != null) {
+                                GlassSecondaryButton(
+                                    text = "В архив",
+                                    leadingIcon = Icons.Rounded.Archive,
+                                    onClick = {
+                                        haptics.tick()
+                                        onDismiss()
+                                        onArchiveClick(editingPet)
+                                    },
+                                    height = 46.dp,
+                                    horizontalPadding = 12.dp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (onDeleteClick != null) {
+                                GlassSecondaryButton(
+                                    text = "Удалить",
+                                    leadingIcon = Icons.Rounded.Delete,
+                                    tintColor = colors.terracotta,
+                                    onClick = {
+                                        haptics.warning()
+                                        onDismiss()
+                                        onDeleteClick(editingPet)
+                                    },
+                                    height = 46.dp,
+                                    horizontalPadding = 12.dp,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -859,70 +1073,72 @@ fun AddEditPetSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Thumb-zone footer actions
-                when (currentStep) {
-                    STEP_IDENTITY -> {
-                        GlassPrimaryButton(
-                            text = "Далее: параметры",
-                            onClick = {
-                                if (name.trim().isEmpty()) {
-                                    showNameError = true
-                                    haptics.warning()
-                                } else {
-                                    haptics.tick()
-                                    currentStep = STEP_PARAMS
-                                }
-                            }
-                        )
-                    }
-
-                    STEP_PARAMS -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            GlassSecondaryButton(
-                                text = "Сохранить",
-                                onClick = submitPet,
-                                height = 52.dp,
-                                horizontalPadding = 16.dp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            GlassPrimaryButton(
-                                text = "Далее",
-                                onClick = {
-                                    haptics.tick()
-                                    currentStep = STEP_PASSPORT
-                                },
-                                height = 52.dp,
-                                horizontalPadding = 16.dp,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    else -> {
-                        GlassPrimaryButton(
-                            text = if (isEditing) "Сохранить изменения" else "Сохранить питомца",
-                            leadingIcon = Icons.Rounded.Check,
-                            onClick = submitPet
-                        )
-                    }
-                }
+                GlassPrimaryButton(
+                    text = if (isEditing) "Сохранить изменения" else "Сохранить питомца",
+                    leadingIcon = Icons.Rounded.Check,
+                    onClick = submitPet
+                )
             }
         }
 
-        // Custom calendar sheet overlaid directly on top of wizard
+        // Custom calendar sheet overlaid directly on top of form (with Year/Month grid + maxDate)
         GlassCalendarSheet(
             visible = showCalendarSheet,
-            initialDate = birthDateEpochDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now(),
+            initialDate = birthDateEpochDay?.let(LocalDate::ofEpochDay) ?: today,
             title = "Дата рождения",
+            maxDate = today,
             onDismiss = { showCalendarSheet = false },
             onConfirm = { picked ->
                 birthDateEpochDay = picked.toEpochDay()
+                val p = Period.between(picked, today)
+                ageYearsText = p.years.takeIf { it > 0 }?.toString().orEmpty()
+                ageMonthsText = p.months.takeIf { it > 0 }?.toString().orEmpty()
                 showCalendarSheet = false
             }
         )
+
+        // Dirty-state dismiss confirmation overlay
+        GlassBottomSheet(
+            visible = visible && showDiscardConfirm,
+            onDismiss = { showDiscardConfirm = false }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Несохранённые изменения",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Если закрыть форму сейчас, внесённые данные будут потеряны.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassSecondaryButton(
+                        text = "Остаться",
+                        onClick = { showDiscardConfirm = false },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassPrimaryButton(
+                        text = "Выйти",
+                        containerColor = colors.terracotta,
+                        contentColor = colors.onTerracotta,
+                        onClick = {
+                            haptics.warning()
+                            showDiscardConfirm = false
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
     }
 }
 

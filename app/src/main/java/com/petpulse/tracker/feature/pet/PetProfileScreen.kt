@@ -29,9 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MedicalServices
@@ -99,8 +97,6 @@ fun PetProfileScreen(
     onOpenCareModule: (PetModule, Pet) -> Unit = { _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
     onOpenAiAnalysis: (Pet) -> Unit = {},
-    onArchivePetClick: (Pet) -> Unit,
-    onDeletePetClick: (Pet) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
@@ -280,10 +276,7 @@ fun PetProfileScreen(
                 onOpenVitalSheet = { sheetType -> onOpenVitalSheet(sheetType, pet) },
                 onOpenCareModule = { module -> onOpenCareModule(module, pet) },
                 onExportPdfClick = { onExportPdfClick(pet) },
-                onOpenAiAnalysis = { onOpenAiAnalysis(pet) },
-                onArchiveClick = { onArchivePetClick(pet) },
-                onDeleteClick = { onDeletePetClick(pet) },
-                onAddAnotherClick = onAddPetClick
+                onOpenAiAnalysis = { onOpenAiAnalysis(pet) }
             )
         }
     }
@@ -298,10 +291,7 @@ private fun SinglePetPage(
     onOpenVitalSheet: (VitalSheetType) -> Unit,
     onOpenCareModule: (PetModule) -> Unit,
     onExportPdfClick: () -> Unit,
-    onOpenAiAnalysis: () -> Unit,
-    onArchiveClick: () -> Unit,
-    onDeleteClick: () -> Unit,
-    onAddAnotherClick: () -> Unit
+    onOpenAiAnalysis: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -444,13 +434,40 @@ private fun SinglePetPage(
                         )
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pet.name,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = pet.name,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.secondarySurface)
+                                        .border(1.dp, colors.glassBorder, CircleShape)
+                                        .clickable {
+                                            haptics.tick()
+                                            onEditClick()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Изменить профиль",
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
@@ -803,7 +820,7 @@ private fun SinglePetPage(
                 }
             }
 
-            // Profile actions panel in convenient bottom scroll zone
+            // Focused medical card & reports panel (Edit is in card header, Archive/Delete inside Edit)
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = PetPulseRadii.Card
@@ -815,7 +832,7 @@ private fun SinglePetPage(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Управление профилем",
+                        text = "Медкарта и отчёты",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
@@ -825,14 +842,6 @@ private fun SinglePetPage(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         GlassSecondaryButton(
-                            text = "Изменить",
-                            leadingIcon = Icons.Rounded.Edit,
-                            onClick = onEditClick,
-                            height = 48.dp,
-                            horizontalPadding = 12.dp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassSecondaryButton(
                             text = "Медкарта",
                             leadingIcon = Icons.Rounded.MedicalServices,
                             tintColor = colors.terracotta,
@@ -841,25 +850,11 @@ private fun SinglePetPage(
                             horizontalPadding = 12.dp,
                             modifier = Modifier.weight(1f)
                         )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
                         GlassSecondaryButton(
-                            text = "В архив",
-                            leadingIcon = Icons.Rounded.Archive,
-                            onClick = onArchiveClick,
-                            height = 48.dp,
-                            horizontalPadding = 12.dp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassSecondaryButton(
-                            text = "Удалить",
-                            leadingIcon = Icons.Rounded.Delete,
-                            tintColor = colors.terracotta,
-                            onClick = onDeleteClick,
+                            text = "PDF врачу",
+                            leadingIcon = Icons.Rounded.PictureAsPdf,
+                            tintColor = colors.primary,
+                            onClick = onExportPdfClick,
                             height = 48.dp,
                             horizontalPadding = 12.dp,
                             modifier = Modifier.weight(1f)
@@ -871,24 +866,6 @@ private fun SinglePetPage(
                         leadingIcon = Icons.Rounded.AutoAwesome,
                         tintColor = colors.honeyText,
                         onClick = onOpenAiAnalysis,
-                        height = 48.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    GlassSecondaryButton(
-                        text = "PDF для врача",
-                        leadingIcon = Icons.Rounded.PictureAsPdf,
-                        tintColor = colors.primary,
-                        onClick = onExportPdfClick,
-                        height = 48.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    GlassSecondaryButton(
-                        text = "Добавить ещё питомца",
-                        leadingIcon = Icons.Rounded.Add,
-                        tintColor = colors.primary,
-                        onClick = onAddAnotherClick,
                         height = 48.dp,
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -47,6 +47,7 @@ import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
@@ -108,7 +109,17 @@ fun AddPreventativeSheet(
     var dewormingDaysBefore by remember(visible, sessionKey) { mutableIntStateOf(14) }
     var stickerUri by remember(visible, sessionKey) { mutableStateOf<Uri?>(null) }
     var note by remember(visible, sessionKey) { mutableStateOf("") }
+    var extraExpanded by remember(visible, sessionKey) { mutableStateOf(false) }
     var dateTarget by remember(visible, sessionKey) { mutableStateOf<PrevDateTarget?>(null) }
+
+    val extraBadgeCount = remember(batchNumber, stickerUri, note, type, hasNextDue, autoDeworming) {
+        var count = 0
+        if (batchNumber.isNotBlank()) count += 1
+        if (stickerUri != null) count += 1
+        if (note.isNotBlank()) count += 1
+        if (type == PreventativeType.VACCINATION && hasNextDue && autoDeworming) count += 1
+        count
+    }
 
     val stickerPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -181,27 +192,19 @@ fun AddPreventativeSheet(
                     }
                 }
 
-                GlassInputField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = "Название",
-                    placeholder = "Например: ${type.labelRu}"
-                )
-
+                // Single primary name/vaccine field (avoids duplicate Title + Brand clutter)
                 GlassInputField(
                     value = brandOrVaccine,
                     onValueChange = { brandOrVaccine = it },
-                    label = if (type == PreventativeType.VACCINATION) "Вакцина / марка" else "Препарат / марка",
-                    placeholder = if (type == PreventativeType.VACCINATION) "Nobivac, Eurican, Мультифел…" else "Необязательно"
+                    label = if (type == PreventativeType.VACCINATION) "Вакцина / марка" else "Название / препарат",
+                    placeholder = if (type == PreventativeType.VACCINATION) {
+                        "Nobivac, Eurican, Мультифел…"
+                    } else {
+                        "Например: ${type.labelRu}"
+                    }
                 )
 
                 if (type == PreventativeType.VACCINATION) {
-                    GlassInputField(
-                        value = batchNumber,
-                        onValueChange = { batchNumber = it },
-                        label = "Серия / номер партии",
-                        placeholder = "Например: A12345"
-                    )
                     GlassSwitchRow(
                         title = "Прививка от бешенства",
                         subtitle = "Выделяется отдельным бейджем в ветпаспорте",
@@ -238,113 +241,144 @@ fun AddPreventativeSheet(
                     onCheckedChange = { hasNextDue = it }
                 )
 
-                if (type == PreventativeType.VACCINATION && hasNextDue) {
-                    GlassSwitchRow(
-                        title = "Авто-напоминание о глистогонке",
-                        subtitle = "За $dewormingDaysBefore дн. + запись в клинику за 7 дн.",
-                        checked = autoDeworming,
-                        onCheckedChange = { autoDeworming = it }
+                CollapsibleGlassSection(
+                    title = "Дополнительно",
+                    subtitle = if (type == PreventativeType.VACCINATION) {
+                        "Серия, авто-глистогонка, наклейка, заметка"
+                    } else {
+                        "Своё название, фото, заметка"
+                    },
+                    badgeText = if (extraBadgeCount > 0) "$extraBadgeCount" else null,
+                    expanded = extraExpanded,
+                    onToggle = {
+                        haptics.tick()
+                        extraExpanded = !extraExpanded
+                    }
+                ) {
+                    GlassInputField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = "Свой заголовок (необязательно)",
+                        placeholder = "По умолчанию: ${type.labelRu}"
                     )
-                    if (autoDeworming) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(10, 14).forEach { days ->
-                                SelectablePillChip(
-                                    label = "За $days дней",
-                                    selected = dewormingDaysBefore == days,
-                                    onClick = {
-                                        haptics.tick()
-                                        dewormingDaysBefore = days
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+
+                    if (type == PreventativeType.VACCINATION) {
+                        GlassInputField(
+                            value = batchNumber,
+                            onValueChange = { batchNumber = it },
+                            label = "Серия / номер партии",
+                            placeholder = "Например: A12345"
+                        )
+                    }
+
+                    if (type == PreventativeType.VACCINATION && hasNextDue) {
+                        GlassSwitchRow(
+                            title = "Авто-напоминание о глистогонке",
+                            subtitle = "За $dewormingDaysBefore дн. + запись в клинику за 7 дн.",
+                            checked = autoDeworming,
+                            onCheckedChange = { autoDeworming = it }
+                        )
+                        if (autoDeworming) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(10, 14).forEach { days ->
+                                    SelectablePillChip(
+                                        label = "За $days дней",
+                                        selected = dewormingDaysBefore == days,
+                                        onClick = {
+                                            haptics.tick()
+                                            dewormingDaysBefore = days
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                // Sticker photo picker
-                if (type == PreventativeType.VACCINATION || type == PreventativeType.DEWORMING || type == PreventativeType.FLEA_TICK) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Фото наклейки из ветпаспорта",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (stickerUri != null) {
-                                Box(modifier = Modifier.size(76.dp)) {
-                                    AsyncImage(
-                                        model = stickerUri,
-                                        contentDescription = "Фото наклейки",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                                    )
+                    // Sticker photo picker
+                    if (type == PreventativeType.VACCINATION || type == PreventativeType.DEWORMING || type == PreventativeType.FLEA_TICK) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Фото наклейки из ветпаспорта",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (stickerUri != null) {
+                                    Box(modifier = Modifier.size(76.dp)) {
+                                        AsyncImage(
+                                            model = stickerUri,
+                                            contentDescription = "Фото наклейки",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.textPrimary.copy(alpha = 0.8f))
+                                                .clickable { stickerUri = null },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Убрать фото",
+                                                tint = colors.canvas,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
                                     Box(
                                         modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.textPrimary.copy(alpha = 0.8f))
-                                            .clickable { stickerUri = null },
+                                            .size(76.dp)
+                                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                            .background(colors.secondarySurface)
+                                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                            .clickable {
+                                                haptics.tick()
+                                                stickerPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Убрать фото",
-                                            tint = colors.canvas,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(76.dp)
-                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                        .background(colors.secondarySurface)
-                                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                                        .clickable {
-                                            haptics.tick()
-                                            stickerPicker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                                contentDescription = "Прикрепить фото",
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(24.dp)
                                             )
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AddPhotoAlternate,
-                                            contentDescription = "Прикрепить фото",
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                        Text(
-                                            text = "Наклейка",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.textSecondary
-                                        )
+                                            Text(
+                                                text = "Наклейка",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                GlassInputField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = "Заметка",
-                    placeholder = "Реакция, клиника, дозировка…",
-                    singleLine = false,
-                    maxLines = 2
-                )
+                    GlassInputField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = "Заметка",
+                        placeholder = "Реакция, клиника, дозировка…",
+                        singleLine = false,
+                        maxLines = 2
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -357,12 +391,13 @@ fun AddPreventativeSheet(
                             .atZone(ZoneId.systemDefault())
                             .toInstant()
                             .toEpochMilli()
-                        val resolvedTitle = title.trim().ifBlank { type.labelRu }
+                        val resolvedBrand = brandOrVaccine.trim().takeIf { it.isNotEmpty() }
+                        val resolvedTitle = title.trim().ifBlank { resolvedBrand ?: type.labelRu }
                         onSave(
                             PreventativeSaveRequest(
                                 type = type,
                                 title = resolvedTitle,
-                                brandOrVaccine = brandOrVaccine.trim().takeIf { it.isNotEmpty() },
+                                brandOrVaccine = resolvedBrand,
                                 batchNumber = batchNumber.trim().takeIf { it.isNotEmpty() },
                                 isRabies = type == PreventativeType.VACCINATION && isRabies,
                                 administeredAtMillis = administeredMillis,

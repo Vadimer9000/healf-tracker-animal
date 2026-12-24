@@ -80,7 +80,10 @@ fun AddSymptomSheet(
     if (pet == null) return
 
     val sessionKey = "${pet.uuid}_$visible"
-    val orderedTags = remember(pet.species) { SymptomTag.orderedForSpecies(pet.species) }
+    val allTags = remember(pet.species) { SymptomTag.orderedForSpecies(pet.species) }
+    val primaryTags = remember(pet.species) { SymptomTag.primaryForSpecies(pet.species) }
+    var showAllTags by remember(visible, sessionKey) { mutableStateOf(false) }
+    val visibleTags = if (showAllTags) allTags else primaryTags
 
     var selectedTags by remember(visible, sessionKey) { mutableStateOf<Set<SymptomTag>>(linkedSetOf()) }
     var severity by remember(visible, sessionKey) { mutableStateOf(SymptomSeverity.MILD) }
@@ -164,7 +167,7 @@ fun AddSymptomSheet(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        orderedTags.forEach { tag ->
+                        visibleTags.forEach { tag ->
                             val isSelected = tag in selectedTags
                             SelectablePillChip(
                                 label = tag.labelRu,
@@ -182,6 +185,16 @@ fun AddSymptomSheet(
                                             add(tag)
                                         }
                                     }
+                                }
+                            )
+                        }
+                        if (primaryTags.size < allTags.size) {
+                            SelectablePillChip(
+                                label = if (showAllTags) "Только частые" else "Ещё теги",
+                                selected = false,
+                                onClick = {
+                                    haptics.tick()
+                                    showAllTags = !showAllTags
                                 }
                             )
                         }

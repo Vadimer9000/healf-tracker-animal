@@ -122,6 +122,17 @@ enum class SymptomTag(val labelRu: String) {
             result.add(OTHER)
             return result
         }
+
+        fun primaryForSpecies(species: PetSpecies): List<SymptomTag> {
+            val excluded = when (species) {
+                PetSpecies.CAT, PetSpecies.DOG -> setOf(PORPHYRIN, FEATHER_MOLTING)
+                PetSpecies.RAT -> setOf(FEATHER_MOLTING, VOMITING)
+                PetSpecies.GUINEA_PIG -> setOf(PORPHYRIN, FEATHER_MOLTING, VOMITING)
+                PetSpecies.PARROT -> setOf(PORPHYRIN, VOMITING)
+                PetSpecies.CUSTOM -> emptySet()
+            }
+            return orderedForSpecies(species).filterNot { it in excluded }
+        }
     }
 }
 

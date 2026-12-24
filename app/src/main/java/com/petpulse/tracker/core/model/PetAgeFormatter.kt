@@ -39,6 +39,16 @@ object PetAgeFormatter {
         return if (isBirthDateApproximate) "~$base" else base
     }
 
+    fun estimateBirthDate(
+        years: Int,
+        months: Int = 0,
+        today: LocalDate = LocalDate.now()
+    ): LocalDate {
+        val safeYears = years.coerceIn(0, 50).toLong()
+        val safeMonths = months.coerceIn(0, 11).toLong()
+        return today.minusYears(safeYears).minusMonths(safeMonths)
+    }
+
     internal fun yearWordRu(years: Int): String {
         val mod100 = years % 100
         if (mod100 in 11..14) return "лет"

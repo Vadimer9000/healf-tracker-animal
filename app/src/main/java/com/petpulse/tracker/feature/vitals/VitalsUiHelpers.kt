@@ -80,7 +80,10 @@ fun formatDateHeaderRu(date: LocalDate, today: LocalDate = LocalDate.now()): Str
 fun formatShortDateRu(date: LocalDate, today: LocalDate = LocalDate.now()): String = when (date) {
     today -> "Сегодня"
     today.minusDays(1) -> "Вчера"
-    else -> "${date.dayOfMonth} ${ShortMonthsRu.getOrElse(date.monthValue - 1) { "" }}"
+    else -> {
+        val base = "${date.dayOfMonth} ${ShortMonthsRu.getOrElse(date.monthValue - 1) { "" }}"
+        if (date.year != today.year) "$base ${date.year}" else base
+    }
 }
 
 fun formatAxisDateRu(epochMillis: Long): String {

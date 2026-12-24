@@ -1,6 +1,8 @@
 package com.petpulse.tracker.core.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,25 +15,43 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,11 +60,13 @@ import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
  * Horizontal precision ruler picker inspired by camera zoom dials.
- * Highlights species-specific normal/caution/alert ranges directly on the scale ticks.
+ * Highlights species-specific normal/caution/alert ranges directly on the scale ticks,
+ * and supports tap-to-type exact numeric input for fast large jumps.
  */
 @Composable
 fun PrecisionRulerPicker(
@@ -59,11 +81,13 @@ fun PrecisionRulerPicker(
     modifier: Modifier = Modifier,
     majorEvery: Int = 10,
     cautionMargin: Float = RulerPickerLogic.defaultCautionMargin(normalRange, step),
-    decimals: Int? = null
+    decimals: Int? = null,
+    showNormalBadge: Boolean = true
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
 
     val tickSpacing = 12.dp
     val rulerHeight = 82.dp
@@ -83,6 +107,42 @@ fun PrecisionRulerPicker(
 
     val currentValue by rememberUpdatedState(value)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+
+    var isEditingText by remember { mutableStateOf(false) }
+    var draftText by remember { mutableStateOf("") }
+    var textInputError by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+
+    val commitTypedValue: () -> Unit = {
+        val parsed = draftText.trim().replace(',', '.').toFloatOrNull()
+        if (parsed != null && parsed >= minValue && parsed <= maxValue) {
+            val snapped = RulerPickerLogic.snapToStep(parsed, minValue, maxValue, step)
+            val targetIdx = RulerPickerLogic.valueToIndex(snapped, minValue, maxValue, step)
+            currentOnValueChange(snapped)
+            isEditingText = false
+            textInputError = false
+            haptics.confirm()
+            scope.launch { listState.scrollToItem(targetIdx) }
+        } else if (parsed != null) {
+            val clamped = parsed.coerceIn(minValue, maxValue)
+            val snapped = RulerPickerLogic.snapToStep(clamped, minValue, maxValue, step)
+            val targetIdx = RulerPickerLogic.valueToIndex(snapped, minValue, maxValue, step)
+            currentOnValueChange(snapped)
+            isEditingText = false
+            textInputError = false
+            haptics.warning()
+            scope.launch { listState.scrollToItem(targetIdx) }
+        } else {
+            textInputError = true
+            haptics.warning()
+        }
+    }
+
+    LaunchedEffect(isEditingText) {
+        if (isEditingText) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
 
     // Re-center first on species range / step changes before emitting scroll updates
     LaunchedEffect(listState, minValue, maxValue, step) {
@@ -104,7 +164,11 @@ fun PrecisionRulerPicker(
             }
     }
 
-    val currentZone = RulerPickerLogic.classifyZone(value, normalRange, cautionMargin)
+    val currentZone = if (showNormalBadge) {
+        RulerPickerLogic.classifyZone(value, normalRange, cautionMargin)
+    } else {
+        RulerZone.NORMAL
+    }
     val zoneColor = when (currentZone) {
         RulerZone.NORMAL -> colors.primary
         RulerZone.CAUTION -> colors.honey
@@ -140,46 +204,151 @@ fun PrecisionRulerPicker(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = RulerPickerLogic.formatValue(value, step, unit, resolvedDecimals),
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(modifier = Modifier.height(2.dp))
+                if (isEditingText) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(112.dp)
+                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                .background(colors.secondarySurface)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (textInputError) colors.terracotta else colors.primary,
+                                    shape = RoundedCornerShape(PetPulseRadii.Small)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            BasicTextField(
+                                value = draftText,
+                                onValueChange = {
+                                    draftText = it
+                                    textInputError = false
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.titleLarge.copy(
+                                    color = colors.textPrimary,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = if (resolvedDecimals == 0) KeyboardType.Number else KeyboardType.Decimal,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { commitTypedValue() }),
+                                cursorBrush = SolidColor(colors.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                            )
+                        }
+                        if (unit.isNotBlank()) {
+                            Text(
+                                text = unit,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary)
+                                .clickable(onClick = commitTypedValue),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Применить",
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondarySurface)
+                                .clickable {
+                                    isEditingText = false
+                                    textInputError = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Отмена",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                            .clickable {
+                                haptics.tick()
+                                draftText = RulerPickerLogic.formatValue(value, step, "", resolvedDecimals)
+                                textInputError = false
+                                isEditingText = true
+                            }
+                            .padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = RulerPickerLogic.formatValue(value, step, unit, resolvedDecimals),
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Ввести вручную",
+                            tint = colors.textSecondary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
             }
 
-            Column(
-                horizontalAlignment = Alignment.End,
-                modifier = Modifier.wrapContentWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(zoneBg)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+            if (showNormalBadge && !isEditingText) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.wrapContentWidth()
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                            .background(zoneBg)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = zoneLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = zoneTextColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = zoneLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = zoneTextColor,
+                        text = "Норма: ${RulerPickerLogic.formatValue(normalRange.start, step, "", resolvedDecimals)}–" +
+                            RulerPickerLogic.formatValue(normalRange.endInclusive, step, unit, resolvedDecimals),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = "Норма: ${RulerPickerLogic.formatValue(normalRange.start, step, "", resolvedDecimals)}–" +
-                        RulerPickerLogic.formatValue(normalRange.endInclusive, step, unit, resolvedDecimals),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
         }
 
@@ -207,8 +376,12 @@ fun PrecisionRulerPicker(
                     val tickValue = remember(index, minValue, maxValue, step) {
                         RulerPickerLogic.indexToValue(index, minValue, maxValue, step)
                     }
-                    val tickZone = remember(tickValue, normalRange, cautionMargin) {
-                        RulerPickerLogic.classifyZone(tickValue, normalRange, cautionMargin)
+                    val tickZone = remember(tickValue, normalRange, cautionMargin, showNormalBadge) {
+                        if (showNormalBadge) {
+                            RulerPickerLogic.classifyZone(tickValue, normalRange, cautionMargin)
+                        } else {
+                            RulerZone.NORMAL
+                        }
                     }
                     val isMajor = RulerPickerLogic.isMajorTick(index, majorEvery)
                     val isMid = RulerPickerLogic.isMidTick(index, majorEvery)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
@@ -44,7 +46,9 @@ import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodReaction
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PetSpecies
 import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
@@ -73,10 +77,19 @@ fun AddFoodProfileSheet(
 
     val sessionKey = "${pet.uuid}_${editingProfile?.uuid}_$visible"
 
+    val defaultDailyForSpecies = remember(pet.species) {
+        when (pet.species) {
+            PetSpecies.DOG -> "200"
+            PetSpecies.CAT -> "60"
+            PetSpecies.RAT, PetSpecies.GUINEA_PIG -> "25"
+            PetSpecies.PARROT -> "15"
+            PetSpecies.CUSTOM -> "60"
+        }
+    }
     var brandName by remember(visible, sessionKey) { mutableStateOf(editingProfile?.brandName.orEmpty()) }
     var flavor by remember(visible, sessionKey) { mutableStateOf(editingProfile?.flavorOrType.orEmpty()) }
     var dailyAmountText by remember(visible, sessionKey) {
-        mutableStateOf(editingProfile?.dailyAmount?.toString()?.removeSuffix(".0") ?: "60")
+        mutableStateOf(editingProfile?.dailyAmount?.toString()?.removeSuffix(".0") ?: defaultDailyForSpecies)
     }
     var amountUnit by remember(visible, sessionKey) {
         mutableStateOf(editingProfile?.amountUnit ?: FoodAmountUnit.GRAMS)
@@ -128,8 +141,19 @@ fun AddFoodProfileSheet(
         mutableStateOf(editingProfile?.autoDeductEnabled ?: true)
     }
     var note by remember(visible, sessionKey) { mutableStateOf(editingProfile?.note.orEmpty()) }
+    var extraExpanded by remember(visible, sessionKey) { mutableStateOf(false) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
     var showEndCalendar by remember(visible, sessionKey) { mutableStateOf(false) }
+
+    val extraBadgeCount = remember(packWeightText, remainingGramsText, forbiddenFoods, note, reaction) {
+        listOf(
+            packWeightText.isNotBlank(),
+            remainingGramsText.isNotBlank(),
+            forbiddenFoods.isNotBlank(),
+            note.isNotBlank(),
+            reaction != FoodReaction.GOOD
+        ).count { it }
+    }
 
     val parsedDaily = dailyAmountText.trim().replace(',', '.').toFloatOrNull()
     val canSave = brandName.isNotBlank() && parsedDaily != null && parsedDaily > 0f
@@ -312,25 +336,13 @@ fun AddFoodProfileSheet(
                     placeholder = "Курица, для стерилизованных, гранулы…"
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GlassInputField(
-                        value = dailyAmountText,
-                        onValueChange = { dailyAmountText = it },
-                        label = "Суточная норма",
-                        placeholder = "60",
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassInputField(
-                        value = alertDaysText,
-                        onValueChange = { alertDaysText = it },
-                        label = "Алерт запаса (дн.)",
-                        placeholder = "5",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                GlassInputField(
+                    value = dailyAmountText,
+                    onValueChange = { dailyAmountText = it },
+                    label = "Суточная норма",
+                    placeholder = defaultDailyForSpecies,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -408,64 +420,6 @@ fun AddFoodProfileSheet(
                     }
                 }
 
-                // Stock tracking (grams)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GlassInputField(
-                        value = packWeightText,
-                        onValueChange = { packWeightText = it },
-                        label = "Вес пачки (г)",
-                        placeholder = "2000",
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassInputField(
-                        value = remainingGramsText,
-                        onValueChange = { remainingGramsText = it },
-                        label = "Остаток (г)",
-                        placeholder = "1200",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // Reaction chips
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Реакция на корм",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textSecondary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FoodReaction.entries.forEach { item ->
-                            val isBad = item == FoodReaction.ALLERGY_AVOID
-                            SelectablePillChip(
-                                label = item.labelRu,
-                                selected = reaction == item,
-                                accentTint = if (isBad) colors.terracotta else colors.primary,
-                                accentBg = if (isBad) colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else null,
-                                accentText = if (isBad) colors.terracotta else colors.primary,
-                                onClick = {
-                                    haptics.tick()
-                                    reaction = item
-                                }
-                            )
-                        }
-                    }
-                }
-
-                GlassInputField(
-                    value = forbiddenFoods,
-                    onValueChange = { forbiddenFoods = it },
-                    label = "Запрещённые продукты / аллергены",
-                    placeholder = "Например: курица, цитрусы, лук",
-                    singleLine = false,
-                    maxLines = 2
-                )
-
                 GlassSwitchRow(
                     title = if (isTemporary) "Активировать временный корм" else "Текущий основной рацион",
                     subtitle = "Задачи кормления будут в ленте «Сегодня»",
@@ -473,21 +427,100 @@ fun AddFoodProfileSheet(
                     onCheckedChange = { isCurrent = it }
                 )
 
-                GlassSwitchRow(
-                    title = "Автосписание по графику",
-                    subtitle = "Если день прошёл без отметок, списывается норма (потом можно поправить на 1/3, 2/3 или 0)",
-                    checked = autoDeductEnabled,
-                    onCheckedChange = { autoDeductEnabled = it }
-                )
+                CollapsibleGlassSection(
+                    title = "Запас, реакция и заметки",
+                    subtitle = "Пачка, остаток, алерт, аллергены, автосписание",
+                    badgeText = if (extraBadgeCount > 0) "$extraBadgeCount" else null,
+                    expanded = extraExpanded,
+                    onToggle = {
+                        haptics.tick()
+                        extraExpanded = !extraExpanded
+                    }
+                ) {
+                    // Stock tracking (grams)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassInputField(
+                            value = packWeightText,
+                            onValueChange = { packWeightText = it },
+                            label = "Вес пачки (г)",
+                            placeholder = "2000",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassInputField(
+                            value = remainingGramsText,
+                            onValueChange = { remainingGramsText = it },
+                            label = "Остаток (г)",
+                            placeholder = "1200",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
 
-                GlassInputField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = "Заметка",
-                    placeholder = "Необязательно",
-                    singleLine = false,
-                    maxLines = 2
-                )
+                    GlassInputField(
+                        value = alertDaysText,
+                        onValueChange = { raw -> alertDaysText = raw.filter(Char::isDigit).take(2) },
+                        label = "Алерт запаса (дн.)",
+                        placeholder = "5",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+
+                    // Reaction chips
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Реакция на корм",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FoodReaction.entries.forEach { item ->
+                                val isBad = item == FoodReaction.ALLERGY_AVOID
+                                SelectablePillChip(
+                                    label = item.labelRu,
+                                    selected = reaction == item,
+                                    accentTint = if (isBad) colors.terracotta else colors.primary,
+                                    accentBg = if (isBad) colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else null,
+                                    accentText = if (isBad) colors.terracotta else colors.primary,
+                                    onClick = {
+                                        haptics.tick()
+                                        reaction = item
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    GlassInputField(
+                        value = forbiddenFoods,
+                        onValueChange = { forbiddenFoods = it },
+                        label = "Запрещённые продукты / аллергены",
+                        placeholder = "Например: курица, цитрусы, лук",
+                        singleLine = false,
+                        maxLines = 2
+                    )
+
+                    GlassSwitchRow(
+                        title = "Автосписание по графику",
+                        subtitle = "Если день прошёл без отметок, списывается норма (потом можно поправить на 1/3, 2/3 или 0)",
+                        checked = autoDeductEnabled,
+                        onCheckedChange = { autoDeductEnabled = it }
+                    )
+
+                    GlassInputField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = "Заметка",
+                        placeholder = "Необязательно",
+                        singleLine = false,
+                        maxLines = 2
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 

@@ -53,6 +53,7 @@ import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -90,6 +91,7 @@ fun AccountCloudSheet(
     var email by remember(visible) { mutableStateOf("") }
     var password by remember(visible) { mutableStateOf("") }
     var displayName by remember(visible) { mutableStateOf("") }
+    var serverExpanded by remember(visible) { mutableStateOf(false) }
 
     val dateTimeFmt = remember {
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru"))
@@ -161,15 +163,16 @@ fun AccountCloudSheet(
                 }
             }
 
-            // Server URL section
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(PetPulseRadii.Card))
-                    .background(colors.secondarySurface)
-                    .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Card))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            // Server URL section (collapsed by default so login form stays clean)
+            CollapsibleGlassSection(
+                title = "Настройки сервера",
+                subtitle = serverUrl,
+                badgeText = if (state.healthStatus is HealthCheckStatus.Error) "Ошибка" else null,
+                expanded = serverExpanded || state.healthStatus is HealthCheckStatus.Error,
+                onToggle = {
+                    haptics.tick()
+                    serverExpanded = !serverExpanded
+                }
             ) {
                 GlassInputField(
                     value = serverUrl,

@@ -43,4 +43,12 @@ class PetAgeFormatterTest {
         assertEquals("~1 год 2 мес", PetAgeFormatter.format(today.minusYears(1).minusMonths(2), true, today))
         assertEquals("~меньше месяца", PetAgeFormatter.format(today.minusDays(2), true, today))
     }
+
+    @Test
+    fun estimateBirthDateCalculatesAndClamps() {
+        assertEquals(LocalDate.of(2014, 3, 15), PetAgeFormatter.estimateBirthDate(12, 3, today))
+        assertEquals(LocalDate.of(2014, 6, 15), PetAgeFormatter.estimateBirthDate(12, 0, today))
+        assertEquals(today.minusYears(50).minusMonths(11), PetAgeFormatter.estimateBirthDate(99, 20, today))
+        assertEquals(today, PetAgeFormatter.estimateBirthDate(-3, -2, today))
+    }
 }

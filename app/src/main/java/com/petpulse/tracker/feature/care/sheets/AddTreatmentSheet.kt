@@ -49,6 +49,7 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.SchedulePattern
 import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.DosageUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
@@ -124,6 +125,11 @@ fun AddTreatmentSheet(
     var endDate by remember(visible, sessionKey) { mutableStateOf(today.plusDays(9)) }
     var isCritical by remember(visible, sessionKey) { mutableStateOf(false) }
     var instructions by remember(visible, sessionKey) { mutableStateOf("") }
+    var extraExpanded by remember(visible, sessionKey) { mutableStateOf(false) }
+
+    val extraBadgeCount = remember(isCritical, instructions, newEpisodeDiagnosis) {
+        listOf(isCritical, instructions.isNotBlank(), newEpisodeDiagnosis.isNotBlank()).count { it }
+    }
 
     var datePickerTarget by remember(visible, sessionKey) { mutableStateOf<TreatmentDateTarget?>(null) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
@@ -212,12 +218,6 @@ fun AddTreatmentSheet(
                                 onValueChange = { newEpisodeTitle = it },
                                 label = "Название эпизода / болезни",
                                 placeholder = "Например: Курс при рините"
-                            )
-                            GlassInputField(
-                                value = newEpisodeDiagnosis,
-                                onValueChange = { newEpisodeDiagnosis = it },
-                                label = "Диагноз / комментарий врача",
-                                placeholder = "Необязательно"
                             )
                         } else if (activeEpisodes.isNotEmpty()) {
                             FlowRow(
@@ -477,22 +477,41 @@ fun AddTreatmentSheet(
                     }
                 )
 
-                // Priority
-                GlassSwitchRow(
-                    title = "Критический препарат",
-                    subtitle = "Точный будильник, звук и вибрация (антибиотик, инсулин)",
-                    checked = isCritical,
-                    onCheckedChange = { isCritical = it }
-                )
+                CollapsibleGlassSection(
+                    title = "Дополнительно",
+                    subtitle = "Критичность, инструкция" + if (episodeModeNew) ", диагноз" else "",
+                    badgeText = if (extraBadgeCount > 0) "$extraBadgeCount" else null,
+                    expanded = extraExpanded,
+                    onToggle = {
+                        haptics.tick()
+                        extraExpanded = !extraExpanded
+                    }
+                ) {
+                    if (episodeModeNew) {
+                        GlassInputField(
+                            value = newEpisodeDiagnosis,
+                            onValueChange = { newEpisodeDiagnosis = it },
+                            label = "Диагноз / комментарий врача",
+                            placeholder = "Необязательно"
+                        )
+                    }
 
-                GlassInputField(
-                    value = instructions,
-                    onValueChange = { instructions = it },
-                    label = "Инструкция / примечание",
-                    placeholder = "После еды, развести водой…",
-                    singleLine = false,
-                    maxLines = 2
-                )
+                    GlassSwitchRow(
+                        title = "Критический препарат",
+                        subtitle = "Точный будильник, звук и вибрация (антибиотик, инсулин)",
+                        checked = isCritical,
+                        onCheckedChange = { isCritical = it }
+                    )
+
+                    GlassInputField(
+                        value = instructions,
+                        onValueChange = { instructions = it },
+                        label = "Инструкция / примечание",
+                        placeholder = "После еды, развести водой…",
+                        singleLine = false,
+                        maxLines = 2
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 

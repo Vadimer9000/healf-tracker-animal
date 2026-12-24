@@ -231,10 +231,13 @@ class MainAppViewModel @Inject constructor(
                 else -> existingPhotoPath
             }
 
-            val latestWeightGrams = draft.startWeightInUnit
-                ?.takeIf { it > 0f }
-                ?.let { WeightFormatter.toGrams(it, draft.weightUnit) }
-                ?: draft.existingPet?.latestWeightGrams
+            val initialWeightGrams = if (isNew) {
+                draft.startWeightInUnit
+                    ?.takeIf { it > 0f }
+                    ?.let { WeightFormatter.toGrams(it, draft.weightUnit) }
+            } else {
+                null
+            }
 
             val petToSave = Pet(
                 uuid = uuid,
@@ -262,13 +265,24 @@ class MainAppViewModel @Inject constructor(
                 customTempMax = draft.customTempMax,
                 customWeightDropPercent = draft.customWeightDropPercent,
                 enabledModules = draft.enabledModules,
-                latestWeightGrams = latestWeightGrams,
+                latestWeightGrams = if (isNew) initialWeightGrams else draft.existingPet?.latestWeightGrams,
                 latestTempCelsius = draft.existingPet?.latestTempCelsius,
                 isArchived = false,
                 sortOrder = draft.existingPet?.sortOrder ?: uiState.value.pets.size
             )
 
             val saved = petRepository.savePet(petToSave)
+            if (isNew && initialWeightGrams != null) {
+                vitalsRepository.saveWeight(
+                    WeightRecord(
+                        uuid = UUID.randomUUID().toString(),
+                        petUuid = saved.uuid,
+                        weightGrams = RulerPickerLogic.roundToDecimals(initialWeightGrams, 1),
+                        recordedAt = System.currentTimeMillis(),
+                        note = "Стартовый вес"
+                    )
+                )
+            }
             preferencesRepository.setLastSelectedPetUuid(saved.uuid)
             onSaved(saved, isNew)
         }
