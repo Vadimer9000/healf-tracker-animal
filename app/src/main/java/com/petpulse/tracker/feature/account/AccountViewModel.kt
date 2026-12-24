@@ -1,10 +1,15 @@
 package com.petpulse.tracker.feature.account
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.SyncAndAiDao
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.petpulse.tracker.core.network.api.AccountSession
 import com.petpulse.tracker.core.network.api.AccountSessionStore
 import com.petpulse.tracker.core.network.api.ApiResult
@@ -53,7 +58,8 @@ class AccountViewModel @Inject constructor(
     private val sessionStore: AccountSessionStore,
     private val apiClient: PetPulseApiClient,
     private val syncEngine: SyncEngine,
-    private val syncAndAiDao: SyncAndAiDao
+    private val syncAndAiDao: SyncAndAiDao,
+    private val photoStorage: PetPhotoStorage
 ) : ViewModel() {
 
     private val healthStatus = MutableStateFlow<HealthCheckStatus>(HealthCheckStatus.Idle)
@@ -171,6 +177,7 @@ class AccountViewModel @Inject constructor(
                         }
                     }
                     syncPeriodicWorkerState(res.data.user.premiumStatus?.isPremium ?: res.data.user.isPremium)
+                    syncAvatarIfNeeded(res.data.user.avatarFileId)
                     infoMessage.value = "Вход выполнен"
                     onSuccess()
                 }
@@ -186,6 +193,7 @@ class AccountViewModel @Inject constructor(
         rawUrl: String,
         email: String,
         password: String,
+        confirmPassword: String,
         displayName: String,
         onSuccess: () -> Unit = {}
     ) {
@@ -196,6 +204,10 @@ class AccountViewModel @Inject constructor(
         }
         if (displayName.isBlank() || email.isBlank() || password.length < 8) {
             errorMessage.value = "Заполните имя, email и пароль (минимум 8 символов)"
+            return
+        }
+        if (password != confirmPassword) {
+            errorMessage.value = "Пароли не совпадают"
             return
         }
         viewModelScope.launch {
@@ -217,6 +229,315 @@ class AccountViewModel @Inject constructor(
         }
     }
 
+    fun forgotPassword(
+        rawUrl: String,
+        email: String,
+        onCodeSent: () -> Unit = {}
+    ) {
+        val normalized = ServerUrlNormalizer.normalize(rawUrl)
+        if (normalized == null) {
+            errorMessage.value = "Укажите корректный адрес сервера (http:// или https://)"
+            return
+        }
+        if (email.isBlank() || !email.contains("@")) {
+            errorMessage.value = "Введите корректный email"
+            return
+        }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            sessionStore.setServerBaseUrl(normalized)
+            when (val res = apiClient.forgotPassword(email)) {
+                is ApiResult.Success -> {
+                    infoMessage.value = "Если аккаунт существует, 6-значный код отправлен на $email"
+                    onCodeSent()
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun resetPassword(
+        rawUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+        confirmPassword: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val normalized = ServerUrlNormalizer.normalize(rawUrl)
+        if (normalized == null) {
+            errorMessage.value = "Укажите корректный адрес сервера (http:// или https://)"
+            return
+        }
+        val cleanCode = code.trim()
+        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) {
+            errorMessage.value = "Введите 6-значный код из письма"
+            return
+        }
+        if (newPassword.length < 8) {
+            errorMessage.value = "Новый пароль должен содержать минимум 8 символов"
+            return
+        }
+        if (newPassword != confirmPassword) {
+            errorMessage.value = "Пароли не совпадают"
+            return
+        }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            sessionStore.setServerBaseUrl(normalized)
+            when (val res = apiClient.resetPassword(email, cleanCode, newPassword)) {
+                is ApiResult.Success -> {
+                    infoMessage.value = "Пароль обновлён. Теперь можно войти."
+                    onSuccess()
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun updateDisplayName(newName: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            errorMessage.value = "Имя не может быть пустым"
+            return
+        }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            when (val res = apiClient.updateDisplayName(trimmed)) {
+                is ApiResult.Success -> {
+                    household.value = res.data.household
+                    infoMessage.value = "Имя обновлено"
+                    onDone(true, "Имя обновлено")
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun changeEmail(
+        newEmail: String,
+        currentPassword: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (newEmail.isBlank() || !newEmail.contains("@")) {
+            errorMessage.value = "Введите корректный новый email"
+            return
+        }
+        if (currentPassword.isBlank()) {
+            errorMessage.value = "Введите текущий пароль для подтверждения"
+            return
+        }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            when (val res = apiClient.changeEmail(newEmail, currentPassword)) {
+                is ApiResult.Success -> {
+                    household.value = res.data.user.household
+                    infoMessage.value = "Email обновлён"
+                    onDone(true, "Email обновлён")
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (currentPassword.isBlank()) {
+            errorMessage.value = "Введите текущий пароль"
+            return
+        }
+        if (newPassword.length < 8) {
+            errorMessage.value = "Новый пароль должен содержать минимум 8 символов"
+            return
+        }
+        if (newPassword != confirmPassword) {
+            errorMessage.value = "Новые пароли не совпадают"
+            return
+        }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            when (val res = apiClient.changePassword(currentPassword, newPassword)) {
+                is ApiResult.Success -> {
+                    infoMessage.value = "Пароль изменён. Другие сессии завершены."
+                    onDone(true, "Пароль изменён")
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun logoutAll(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            when (val res = apiClient.logoutAll()) {
+                is ApiResult.Success -> {
+                    BackgroundSyncWorker.cancelPeriodicSync(context)
+                    deleteLocalAvatarFile()
+                    household.value = null
+                    activeInvite.value = null
+                    infoMessage.value = "Выход выполнен на всех устройствах"
+                    onDone(true, "Выход выполнен на всех устройствах")
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun uploadAvatar(uri: Uri, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            val savedResult = photoStorage.savePetPhotoResult(uri, "account_avatar")
+            val compressedPath = savedResult.getOrNull()
+            if (compressedPath == null) {
+                val msg = savedResult.exceptionOrNull()?.message ?: "Не удалось обработать изображение"
+                errorMessage.value = msg
+                isAuthBusy.value = false
+                onDone(false, msg)
+                return@launch
+            }
+            val tempFile = File(compressedPath)
+            when (val res = apiClient.uploadAvatar(tempFile, "image/jpeg")) {
+                is ApiResult.Success -> {
+                    val dest = accountAvatarFile(res.data.avatarFileId)
+                    withContext(Dispatchers.IO) {
+                        deleteLocalAvatarFilesSync()
+                        dest.parentFile?.mkdirs()
+                        tempFile.copyTo(dest, overwrite = true)
+                    }
+                    photoStorage.deletePetPhoto(compressedPath)
+                    sessionStore.updateLocalAvatarPath(dest.absolutePath)
+                    infoMessage.value = "Аватар обновлён"
+                    onDone(true, "Аватар обновлён")
+                }
+                is ApiResult.Error -> {
+                    photoStorage.deletePetPhoto(compressedPath)
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun deleteAvatar(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            when (val res = apiClient.deleteAvatar()) {
+                is ApiResult.Success -> {
+                    deleteLocalAvatarFile()
+                    infoMessage.value = "Аватар удалён"
+                    onDone(true, "Аватар удалён")
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    fun deleteAccount(password: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (password.isBlank()) {
+            errorMessage.value = "Введите пароль для подтверждения удаления"
+            return
+        }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            when (val res = apiClient.deleteAccount(password)) {
+                is ApiResult.Success -> {
+                    BackgroundSyncWorker.cancelPeriodicSync(context)
+                    deleteLocalAvatarFile()
+                    household.value = null
+                    activeInvite.value = null
+                    infoMessage.value = "Аккаунт удалён. Локальные данные сохранены."
+                    onDone(true, "Аккаунт удалён")
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                    onDone(false, res.message)
+                }
+            }
+            isAuthBusy.value = false
+        }
+    }
+
+    private fun accountAvatarDir(): File = File(context.filesDir, "account_avatar")
+
+    private fun accountAvatarFile(avatarFileId: String?): File {
+        val key = avatarFileId?.takeIf { it.isNotBlank() }?.hashCode()?.toString() ?: "local"
+        return File(accountAvatarDir(), "avatar_$key.jpg")
+    }
+
+    private fun deleteLocalAvatarFilesSync() {
+        runCatching { accountAvatarDir().deleteRecursively() }
+    }
+
+    private suspend fun deleteLocalAvatarFile() = withContext(Dispatchers.IO) {
+        deleteLocalAvatarFilesSync()
+    }
+
+    private fun syncAvatarIfNeeded(avatarFileId: String?) {
+        viewModelScope.launch {
+            if (avatarFileId.isNullOrBlank()) {
+                deleteLocalAvatarFile()
+                sessionStore.updateLocalAvatarPath(null)
+                return@launch
+            }
+            val dest = accountAvatarFile(avatarFileId)
+            if (dest.exists() && dest.length() > 0L) {
+                sessionStore.updateLocalAvatarPath(dest.absolutePath)
+                return@launch
+            }
+            when (apiClient.downloadMyAvatar(dest)) {
+                is ApiResult.Success -> {
+                    withContext(Dispatchers.IO) {
+                        dest.parentFile?.listFiles()?.forEach { f ->
+                            if (f.absolutePath != dest.absolutePath) f.delete()
+                        }
+                    }
+                    sessionStore.updateLocalAvatarPath(dest.absolutePath)
+                }
+                is ApiResult.Error -> Unit
+            }
+        }
+    }
+
     fun refreshProfile(onDone: (String) -> Unit = {}) {
         viewModelScope.launch {
             isRefreshingProfile.value = true
@@ -234,6 +555,7 @@ class AccountViewModel @Inject constructor(
                     }
                     val isPrem = user.premiumStatus?.isPremium ?: user.isPremium
                     syncPeriodicWorkerState(isPrem)
+                    syncAvatarIfNeeded(user.avatarFileId)
                     val msg = if (isPrem) "Premium активен" else "Базовый тариф Free"
                     infoMessage.value = "Права обновлены: $msg"
                     onDone(msg)
@@ -253,6 +575,7 @@ class AccountViewModel @Inject constructor(
             clearMessages()
             BackgroundSyncWorker.cancelPeriodicSync(context)
             apiClient.logout()
+            deleteLocalAvatarFile()
             household.value = null
             activeInvite.value = null
             infoMessage.value = "Вы вышли из аккаунта. Локальные данные сохранены."

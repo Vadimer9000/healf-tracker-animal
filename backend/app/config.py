@@ -88,6 +88,21 @@ class Settings(BaseSettings):
     default_ai_monthly_quota: int = Field(default=50, ge=0)
     max_upload_mb: int = Field(default=10, ge=1, le=50)
 
+    # SMTP settings for password recovery emails
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = Field(default="")
+    smtp_password: str = Field(default="")
+    smtp_from_email: str = Field(default="")
+    smtp_use_tls: bool = Field(default=True)
+    smtp_use_ssl: bool = Field(default=False)
+    password_reset_ttl_minutes: int = Field(default=15, ge=5, le=120)
+    password_reset_max_attempts: int = Field(default=5, ge=1, le=10)
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host.strip() and (self.smtp_from_email.strip() or self.smtp_username.strip()))
+
     @property
     def parsed_ai_fallback_models(self) -> list[str]:
         primary = self.ai_model.strip()

@@ -1,0 +1,463 @@
+package com.petpulse.tracker.feature.account
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.petpulse.tracker.core.designsystem.PetPulseRadii
+import com.petpulse.tracker.core.designsystem.PetPulseTheme
+import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
+import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
+import com.petpulse.tracker.core.ui.components.GlassIconButton
+import com.petpulse.tracker.core.ui.components.GlassInputField
+import com.petpulse.tracker.core.ui.components.GlassPasswordField
+import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
+import java.io.File
+
+@Composable
+fun AccountSettingsSheet(
+    visible: Boolean,
+    state: AccountUiState,
+    onDismiss: () -> Unit,
+    onUploadAvatar: (Uri) -> Unit,
+    onDeleteAvatar: () -> Unit,
+    onUpdateDisplayName: (String) -> Unit,
+    onChangeEmail: (newEmail: String, currentPassword: String) -> Unit,
+    onChangePassword: (currentPassword: String, newPassword: String, confirmPassword: String) -> Unit,
+    onLogoutAll: () -> Unit,
+    onDeleteAccount: (password: String) -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
+    val session = state.session
+
+    var nameExpanded by remember(visible) { mutableStateOf(false) }
+    var emailExpanded by remember(visible) { mutableStateOf(false) }
+    var passwordExpanded by remember(visible) { mutableStateOf(false) }
+    var deleteExpanded by remember(visible) { mutableStateOf(false) }
+
+    var newName by remember(visible, session.displayName) { mutableStateOf(session.displayName) }
+    var newEmail by remember(visible, session.email) { mutableStateOf(session.email) }
+    var emailCurrentPassword by remember(visible) { mutableStateOf("") }
+
+    var currentPassword by remember(visible) { mutableStateOf("") }
+    var newPassword by remember(visible) { mutableStateOf("") }
+    var confirmNewPassword by remember(visible) { mutableStateOf("") }
+
+    var deletePassword by remember(visible) { mutableStateOf("") }
+    var showLogoutAllConfirm by remember(visible) { mutableStateOf(false) }
+    var showDeleteAccountConfirm by remember(visible) { mutableStateOf(false) }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onUploadAvatar(uri)
+        }
+    }
+
+    GlassBottomSheet(visible = visible, onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Настройки аккаунта",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = session.email,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+                GlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Закрыть",
+                    onClick = onDismiss
+                )
+            }
+
+            if (!state.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = state.errorMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.terracotta,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                        .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                        .padding(12.dp)
+                )
+            }
+            if (!state.infoMessage.isNullOrBlank()) {
+                Text(
+                    text = state.infoMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.2f else 0.11f))
+                        .padding(12.dp)
+                )
+            }
+
+            // Avatar card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PetPulseRadii.Card))
+                    .background(colors.secondarySurface)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                AccountAvatar(
+                    localPath = session.localAvatarPath,
+                    displayName = session.displayName,
+                    sizeDp = 56
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Фото профиля",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassSecondaryButton(
+                            text = "Загрузить",
+                            leadingIcon = Icons.Rounded.PhotoCamera,
+                            tintColor = colors.primary,
+                            onClick = {
+                                if (!state.isAuthBusy) {
+                                    haptics.tick()
+                                    avatarPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!session.avatarFileId.isNullOrBlank()) {
+                            GlassIconButton(
+                                icon = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Удалить фото",
+                                onClick = {
+                                    if (!state.isAuthBusy) {
+                                        haptics.warning()
+                                        onDeleteAvatar()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Display name
+            CollapsibleGlassSection(
+                title = "Имя",
+                subtitle = session.displayName.ifBlank { "Не указано" },
+                expanded = nameExpanded,
+                onToggle = {
+                    haptics.tick()
+                    nameExpanded = !nameExpanded
+                }
+            ) {
+                GlassInputField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = "Отображаемое имя",
+                    placeholder = "Анна"
+                )
+                GlassPrimaryButton(
+                    text = if (state.isAuthBusy) "Сохранение..." else "Сохранить имя",
+                    enabled = !state.isAuthBusy,
+                    onClick = {
+                        haptics.confirm()
+                        onUpdateDisplayName(newName)
+                    }
+                )
+            }
+
+            // Email
+            CollapsibleGlassSection(
+                title = "Email",
+                subtitle = session.email,
+                expanded = emailExpanded,
+                onToggle = {
+                    haptics.tick()
+                    emailExpanded = !emailExpanded
+                }
+            ) {
+                GlassInputField(
+                    value = newEmail,
+                    onValueChange = { newEmail = it },
+                    label = "Новый email",
+                    placeholder = "you@example.com",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                )
+                GlassPasswordField(
+                    value = emailCurrentPassword,
+                    onValueChange = { emailCurrentPassword = it },
+                    label = "Текущий пароль",
+                    placeholder = "Для подтверждения"
+                )
+                GlassPrimaryButton(
+                    text = if (state.isAuthBusy) "Сохранение..." else "Изменить email",
+                    enabled = !state.isAuthBusy,
+                    onClick = {
+                        haptics.confirm()
+                        onChangeEmail(newEmail, emailCurrentPassword)
+                        emailCurrentPassword = ""
+                    }
+                )
+            }
+
+            // Password
+            val newPwMismatch = confirmNewPassword.isNotEmpty() && newPassword != confirmNewPassword
+            CollapsibleGlassSection(
+                title = "Пароль",
+                subtitle = "Смена пароля завершит другие сессии",
+                expanded = passwordExpanded,
+                onToggle = {
+                    haptics.tick()
+                    passwordExpanded = !passwordExpanded
+                }
+            ) {
+                GlassPasswordField(
+                    value = currentPassword,
+                    onValueChange = { currentPassword = it },
+                    label = "Текущий пароль",
+                    placeholder = "••••••••"
+                )
+                GlassPasswordField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = "Новый пароль",
+                    placeholder = "Минимум 8 символов"
+                )
+                GlassPasswordField(
+                    value = confirmNewPassword,
+                    onValueChange = { confirmNewPassword = it },
+                    label = "Повторите новый пароль",
+                    placeholder = "Повторите пароль",
+                    isError = newPwMismatch
+                )
+                if (newPwMismatch) {
+                    Text(
+                        text = "Пароли не совпадают",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.terracotta
+                    )
+                }
+                GlassPrimaryButton(
+                    text = if (state.isAuthBusy) "Сохранение..." else "Сменить пароль",
+                    enabled = !state.isAuthBusy && !newPwMismatch,
+                    onClick = {
+                        haptics.confirm()
+                        onChangePassword(currentPassword, newPassword, confirmNewPassword)
+                        currentPassword = ""
+                        newPassword = ""
+                        confirmNewPassword = ""
+                    }
+                )
+            }
+
+            // Logout all devices
+            GlassSecondaryButton(
+                text = "Выйти на всех устройствах",
+                leadingIcon = Icons.Rounded.Devices,
+                tintColor = colors.honeyText,
+                onClick = {
+                    if (!state.isAuthBusy) {
+                        haptics.warning()
+                        showLogoutAllConfirm = true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Danger zone: delete account
+            CollapsibleGlassSection(
+                title = "Удаление аккаунта",
+                subtitle = "Безвозвратно удалит профиль из облака",
+                expanded = deleteExpanded,
+                onToggle = {
+                    haptics.tick()
+                    deleteExpanded = !deleteExpanded
+                }
+            ) {
+                Text(
+                    text = "Ваш облачный профиль будет удалён. Локальные данные питомцев на этом устройстве останутся. Если вы единственный участник семьи, облачные копии семьи также будут удалены.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                GlassPasswordField(
+                    value = deletePassword,
+                    onValueChange = { deletePassword = it },
+                    label = "Подтвердите паролем",
+                    placeholder = "Текущий пароль"
+                )
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GlassDestructiveTextButton(
+                        text = "Удалить аккаунт навсегда",
+                        icon = Icons.Rounded.DeleteForever,
+                        onClick = {
+                            if (!state.isAuthBusy && deletePassword.isNotBlank()) {
+                                haptics.warning()
+                                showDeleteAccountConfirm = true
+                            }
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+    }
+
+    if (showLogoutAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutAllConfirm = false },
+            title = { Text("Выйти на всех устройствах?") },
+            text = { Text("Все активные сессии, включая текущую, будут завершены. Локальные данные сохранятся.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutAllConfirm = false
+                        onLogoutAll()
+                    }
+                ) {
+                    Text("Выйти везде", color = colors.terracotta)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutAllConfirm = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    if (showDeleteAccountConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountConfirm = false },
+            title = { Text("Удалить аккаунт?") },
+            text = { Text("Это действие нельзя отменить. Облачный профиль ${session.email} будет удалён навсегда.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteAccountConfirm = false
+                        val pwd = deletePassword
+                        deletePassword = ""
+                        onDeleteAccount(pwd)
+                    }
+                ) {
+                    Text("Удалить", color = colors.terracotta)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAccountConfirm = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun AccountAvatar(
+    localPath: String?,
+    displayName: String,
+    sizeDp: Int = 46,
+    modifier: Modifier = Modifier
+) {
+    val colors = PetPulseTheme.colors
+    val avatarFile = remember(localPath) {
+        localPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    }
+    Box(
+        modifier = modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(colors.primary.copy(alpha = if (colors.isDark) 0.28f else 0.16f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (avatarFile != null) {
+            AsyncImage(
+                model = avatarFile,
+                contentDescription = "Аватар",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = displayName.firstOrNull()?.uppercase() ?: "P",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primary
+            )
+        }
+    }
+}

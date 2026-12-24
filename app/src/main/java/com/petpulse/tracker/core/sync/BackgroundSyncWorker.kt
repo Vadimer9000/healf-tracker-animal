@@ -28,6 +28,11 @@ class BackgroundSyncWorker(
         if (!session.canUseCloudFeatures) {
             return Result.success()
         }
+        val prefs = entryPoint.userPreferencesRepository().current()
+        if (!prefs.autoSyncEnabled) {
+            cancelPeriodicSync(applicationContext)
+            return Result.success()
+        }
         return when (val outcome = entryPoint.syncEngine().syncNow()) {
             is SyncOutcome.Success -> Result.success()
             is SyncOutcome.Skipped -> Result.success()
@@ -45,18 +50,21 @@ class BackgroundSyncWorker(
         private const val PERIODIC_WORK_NAME = "petpulse_cloud_delta_sync_periodic"
         private const val IMMEDIATE_WORK_NAME = "petpulse_cloud_delta_sync_now"
 
-        private val networkConstraints: Constraints
-            get() = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
+        private fun networkConstraints(wifiOnly: Boolean): Constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
 
-        fun schedulePeriodicSync(context: Context) {
+        fun schedulePeriodicSync(
+            context: Context,
+            wifiOnly: Boolean = false,
+            replaceExisting: Boolean = false
+        ) {
             val request = PeriodicWorkRequestBuilder<BackgroundSyncWorker>(30, TimeUnit.MINUTES)
-                .setConstraints(networkConstraints)
+                .setConstraints(networkConstraints(wifiOnly))
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                if (replaceExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
         }
@@ -65,9 +73,9 @@ class BackgroundSyncWorker(
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
         }
 
-        fun triggerImmediateSync(context: Context) {
+        fun triggerImmediateSync(context: Context, wifiOnly: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<BackgroundSyncWorker>()
-                .setConstraints(networkConstraints)
+                .setConstraints(networkConstraints(wifiOnly))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 IMMEDIATE_WORK_NAME,

@@ -59,6 +59,71 @@ class LogoutRequest(BaseModel):
     refreshToken: str = Field(..., min_length=16, max_length=256)
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        email = v.strip().lower()
+        if "@" not in email or "." not in email.split("@", 1)[-1]:
+            raise ValueError("Некорректный формат email")
+        return email
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    code: str = Field(..., min_length=6, max_length=6)
+    newPassword: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+    @field_validator("code")
+    @classmethod
+    def validate_code(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) != 6 or not cleaned.isdigit():
+            raise ValueError("Код должен состоять из 6 цифр")
+        return cleaned
+
+
+class UpdateProfileRequest(BaseModel):
+    displayName: str = Field(..., min_length=1, max_length=80)
+
+    @field_validator("displayName")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        name = v.strip()
+        if not name:
+            raise ValueError("Имя не может быть пустым")
+        return name
+
+
+class ChangeEmailRequest(BaseModel):
+    newEmail: str = Field(..., min_length=5, max_length=254)
+    currentPassword: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("newEmail")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        email = v.strip().lower()
+        if "@" not in email or "." not in email.split("@", 1)[-1]:
+            raise ValueError("Некорректный формат email")
+        return email
+
+
+class ChangePasswordRequest(BaseModel):
+    currentPassword: str = Field(..., min_length=1, max_length=128)
+    newPassword: str = Field(..., min_length=8, max_length=128)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 class PremiumStatus(BaseModel):
     isPremium: bool
     hasOwnPremium: bool
@@ -91,6 +156,7 @@ class UserProfile(BaseModel):
     email: str
     displayName: str
     householdId: str
+    avatarFileId: str | None = None
     createdAt: int
     updatedAt: int
     premiumStatus: PremiumStatus

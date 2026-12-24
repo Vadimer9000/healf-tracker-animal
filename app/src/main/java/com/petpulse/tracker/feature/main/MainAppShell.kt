@@ -87,6 +87,7 @@ import com.petpulse.tracker.core.ui.components.RadialQuickAction
 import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
 import com.petpulse.tracker.feature.account.AccountCloudSheet
+import com.petpulse.tracker.feature.account.AccountSettingsSheet
 import com.petpulse.tracker.feature.account.AccountViewModel
 import com.petpulse.tracker.feature.account.HouseholdSheet
 import com.petpulse.tracker.feature.ai.AiAssistantSheet
@@ -182,6 +183,7 @@ fun MainAppShell(
     var pdfExportPet by remember { mutableStateOf<Pet?>(null) }
     var pendingBackupPayload by remember { mutableStateOf<PetPulseBackupPayload?>(null) }
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showAccountSettingsSheet by remember { mutableStateOf(false) }
     var showHouseholdSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var aiInitialSegment by remember { mutableStateOf(AiSegment.DOCUMENT) }
@@ -227,6 +229,7 @@ fun MainAppShell(
         pdfExportPet != null ||
         pendingBackupPayload != null ||
         showAccountSheet ||
+        showAccountSettingsSheet ||
         showHouseholdSheet ||
         showAiSheet ||
         showMedcardPetPicker ||
@@ -541,11 +544,40 @@ fun MainAppShell(
                 preferences = state.userPreferences,
                 onDismiss = { showSettingsSheet = false },
                 onThemeModeChange = viewModel::setThemeMode,
+                onColorPaletteChange = viewModel::setColorPalette,
+                onHapticsEnabledChange = viewModel::setHapticsEnabled,
+                onAutoSyncEnabledChange = viewModel::setAutoSyncEnabled,
+                onAutoSyncWifiOnlyChange = viewModel::setAutoSyncWifiOnly,
+                onQuietHoursEnabledChange = viewModel::setQuietHoursEnabled,
+                onQuietHoursStartChange = viewModel::setQuietHoursStartMinutes,
+                onQuietHoursEndChange = viewModel::setQuietHoursEndMinutes,
+                onSnoozeMinutesChange = viewModel::setSnoozeMinutes,
                 onCitySelected = { city ->
                     viewModel.setSelectedCity(city)
                     toastState.show("Город сохранён: $city")
                 },
+                loadCacheSizeBytes = viewModel::getCacheSizeBytes,
+                onClearCacheClick = {
+                    viewModel.clearCache { freed ->
+                        val label = if (freed >= 1024L * 1024L) {
+                            String.format(Locale.US, "%.1f МБ", freed / (1024.0 * 1024.0))
+                        } else if (freed >= 1024L) {
+                            "${freed / 1024L} КБ"
+                        } else {
+                            "$freed Б"
+                        }
+                        toastState.show("Кэш очищен (освобождено $label)")
+                    }
+                },
+                onResetLocalDataClick = {
+                    viewModel.resetAllLocalData {
+                        showSettingsSheet = false
+                        toastState.show("Локальные данные сброшены")
+                    }
+                },
                 cloudStatusLabel = cloudStatusText,
+                accountDisplayName = accountState.session.displayName,
+                accountLocalAvatarPath = accountState.session.localAvatarPath,
                 isCloudActive = accountState.session.canUseCloudFeatures,
                 onOpenAccountClick = { showAccountSheet = true },
                 onExportBackupClick = {
@@ -1161,9 +1193,21 @@ fun MainAppShell(
                         toastState.show("Вход выполнен")
                     }
                 },
-                onRegister = { url, email, pass, name ->
-                    accountViewModel.register(url, email, pass, name) {
+                onRegister = { url, email, pass, confirmPass, name ->
+                    accountViewModel.register(url, email, pass, confirmPass, name) {
                         toastState.show("Аккаунт создан")
+                    }
+                },
+                onForgotPassword = { url, email, onCodeSent ->
+                    accountViewModel.forgotPassword(url, email) {
+                        toastState.show("Код отправлен на email")
+                        onCodeSent()
+                    }
+                },
+                onResetPassword = { url, email, code, newPass, confirmNewPass, onSuccess ->
+                    accountViewModel.resetPassword(url, email, code, newPass, confirmNewPass) {
+                        toastState.show("Пароль обновлён")
+                        onSuccess()
                     }
                 },
                 onRefreshProfile = {
@@ -1180,6 +1224,43 @@ fun MainAppShell(
                 onOpenHousehold = {
                     showAccountSheet = false
                     showHouseholdSheet = true
+                },
+                onOpenAccountSettings = {
+                    showAccountSheet = false
+                    showAccountSettingsSheet = true
+                }
+            )
+
+            AccountSettingsSheet(
+                visible = showAccountSettingsSheet,
+                state = accountState,
+                onDismiss = { showAccountSettingsSheet = false },
+                onUploadAvatar = { uri ->
+                    accountViewModel.uploadAvatar(uri) { _, msg -> toastState.show(msg) }
+                },
+                onDeleteAvatar = {
+                    accountViewModel.deleteAvatar { _, msg -> toastState.show(msg) }
+                },
+                onUpdateDisplayName = { newName ->
+                    accountViewModel.updateDisplayName(newName) { _, msg -> toastState.show(msg) }
+                },
+                onChangeEmail = { newEmail, currentPass ->
+                    accountViewModel.changeEmail(newEmail, currentPass) { _, msg -> toastState.show(msg) }
+                },
+                onChangePassword = { currentPass, newPass, confirmPass ->
+                    accountViewModel.changePassword(currentPass, newPass, confirmPass) { _, msg -> toastState.show(msg) }
+                },
+                onLogoutAll = {
+                    accountViewModel.logoutAll { ok, msg ->
+                        if (ok) showAccountSettingsSheet = false
+                        toastState.show(msg)
+                    }
+                },
+                onDeleteAccount = { password ->
+                    accountViewModel.deleteAccount(password) { ok, msg ->
+                        if (ok) showAccountSettingsSheet = false
+                        toastState.show(msg)
+                    }
                 }
             )
 

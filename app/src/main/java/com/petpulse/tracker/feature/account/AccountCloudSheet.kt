@@ -1,7 +1,6 @@
 package com.petpulse.tracker.feature.account
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +27,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
@@ -37,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
@@ -58,6 +57,7 @@ import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
+import com.petpulse.tracker.core.ui.components.GlassPasswordField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.PetSegmentedControl
@@ -71,6 +71,12 @@ private enum class AuthTab(val labelRu: String) {
     REGISTER("Регистрация")
 }
 
+private enum class RecoveryStep {
+    NONE,
+    REQUEST_CODE,
+    ENTER_CODE
+}
+
 @Composable
 fun AccountCloudSheet(
     visible: Boolean,
@@ -78,11 +84,14 @@ fun AccountCloudSheet(
     onDismiss: () -> Unit,
     onCheckHealth: (String) -> Unit,
     onLogin: (url: String, email: String, password: String) -> Unit,
-    onRegister: (url: String, email: String, password: String, name: String) -> Unit,
+    onRegister: (url: String, email: String, password: String, confirmPassword: String, name: String) -> Unit,
+    onForgotPassword: (url: String, email: String, onCodeSent: () -> Unit) -> Unit,
+    onResetPassword: (url: String, email: String, code: String, newPassword: String, confirmPassword: String, onSuccess: () -> Unit) -> Unit,
     onRefreshProfile: () -> Unit,
     onLogout: () -> Unit,
     onSyncNow: () -> Unit,
-    onOpenHousehold: () -> Unit
+    onOpenHousehold: () -> Unit,
+    onOpenAccountSettings: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -91,9 +100,15 @@ fun AccountCloudSheet(
         mutableStateOf(state.session.serverBaseUrl.ifBlank { BuildConfig.DEFAULT_API_BASE_URL })
     }
     var authTab by remember(visible) { mutableStateOf(AuthTab.LOGIN) }
+    var recoveryStep by remember(visible) { mutableStateOf(RecoveryStep.NONE) }
+
     var email by remember(visible) { mutableStateOf("") }
     var password by remember(visible) { mutableStateOf("") }
+    var confirmPassword by remember(visible) { mutableStateOf("") }
     var displayName by remember(visible) { mutableStateOf("") }
+    var resetCode by remember(visible) { mutableStateOf("") }
+    var newPassword by remember(visible) { mutableStateOf("") }
+    var confirmNewPassword by remember(visible) { mutableStateOf("") }
     var serverExpanded by remember(visible) { mutableStateOf(false) }
 
     val dateTimeFmt = remember {
@@ -107,7 +122,7 @@ fun AccountCloudSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 600.dp)
+                .heightIn(max = 620.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -137,12 +152,12 @@ fun AccountCloudSheet(
                     }
                     Column {
                         Text(
-                            text = "Аккаунт и облако",
+                            text = if (recoveryStep != RecoveryStep.NONE) "Восстановление пароля" else "Аккаунт и облако",
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Синхронизация, семья и ИИ",
+                            text = if (recoveryStep != RecoveryStep.NONE) "Одноразовый код на email" else "Синхронизация, семья и ИИ",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -156,7 +171,7 @@ fun AccountCloudSheet(
                 )
             }
 
-            // Server URL section (URL hidden when collapsed)
+            // Server URL section (hidden when collapsed)
             CollapsibleGlassSection(
                 title = "Настройки сервера",
                 subtitle = when (state.healthStatus) {
@@ -195,7 +210,7 @@ fun AccountCloudSheet(
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    when (val hs = state.healthStatus) {
+                    when (state.healthStatus) {
                         HealthCheckStatus.Idle -> Unit
                         HealthCheckStatus.Checking -> CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
@@ -279,72 +294,221 @@ fun AccountCloudSheet(
             }
 
             if (!state.session.isAuthenticated) {
-                // Auth segment (unified segmented control)
-                PetSegmentedControl(
-                    items = AuthTab.entries,
-                    selectedItem = authTab,
-                    labelProvider = { it.labelRu },
-                    onItemSelected = { tab ->
-                        haptics.tick()
-                        authTab = tab
-                    }
-                )
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (authTab == AuthTab.REGISTER) {
-                        GlassInputField(
-                            value = displayName,
-                            onValueChange = { displayName = it },
-                            label = "Имя",
-                            placeholder = "Анна"
-                        )
-                    }
-                    GlassInputField(
-                        value = email,
-                        onValueChange = { email = it },
-                        label = "Email",
-                        placeholder = "you@example.com",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
-                    )
-                    GlassInputField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = "Пароль",
-                        placeholder = if (authTab == AuthTab.REGISTER) "Минимум 8 символов" else "••••••••",
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
-                    )
-
-                    GlassPrimaryButton(
-                        text = when {
-                            state.isAuthBusy -> "Подождите..."
-                            authTab == AuthTab.LOGIN -> "Войти"
-                            else -> "Создать аккаунт"
-                        },
-                        enabled = !state.isAuthBusy,
-                        onClick = {
-                            haptics.confirm()
-                            if (authTab == AuthTab.LOGIN) {
-                                onLogin(serverUrl, email, password)
-                            } else {
-                                onRegister(serverUrl, email, password, displayName)
+                when (recoveryStep) {
+                    RecoveryStep.REQUEST_CODE -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Укажите email аккаунта — мы отправим одноразовый 6-значный код для сброса пароля.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary
+                            )
+                            GlassInputField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = "Email",
+                                placeholder = "you@example.com",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                            )
+                            GlassPrimaryButton(
+                                text = if (state.isAuthBusy) "Отправка..." else "Отправить код",
+                                enabled = !state.isAuthBusy,
+                                onClick = {
+                                    haptics.confirm()
+                                    onForgotPassword(serverUrl, email) {
+                                        recoveryStep = RecoveryStep.ENTER_CODE
+                                    }
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(onClick = { recoveryStep = RecoveryStep.NONE }) {
+                                    Text("Назад ко входу", color = colors.textSecondary)
+                                }
+                                TextButton(onClick = { recoveryStep = RecoveryStep.ENTER_CODE }) {
+                                    Text("Уже есть код", color = colors.primary)
+                                }
                             }
                         }
-                    )
+                    }
 
-                    Text(
-                        text = "Локальный трекер полностью работает без аккаунта и интернета. Вход нужен только для облачной синхронизации, семьи и ИИ-помощника.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
+                    RecoveryStep.ENTER_CODE -> {
+                        val mismatch = confirmNewPassword.isNotEmpty() && newPassword != confirmNewPassword
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassInputField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = "Email",
+                                placeholder = "you@example.com",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                            )
+                            GlassInputField(
+                                value = resetCode,
+                                onValueChange = { raw -> resetCode = raw.filter { it.isDigit() }.take(6) },
+                                label = "Код из письма (6 цифр)",
+                                placeholder = "123456",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            )
+                            GlassPasswordField(
+                                value = newPassword,
+                                onValueChange = { newPassword = it },
+                                label = "Новый пароль",
+                                placeholder = "Минимум 8 символов"
+                            )
+                            GlassPasswordField(
+                                value = confirmNewPassword,
+                                onValueChange = { confirmNewPassword = it },
+                                label = "Повторите новый пароль",
+                                placeholder = "Повторите пароль",
+                                isError = mismatch
+                            )
+                            if (mismatch) {
+                                Text(
+                                    text = "Пароли не совпадают",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.terracotta
+                                )
+                            }
+                            GlassPrimaryButton(
+                                text = if (state.isAuthBusy) "Сохранение..." else "Сменить пароль",
+                                enabled = !state.isAuthBusy && !mismatch,
+                                onClick = {
+                                    haptics.confirm()
+                                    onResetPassword(
+                                        serverUrl,
+                                        email,
+                                        resetCode,
+                                        newPassword,
+                                        confirmNewPassword
+                                    ) {
+                                        resetCode = ""
+                                        newPassword = ""
+                                        confirmNewPassword = ""
+                                        password = ""
+                                        recoveryStep = RecoveryStep.NONE
+                                        authTab = AuthTab.LOGIN
+                                    }
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(onClick = { recoveryStep = RecoveryStep.REQUEST_CODE }) {
+                                    Text("Отправить снова", color = colors.primary)
+                                }
+                                TextButton(onClick = { recoveryStep = RecoveryStep.NONE }) {
+                                    Text("Назад ко входу", color = colors.textSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    RecoveryStep.NONE -> {
+                        PetSegmentedControl(
+                            items = AuthTab.entries,
+                            selectedItem = authTab,
+                            labelProvider = { it.labelRu },
+                            onItemSelected = { tab ->
+                                haptics.tick()
+                                authTab = tab
+                            }
+                        )
+
+                        val regMismatch = authTab == AuthTab.REGISTER &&
+                            confirmPassword.isNotEmpty() &&
+                            password != confirmPassword
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (authTab == AuthTab.REGISTER) {
+                                GlassInputField(
+                                    value = displayName,
+                                    onValueChange = { displayName = it },
+                                    label = "Имя",
+                                    placeholder = "Анна"
+                                )
+                            }
+                            GlassInputField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = "Email",
+                                placeholder = "you@example.com",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email)
+                            )
+                            GlassPasswordField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = "Пароль",
+                                placeholder = if (authTab == AuthTab.REGISTER) "Минимум 8 символов" else "••••••••"
+                            )
+                            if (authTab == AuthTab.REGISTER) {
+                                GlassPasswordField(
+                                    value = confirmPassword,
+                                    onValueChange = { confirmPassword = it },
+                                    label = "Повторите пароль",
+                                    placeholder = "Введите пароль ещё раз",
+                                    isError = regMismatch
+                                )
+                                if (regMismatch) {
+                                    Text(
+                                        text = "Пароли не совпадают",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.terracotta
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.tick()
+                                            recoveryStep = RecoveryStep.REQUEST_CODE
+                                        }
+                                    ) {
+                                        Text(
+                                            text = "Забыли пароль?",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            GlassPrimaryButton(
+                                text = when {
+                                    state.isAuthBusy -> "Подождите..."
+                                    authTab == AuthTab.LOGIN -> "Войти"
+                                    else -> "Создать аккаунт"
+                                },
+                                enabled = !state.isAuthBusy && !regMismatch,
+                                onClick = {
+                                    haptics.confirm()
+                                    if (authTab == AuthTab.LOGIN) {
+                                        onLogin(serverUrl, email, password)
+                                    } else {
+                                        onRegister(serverUrl, email, password, confirmPassword, displayName)
+                                    }
+                                }
+                            )
+
+                            Text(
+                                text = "Локальный трекер полностью работает без аккаунта и интернета. Вход нужен только для облачной синхронизации, семьи и ИИ-помощника.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
                 }
             } else {
                 val session = state.session
-                // Profile card (clean tonal surface, no heavy green outline)
+                // Profile card
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -358,19 +522,11 @@ fun AccountCloudSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.28f else 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = session.displayName.firstOrNull()?.uppercase() ?: "P",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.primary
-                            )
-                        }
+                        AccountAvatar(
+                            localPath = session.localAvatarPath,
+                            displayName = session.displayName,
+                            sizeDp = 48
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = session.displayName.ifBlank { "Пользователь" },
@@ -481,7 +637,59 @@ fun AccountCloudSheet(
                     )
                 }
 
-                // Cloud Sync section (clean tonal surface)
+                // Account settings entry
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Card))
+                        .background(colors.secondarySurface)
+                        .clickable {
+                            haptics.tick()
+                            onOpenAccountSettings()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ManageAccounts,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Настройки аккаунта",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Имя, фото, email, пароль, сессии",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary
+                    )
+                }
+
+                // Cloud Sync section
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -577,7 +785,7 @@ fun AccountCloudSheet(
                     }
                 }
 
-                // Family block button (clean tonal surface)
+                // Family block button
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -630,7 +838,6 @@ fun AccountCloudSheet(
                     )
                 }
 
-                // Quiet destructive action separated cleanly at bottom
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center

@@ -1,13 +1,24 @@
 package com.petpulse.tracker.feature.main
 
+import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
+import com.petpulse.tracker.core.database.PetPulseDatabase
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.VitalsRepository
+import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.notifications.ReminderScheduler
+import com.petpulse.tracker.core.preferences.ColorPalette
+import com.petpulse.tracker.core.sync.AutoSyncScheduler
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
 import com.petpulse.tracker.core.export.backup.BackupImportMode
@@ -104,12 +115,17 @@ data class MainAppUiState(
 
 @HiltViewModel
 class MainAppViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
     private val careRepository: CareRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val photoStorage: PetPhotoStorage,
-    private val backupManager: LocalBackupManager
+    private val backupManager: LocalBackupManager,
+    private val database: PetPulseDatabase,
+    private val sessionStore: AccountSessionStore,
+    private val autoSyncScheduler: AutoSyncScheduler,
+    private val reminderScheduler: ReminderScheduler
 ) : ViewModel() {
 
     private val selectedTab = MutableStateFlow(DockTab.TODAY)
@@ -428,6 +444,99 @@ class MainAppViewModel @Inject constructor(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             preferencesRepository.setThemeMode(mode)
+        }
+    }
+
+    fun setColorPalette(palette: ColorPalette) {
+        viewModelScope.launch {
+            preferencesRepository.setColorPalette(palette)
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setHapticsEnabled(enabled)
+        }
+    }
+
+    fun setAutoSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoSyncEnabled(enabled)
+            autoSyncScheduler.applyPreferencesChange()
+        }
+    }
+
+    fun setAutoSyncWifiOnly(wifiOnly: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoSyncWifiOnly(wifiOnly)
+            autoSyncScheduler.applyPreferencesChange()
+        }
+    }
+
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setQuietHoursEnabled(enabled)
+        }
+    }
+
+    fun setQuietHoursStartMinutes(minutes: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setQuietHoursStartMinutes(minutes)
+        }
+    }
+
+    fun setQuietHoursEndMinutes(minutes: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setQuietHoursEndMinutes(minutes)
+        }
+    }
+
+    fun setSnoozeMinutes(minutes: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setSnoozeMinutes(minutes)
+        }
+    }
+
+    suspend fun getCacheSizeBytes(): Long = withContext(Dispatchers.IO) {
+        fun dirSize(file: File?): Long {
+            if (file == null || !file.exists()) return 0L
+            if (file.isFile) return file.length()
+            return file.listFiles()?.sumOf { dirSize(it) } ?: 0L
+        }
+        dirSize(context.cacheDir)
+    }
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearCache(onDone: (Long) -> Unit) {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) {
+                val before = getCacheSizeBytes()
+                runCatching { context.imageLoader.memoryCache?.clear() }
+                runCatching { context.imageLoader.diskCache?.clear() }
+                context.cacheDir?.listFiles()?.forEach { child ->
+                    runCatching { child.deleteRecursively() }
+                }
+                val after = getCacheSizeBytes()
+                (before - after).coerceAtLeast(0L)
+            }
+            onDone(freed)
+        }
+    }
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun resetAllLocalData(onDone: () -> Unit) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                database.clearAllTables()
+                photoStorage.clearAllMedia()
+                runCatching { context.imageLoader.memoryCache?.clear() }
+                runCatching { context.imageLoader.diskCache?.clear() }
+                sessionStore.resetSyncCursor()
+                preferencesRepository.setLastSelectedPetUuid(null)
+            }
+            todayFilterPetUuid.value = null
+            reminderScheduler.rescheduleAll()
+            onDone()
         }
     }
 

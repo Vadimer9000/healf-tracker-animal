@@ -3,6 +3,7 @@ package com.petpulse.tracker.core.sync
 import android.content.Context
 import com.petpulse.tracker.core.database.SyncAndAiDao
 import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,14 +20,14 @@ import javax.inject.Singleton
 
 /**
  * Watches PENDING_UPLOAD rows across all 17 synced tables and schedules debounced
- * immediate delta-sync via WorkManager (NetworkType.CONNECTED).
- * Offline changes stay queued locally and sync automatically when connectivity returns.
+ * immediate delta-sync via WorkManager, respecting user auto-sync and Wi-Fi-only settings.
  */
 @Singleton
 class AutoSyncScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val syncAndAiDao: SyncAndAiDao,
-    private val sessionStore: AccountSessionStore
+    private val sessionStore: AccountSessionStore,
+    private val preferencesRepository: UserPreferencesRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val started = AtomicBoolean(false)
@@ -42,11 +43,7 @@ class AutoSyncScheduler @Inject constructor(
                 .filter { it > 0 }
                 .debounce(LOCAL_CHANGE_DEBOUNCE_MS)
                 .collect {
-                    val session = sessionStore.current()
-                    if (session.canUseCloudFeatures) {
-                        BackgroundSyncWorker.schedulePeriodicSync(context)
-                        BackgroundSyncWorker.triggerImmediateSync(context)
-                    }
+                    triggerIfAllowed()
                 }
         }
     }
@@ -59,23 +56,43 @@ class AutoSyncScheduler @Inject constructor(
         if (!lastForegroundTriggerAt.compareAndSet(prev, now)) return
 
         scope.launch {
-            val session = sessionStore.current()
-            if (session.canUseCloudFeatures) {
-                BackgroundSyncWorker.schedulePeriodicSync(context)
-                BackgroundSyncWorker.triggerImmediateSync(context)
-            }
+            triggerIfAllowed()
         }
     }
 
     fun notifyLocalChange() {
         startObserving()
         scope.launch {
+            triggerIfAllowed()
+        }
+    }
+
+    fun applyPreferencesChange() {
+        scope.launch {
             val session = sessionStore.current()
-            if (session.canUseCloudFeatures) {
-                BackgroundSyncWorker.schedulePeriodicSync(context)
-                BackgroundSyncWorker.triggerImmediateSync(context)
+            val prefs = preferencesRepository.current()
+            if (session.canUseCloudFeatures && prefs.autoSyncEnabled) {
+                BackgroundSyncWorker.schedulePeriodicSync(
+                    context = context,
+                    wifiOnly = prefs.autoSyncWifiOnly,
+                    replaceExisting = true
+                )
+            } else {
+                BackgroundSyncWorker.cancelPeriodicSync(context)
             }
         }
+    }
+
+    private suspend fun triggerIfAllowed() {
+        val session = sessionStore.current()
+        if (!session.canUseCloudFeatures) return
+        val prefs = preferencesRepository.current()
+        if (!prefs.autoSyncEnabled) {
+            BackgroundSyncWorker.cancelPeriodicSync(context)
+            return
+        }
+        BackgroundSyncWorker.schedulePeriodicSync(context, wifiOnly = prefs.autoSyncWifiOnly)
+        BackgroundSyncWorker.triggerImmediateSync(context, wifiOnly = prefs.autoSyncWifiOnly)
     }
 
     companion object {

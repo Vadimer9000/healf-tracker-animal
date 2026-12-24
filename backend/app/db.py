@@ -106,6 +106,21 @@ CREATE INDEX IF NOT EXISTS idx_ai_usage_user_month_status
 
 CREATE INDEX IF NOT EXISTS idx_ai_usage_household_month_status
     ON ai_usage_logs(household_id, month_key, status);
+
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_email_created
+    ON password_reset_codes(email, created_at);
 """
 
 
@@ -122,6 +137,11 @@ async def open_db(db_path: Path) -> aiosqlite.Connection:
 
 async def init_schema(conn: aiosqlite.Connection) -> None:
     await conn.executescript(SCHEMA_SQL)
+    # Idempotent column migrations for existing databases
+    async with conn.execute("PRAGMA table_info(users)") as cur:
+        user_cols = {row["name"] for row in await cur.fetchall()}
+    if "avatar_file_id" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN avatar_file_id TEXT")
     await conn.commit()
 
 

@@ -15,9 +15,11 @@ import androidx.compose.ui.platform.LocalView
 @Stable
 class AppHaptics(
     private val view: View,
-    private val hapticFeedback: HapticFeedback
+    private val hapticFeedback: HapticFeedback,
+    private val enabled: Boolean = true
 ) {
     fun tick() {
+        if (!enabled) return
         val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             HapticFeedbackConstants.TEXT_HANDLE_MOVE
         } else {
@@ -29,6 +31,7 @@ class AppHaptics(
     }
 
     fun confirm() {
+        if (!enabled) return
         val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
         } else {
@@ -40,6 +43,7 @@ class AppHaptics(
     }
 
     fun warning() {
+        if (!enabled) return
         val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.REJECT
         } else {
@@ -51,6 +55,7 @@ class AppHaptics(
     }
 
     fun heavyAction() {
+        if (!enabled) return
         if (!view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)) {
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
         }
@@ -60,11 +65,11 @@ class AppHaptics(
 val LocalAppHaptics = staticCompositionLocalOf<AppHaptics?> { null }
 
 @Composable
-fun rememberAppHaptics(): AppHaptics {
+fun rememberAppHaptics(enabled: Boolean = true): AppHaptics {
     val view = LocalView.current
     val hapticFeedback = LocalHapticFeedback.current
-    return remember(view, hapticFeedback) {
-        AppHaptics(view = view, hapticFeedback = hapticFeedback)
+    return remember(view, hapticFeedback, enabled) {
+        AppHaptics(view = view, hapticFeedback = hapticFeedback, enabled = enabled)
     }
 }
 

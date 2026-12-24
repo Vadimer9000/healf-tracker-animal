@@ -9,6 +9,9 @@ import androidx.core.app.NotificationManagerCompat
 import com.petpulse.tracker.MainActivity
 import com.petpulse.tracker.R
 import com.petpulse.tracker.core.model.ReminderPriority
+import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.runBlocking
+import java.time.LocalTime
 
 class ReminderAlarmReceiver : BroadcastReceiver() {
 
@@ -26,6 +29,28 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val detail = intent.getStringExtra(ReminderScheduler.EXTRA_DETAIL).orEmpty()
         val priorityName = intent.getStringExtra(ReminderScheduler.EXTRA_PRIORITY).orEmpty()
 
+        val prefs = runCatching {
+            val entryPoint = EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                CareEntryPoint::class.java
+            )
+            runBlocking { entryPoint.userPreferencesRepository().current() }
+        }.getOrNull()
+
+        val snoozeMinutes = prefs?.snoozeMinutes ?: 60
+        val snoozeLabel = when {
+            snoozeMinutes % 60 == 0 -> "+${snoozeMinutes / 60} ч"
+            else -> "+$snoozeMinutes мин"
+        }
+
+        val inQuietHours = prefs?.let {
+            it.quietHoursEnabled && isMinuteInQuietWindow(
+                nowMinutes = LocalTime.now().let { t -> t.hour * 60 + t.minute },
+                startMinutes = it.quietHoursStartMinutes,
+                endMinutes = it.quietHoursEndMinutes
+            )
+        } ?: false
+
         val priority = ReminderPriority.entries.firstOrNull { it.name == priorityName }
             ?: ReminderPriority.REGULAR
         val channelId = when (priority) {
@@ -33,10 +58,10 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             ReminderPriority.REGULAR -> NotificationChannels.CHANNEL_REGULAR
             ReminderPriority.ADVANCE -> NotificationChannels.CHANNEL_ADVANCE
         }
-        val notifPriority = when (priority) {
-            ReminderPriority.CRITICAL -> NotificationCompat.PRIORITY_HIGH
-            ReminderPriority.REGULAR -> NotificationCompat.PRIORITY_DEFAULT
-            ReminderPriority.ADVANCE -> NotificationCompat.PRIORITY_DEFAULT
+        val notifPriority = when {
+            priority == ReminderPriority.CRITICAL -> NotificationCompat.PRIORITY_HIGH
+            inQuietHours -> NotificationCompat.PRIORITY_LOW
+            else -> NotificationCompat.PRIORITY_DEFAULT
         }
         val notificationId = occurrenceKey.hashCode()
 
@@ -83,7 +108,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         )
 
         val contentTitle = if (petName.isNotBlank()) "$petName · $title" else title
-        val notification = NotificationCompat.Builder(context, channelId)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(contentTitle)
             .setContentText(detail)
@@ -92,11 +117,26 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .setContentIntent(openAppPending)
             .addAction(0, "Выполнено", completePending)
-            .addAction(0, "+1 час", snoozePending)
-            .build()
+            .addAction(0, snoozeLabel, snoozePending)
+
+        if (inQuietHours && priority != ReminderPriority.CRITICAL) {
+            builder.setSilent(true)
+        }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        }
+    }
+
+    companion object {
+        fun isMinuteInQuietWindow(nowMinutes: Int, startMinutes: Int, endMinutes: Int): Boolean {
+            if (startMinutes == endMinutes) return false
+            return if (startMinutes < endMinutes) {
+                nowMinutes in startMinutes until endMinutes
+            } else {
+                // Overnight window, e.g. 22:00..08:00
+                nowMinutes >= startMinutes || nowMinutes < endMinutes
+            }
         }
     }
 }

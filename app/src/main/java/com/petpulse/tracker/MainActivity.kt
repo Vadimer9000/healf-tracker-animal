@@ -61,7 +61,11 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
 
-            PetPulseTheme(darkTheme = useDarkTheme) {
+            PetPulseTheme(
+                darkTheme = useDarkTheme,
+                colorPalette = state.userPreferences.colorPalette,
+                hapticsEnabled = state.userPreferences.hapticsEnabled
+            ) {
                 val navController = rememberNavController()
                 NavHost(
                     navController = navController,

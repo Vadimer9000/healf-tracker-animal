@@ -160,3 +160,157 @@ async def test_admin_disabled_when_token_empty(client: AsyncClient, app_instance
     resp = await client.get("/v1/admin/users", headers=admin_headers("anything"))
     assert resp.status_code == 503
     assert resp.json()["code"] == "ADMIN_DISABLED"
+
+
+@pytest.mark.asyncio
+async def test_account_settings_and_avatar(client: AsyncClient):
+    reg = await register_user(client, "kate@example.com", display_name="Катя")
+    headers = auth_headers(reg["accessToken"])
+    old_refresh = reg["refreshToken"]
+
+    # Update display name
+    upd = await client.patch("/v1/auth/me", json={"displayName": "Екатерина"}, headers=headers)
+    assert upd.status_code == 200
+    assert upd.json()["displayName"] == "Екатерина"
+
+    # Change email (wrong password fails)
+    bad_email = await client.post(
+        "/v1/auth/change-email",
+        json={"newEmail": "kate.new@example.com", "currentPassword": "wrong"},
+        headers=headers,
+    )
+    assert bad_email.status_code == 401
+
+    ok_email = await client.post(
+        "/v1/auth/change-email",
+        json={"newEmail": "kate.new@example.com", "currentPassword": "StrongPass123"},
+        headers=headers,
+    )
+    assert ok_email.status_code == 200
+    assert ok_email.json()["user"]["email"] == "kate.new@example.com"
+    headers = auth_headers(ok_email.json()["accessToken"])
+
+    # Old refresh revoked after email change
+    reused = await client.post("/v1/auth/refresh", json={"refreshToken": old_refresh})
+    assert reused.status_code == 401
+
+    # Change password
+    ok_pw = await client.post(
+        "/v1/auth/change-password",
+        json={"currentPassword": "StrongPass123", "newPassword": "NewStrongPassword9"},
+        headers=headers,
+    )
+    assert ok_pw.status_code == 200
+    headers = auth_headers(ok_pw.json()["accessToken"])
+    new_refresh = ok_pw.json()["refreshToken"]
+
+    # Upload valid minimal PNG avatar
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15c\x41\x00\x00\x00\nIDATx\x9cc\x00\x01"
+        b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    av_up = await client.post(
+        "/v1/auth/me/avatar",
+        files={"file": ("avatar.png", tiny_png, "image/png")},
+        headers=headers,
+    )
+    assert av_up.status_code == 201 or av_up.status_code == 200
+    assert av_up.json()["avatarFileId"] is not None
+
+    av_get = await client.get("/v1/auth/me/avatar", headers=headers)
+    assert av_get.status_code == 200
+    assert av_get.content == tiny_png
+
+    av_del = await client.delete("/v1/auth/me/avatar", headers=headers)
+    assert av_del.status_code == 200
+    assert av_del.json()["avatarFileId"] is None
+
+    # Logout all
+    lo_all = await client.post("/v1/auth/logout-all", headers=headers)
+    assert lo_all.status_code == 200
+    after_lo = await client.post("/v1/auth/refresh", json={"refreshToken": new_refresh})
+    assert after_lo.status_code == 401
+
+    # Re-login with new password and delete account
+    login = await client.post(
+        "/v1/auth/login",
+        json={"email": "kate.new@example.com", "password": "NewStrongPassword9"},
+    )
+    assert login.status_code == 200
+    del_headers = auth_headers(login.json()["accessToken"])
+
+    bad_del = await client.post("/v1/auth/delete-account", json={"password": "wrong"}, headers=del_headers)
+    assert bad_del.status_code == 401
+
+    ok_del = await client.post(
+        "/v1/auth/delete-account",
+        json={"password": "NewStrongPassword9"},
+        headers=del_headers,
+    )
+    assert ok_del.status_code == 200
+
+    gone = await client.post(
+        "/v1/auth/login",
+        json={"email": "kate.new@example.com", "password": "NewStrongPassword9"},
+    )
+    assert gone.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_password_recovery_flow(client: AsyncClient, app_instance, tmp_path, monkeypatch):
+    # Without SMTP -> 503
+    reg = await register_user(client, "recover@example.com", display_name="Иван")
+    old_refresh = reg["refreshToken"]
+    no_smtp = await client.post("/v1/auth/forgot-password", json={"email": "recover@example.com"})
+    assert no_smtp.status_code == 503
+    assert no_smtp.json()["code"] == "SMTP_NOT_CONFIGURED"
+
+    # Enable SMTP settings & capture sent code
+    smtp_settings = Settings(
+        jwt_secret="test-secret",
+        admin_token="test-admin",
+        database_path=str(tmp_path / "r.db"),
+        uploads_dir=str(tmp_path / "ru"),
+        smtp_host="smtp.example.com",
+        smtp_from_email="noreply@example.com",
+    )
+    app_instance.dependency_overrides[get_settings] = lambda: smtp_settings
+
+    sent: dict[str, str] = {}
+
+    async def fake_send(_settings, to_email: str, code: str) -> None:
+        sent["email"] = to_email
+        sent["code"] = code
+
+    monkeypatch.setattr("app.routers.auth.send_password_reset_email", fake_send)
+
+    req = await client.post("/v1/auth/forgot-password", json={"email": "recover@example.com"})
+    assert req.status_code == 200
+    assert sent["email"] == "recover@example.com"
+    assert len(sent["code"]) == 6
+
+    # Wrong code fails
+    wrong_code = "111111" if sent["code"] != "111111" else "222222"
+    bad = await client.post(
+        "/v1/auth/reset-password",
+        json={"email": "recover@example.com", "code": wrong_code, "newPassword": "BrandNewPassword1"},
+    )
+    assert bad.status_code == 400
+    assert bad.json()["code"] == "INVALID_RESET_CODE"
+
+    # Valid code resets password and revokes old refresh token
+    ok = await client.post(
+        "/v1/auth/reset-password",
+        json={"email": "recover@example.com", "code": sent["code"], "newPassword": "BrandNewPassword1"},
+    )
+    assert ok.status_code == 200
+
+    reused = await client.post("/v1/auth/refresh", json={"refreshToken": old_refresh})
+    assert reused.status_code == 401
+
+    login_new = await client.post(
+        "/v1/auth/login",
+        json={"email": "recover@example.com", "password": "BrandNewPassword1"},
+    )
+    assert login_new.status_code == 200

@@ -28,6 +28,8 @@ data class AccountSession(
     val userId: String = "",
     val email: String = "",
     val displayName: String = "",
+    val avatarFileId: String? = null,
+    val localAvatarPath: String? = null,
     val householdId: String = "",
     val householdName: String = "",
     val isHouseholdOwner: Boolean = false,
@@ -73,6 +75,8 @@ class AccountSessionStore @Inject constructor(
         val USER_ID = stringPreferencesKey("user_id")
         val EMAIL = stringPreferencesKey("email")
         val DISPLAY_NAME = stringPreferencesKey("display_name")
+        val AVATAR_FILE_ID = stringPreferencesKey("avatar_file_id")
+        val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
         val HOUSEHOLD_ID = stringPreferencesKey("household_id")
         val HOUSEHOLD_NAME = stringPreferencesKey("household_name")
         val IS_HOUSEHOLD_OWNER = booleanPreferencesKey("is_household_owner")
@@ -107,6 +111,8 @@ class AccountSessionStore @Inject constructor(
                 userId = prefs[Keys.USER_ID].orEmpty(),
                 email = prefs[Keys.EMAIL].orEmpty(),
                 displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
+                avatarFileId = prefs[Keys.AVATAR_FILE_ID]?.takeIf { it.isNotBlank() },
+                localAvatarPath = prefs[Keys.LOCAL_AVATAR_PATH]?.takeIf { it.isNotBlank() },
                 householdId = prefs[Keys.HOUSEHOLD_ID].orEmpty(),
                 householdName = prefs[Keys.HOUSEHOLD_NAME].orEmpty(),
                 isHouseholdOwner = prefs[Keys.IS_HOUSEHOLD_OWNER] ?: false,
@@ -196,6 +202,16 @@ class AccountSessionStore @Inject constructor(
         }
     }
 
+    suspend fun updateLocalAvatarPath(path: String?) {
+        dataStore.edit { prefs ->
+            if (path.isNullOrBlank()) {
+                prefs.remove(Keys.LOCAL_AVATAR_PATH)
+            } else {
+                prefs[Keys.LOCAL_AVATAR_PATH] = path
+            }
+        }
+    }
+
     suspend fun clearAuthKeepingServerUrl() {
         dataStore.edit { prefs ->
             prefs.remove(Keys.ACCESS_TOKEN_ENC)
@@ -203,6 +219,8 @@ class AccountSessionStore @Inject constructor(
             prefs.remove(Keys.USER_ID)
             prefs.remove(Keys.EMAIL)
             prefs.remove(Keys.DISPLAY_NAME)
+            prefs.remove(Keys.AVATAR_FILE_ID)
+            prefs.remove(Keys.LOCAL_AVATAR_PATH)
             prefs.remove(Keys.HOUSEHOLD_ID)
             prefs.remove(Keys.HOUSEHOLD_NAME)
             prefs.remove(Keys.IS_HOUSEHOLD_OWNER)
@@ -239,6 +257,12 @@ class AccountSessionStore @Inject constructor(
         prefs[Keys.USER_ID] = profile.id
         prefs[Keys.EMAIL] = profile.email
         prefs[Keys.DISPLAY_NAME] = profile.displayName
+        if (!profile.avatarFileId.isNullOrBlank()) {
+            prefs[Keys.AVATAR_FILE_ID] = profile.avatarFileId
+        } else {
+            prefs.remove(Keys.AVATAR_FILE_ID)
+            prefs.remove(Keys.LOCAL_AVATAR_PATH)
+        }
         prefs[Keys.HOUSEHOLD_ID] = profile.householdId
         profile.household?.let { hh ->
             prefs[Keys.HOUSEHOLD_NAME] = hh.name

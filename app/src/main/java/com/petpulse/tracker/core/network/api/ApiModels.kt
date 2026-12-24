@@ -55,6 +55,12 @@ object ApiErrorCodes {
     const val TOKEN_EXPIRED = "TOKEN_EXPIRED"
     const val INVALID_CREDENTIALS = "INVALID_CREDENTIALS"
     const val EMAIL_ALREADY_EXISTS = "EMAIL_ALREADY_EXISTS"
+    const val SAME_EMAIL = "SAME_EMAIL"
+    const val SAME_PASSWORD = "SAME_PASSWORD"
+    const val SMTP_NOT_CONFIGURED = "SMTP_NOT_CONFIGURED"
+    const val INVALID_RESET_CODE = "INVALID_RESET_CODE"
+    const val TOO_MANY_ATTEMPTS = "TOO_MANY_ATTEMPTS"
+    const val EMAIL_SEND_FAILED = "EMAIL_SEND_FAILED"
     const val INVITE_ALREADY_USED = "INVITE_ALREADY_USED"
     const val INVITE_EXPIRED = "INVITE_EXPIRED"
     const val INVITE_NOT_FOUND = "INVITE_NOT_FOUND"
@@ -104,6 +110,12 @@ object ApiErrorParser {
         ApiErrorCodes.TOKEN_REVOKED -> "Сессия истекла. Войдите снова."
         ApiErrorCodes.INVALID_CREDENTIALS -> "Неверный email или пароль"
         ApiErrorCodes.EMAIL_ALREADY_EXISTS -> "Аккаунт с таким email уже существует"
+        ApiErrorCodes.SAME_EMAIL -> "Новый email совпадает с текущим"
+        ApiErrorCodes.SAME_PASSWORD -> "Новый пароль должен отличаться от текущего"
+        ApiErrorCodes.SMTP_NOT_CONFIGURED -> "Отправка писем не настроена на сервере"
+        ApiErrorCodes.INVALID_RESET_CODE -> "Код недействителен или срок его действия истёк"
+        ApiErrorCodes.TOO_MANY_ATTEMPTS -> "Превышено количество попыток. Запросите новый код"
+        ApiErrorCodes.EMAIL_SEND_FAILED -> "Не удалось отправить письмо. Попробуйте позже"
         ApiErrorCodes.INVITE_EXPIRED -> "Срок действия кода истёк (24 ч)"
         ApiErrorCodes.INVITE_ALREADY_USED -> "Этот код приглашения уже использован"
         ApiErrorCodes.OWNER_CANNOT_LEAVE -> "Владелец не может покинуть семью с другими участниками"
@@ -178,6 +190,40 @@ data class LogoutRequest(
 )
 
 @Serializable
+data class ForgotPasswordRequest(
+    val email: String
+)
+
+@Serializable
+data class ResetPasswordRequest(
+    val email: String,
+    val code: String,
+    val newPassword: String
+)
+
+@Serializable
+data class UpdateProfileRequest(
+    val displayName: String
+)
+
+@Serializable
+data class ChangeEmailRequest(
+    val newEmail: String,
+    val currentPassword: String
+)
+
+@Serializable
+data class ChangePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String
+)
+
+@Serializable
+data class DeleteAccountRequest(
+    val password: String
+)
+
+@Serializable
 data class PremiumStatusDto(
     val isPremium: Boolean = false,
     val hasOwnPremium: Boolean = false,
@@ -213,6 +259,7 @@ data class UserProfileDto(
     val email: String,
     val displayName: String,
     val householdId: String,
+    val avatarFileId: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val isPremium: Boolean = false,

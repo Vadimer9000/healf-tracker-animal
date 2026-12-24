@@ -1,15 +1,20 @@
 package com.petpulse.tracker.core.designsystem
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
+import com.petpulse.tracker.core.preferences.ColorPalette
 
-val LocalPetPulseColors = staticCompositionLocalOf<PetPulseColors> { LightPetPulseColors }
+val LocalPetPulseColors = staticCompositionLocalOf<PetPulseColors> { MintTealLightColors }
 
 private fun PetPulseColors.toMaterialColorScheme() = if (isDark) {
     darkColorScheme(
@@ -55,10 +60,18 @@ object PetPulseTheme {
 @Composable
 fun PetPulseTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    colorPalette: ColorPalette = ColorPalette.MINT_TEAL,
+    hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val palette = if (darkTheme) DarkPetPulseColors else LightPetPulseColors
-    val haptics = rememberAppHaptics()
+    val context = LocalContext.current
+    val palette = if (colorPalette == ColorPalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val dynScheme = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dynamicPetPulseColors(dynScheme, darkTheme)
+    } else {
+        petPulseColorsFor(colorPalette, darkTheme)
+    }
+    val haptics = rememberAppHaptics(enabled = hapticsEnabled)
 
     CompositionLocalProvider(
         LocalPetPulseColors provides palette,

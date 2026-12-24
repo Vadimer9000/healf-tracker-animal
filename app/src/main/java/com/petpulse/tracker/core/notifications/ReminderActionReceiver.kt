@@ -40,14 +40,20 @@ class ReminderActionReceiver : BroadcastReceiver() {
                         sourceUuid = sourceUuid,
                         scheduledAt = scheduledAt
                     )
-                    ACTION_SNOOZE_1H -> repo.markTaskSnoozed(
-                        petUuid = petUuid,
-                        occurrenceKey = occurrenceKey,
-                        sourceType = sourceType,
-                        sourceUuid = sourceUuid,
-                        scheduledAt = scheduledAt,
-                        snoozedUntil = System.currentTimeMillis() + ONE_HOUR_MILLIS
-                    )
+                    ACTION_SNOOZE_1H -> {
+                        val snoozeMinutes = runCatching {
+                            entryPoint.userPreferencesRepository().current().snoozeMinutes
+                        }.getOrDefault(60)
+                        val snoozeMillis = snoozeMinutes.coerceIn(5, 240) * 60L * 1000L
+                        repo.markTaskSnoozed(
+                            petUuid = petUuid,
+                            occurrenceKey = occurrenceKey,
+                            sourceType = sourceType,
+                            sourceUuid = sourceUuid,
+                            scheduledAt = scheduledAt,
+                            snoozedUntil = System.currentTimeMillis() + snoozeMillis
+                        )
+                    }
                 }
                 NotificationManagerCompat.from(appContext).cancel(notificationId)
                 entryPoint.reminderScheduler().rescheduleAllSuspend()
@@ -60,6 +66,5 @@ class ReminderActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_COMPLETE = "com.petpulse.tracker.action.COMPLETE_TASK"
         const val ACTION_SNOOZE_1H = "com.petpulse.tracker.action.SNOOZE_TASK_1H"
-        private const val ONE_HOUR_MILLIS = 60L * 60L * 1000L
     }
 }

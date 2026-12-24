@@ -138,6 +138,179 @@ class PetPulseApiClient @Inject constructor(
         result
     }
 
+    suspend fun forgotPassword(email: String): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrlOrNull() ?: return@withContext invalidUrlError()
+        val body = ApiJson.instance.encodeToString(
+            ForgotPasswordRequest.serializer(),
+            ForgotPasswordRequest(email = email.trim())
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url("$baseUrl/v1/auth/forgot-password")
+            .post(body)
+            .build()
+        executeJson(defaultClient, request, StatusResponse.serializer())
+    }
+
+    suspend fun resetPassword(
+        email: String,
+        code: String,
+        newPassword: String
+    ): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrlOrNull() ?: return@withContext invalidUrlError()
+        val body = ApiJson.instance.encodeToString(
+            ResetPasswordRequest.serializer(),
+            ResetPasswordRequest(email = email.trim(), code = code.trim(), newPassword = newPassword)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val request = Request.Builder()
+            .url("$baseUrl/v1/auth/reset-password")
+            .post(body)
+            .build()
+        executeJson(defaultClient, request, StatusResponse.serializer())
+    }
+
+    suspend fun updateDisplayName(displayName: String): ApiResult<UserProfileDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            UpdateProfileRequest.serializer(),
+            UpdateProfileRequest(displayName = displayName.trim())
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/me",
+            serializer = UserProfileDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).patch(body) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateUserProfile(result.data)
+        }
+        result
+    }
+
+    suspend fun changeEmail(
+        newEmail: String,
+        currentPassword: String
+    ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            ChangeEmailRequest.serializer(),
+            ChangeEmailRequest(newEmail = newEmail.trim(), currentPassword = currentPassword)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/change-email",
+            serializer = AuthTokensResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.saveAuthResponse(result.data)
+        }
+        result
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String
+    ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            ChangePasswordRequest.serializer(),
+            ChangePasswordRequest(currentPassword = currentPassword, newPassword = newPassword)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/change-password",
+            serializer = AuthTokensResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.saveAuthResponse(result.data)
+        }
+        result
+    }
+
+    suspend fun logoutAll(): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/logout-all",
+            serializer = StatusResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post("{}".toRequestBody(JSON_MEDIA_TYPE)) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.clearAuthKeepingServerUrl()
+        }
+        result
+    }
+
+    suspend fun uploadAvatar(file: File, mimeType: String): ApiResult<UserProfileDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/me/avatar",
+            serializer = UserProfileDto.serializer(),
+            requestBuilder = { url ->
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart(
+                        "file",
+                        file.name,
+                        file.asRequestBody(mimeType.toMediaType())
+                    )
+                    .build()
+                Request.Builder().url(url).post(multipart)
+            }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateUserProfile(result.data)
+        }
+        result
+    }
+
+    suspend fun downloadMyAvatar(destFile: File): ApiResult<File> = withContext(Dispatchers.IO) {
+        val session = sessionStore.current()
+        val baseUrl = ServerUrlNormalizer.normalize(session.serverBaseUrl)
+            ?: return@withContext invalidUrlError()
+        val token = session.accessToken
+        if (token.isBlank()) {
+            return@withContext ApiResult.Error(401, ApiErrorCodes.UNAUTHORIZED, "Требуется вход в аккаунт")
+        }
+        val url = "$baseUrl/v1/auth/me/avatar"
+        val first = executeDownloadUrl(url, destFile, token)
+        if (first is ApiResult.Error && first.httpCode == 401 && !first.isTokenRevoked) {
+            return@withContext when (val refreshed = refreshAccessTokenLocked(token)) {
+                is ApiResult.Success -> executeDownloadUrl(url, destFile, refreshed.data)
+                is ApiResult.Error -> refreshed
+            }
+        }
+        first
+    }
+
+    suspend fun deleteAvatar(): ApiResult<UserProfileDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/me/avatar",
+            serializer = UserProfileDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).delete() }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateUserProfile(result.data)
+            sessionStore.updateLocalAvatarPath(null)
+        }
+        result
+    }
+
+    suspend fun deleteAccount(password: String): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            DeleteAccountRequest.serializer(),
+            DeleteAccountRequest(password = password)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/delete-account",
+            serializer = StatusResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.clearAuthKeepingServerUrl()
+        }
+        result
+    }
+
     suspend fun getCurrentHousehold(): ApiResult<HouseholdSummaryDto> = withContext(Dispatchers.IO) {
         val result = executeAuthorizedJson(
             client = defaultClient,
@@ -492,9 +665,15 @@ class PetPulseApiClient @Inject constructor(
         fileId: String,
         destFile: File,
         accessToken: String
+    ): ApiResult<File> = executeDownloadUrl("$baseUrl/v1/files/$fileId", destFile, accessToken)
+
+    private fun executeDownloadUrl(
+        url: String,
+        destFile: File,
+        accessToken: String
     ): ApiResult<File> {
         val request = Request.Builder()
-            .url("$baseUrl/v1/files/$fileId")
+            .url(url)
             .header("Authorization", "Bearer $accessToken")
             .get()
             .build()

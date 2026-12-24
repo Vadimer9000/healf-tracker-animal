@@ -46,13 +46,18 @@ import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Vaccines
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -196,7 +201,8 @@ fun GlassInputField(
     maxLines: Int = if (singleLine) 1 else 3,
     isError: Boolean = false,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    trailingContent: (@Composable () -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
@@ -206,7 +212,7 @@ fun GlassInputField(
             color = if (isError) colors.terracotta else colors.textSecondary
         )
         Spacer(modifier = Modifier.height(6.dp))
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = PetPulseDimens.InputHeight)
@@ -223,31 +229,79 @@ fun GlassInputField(
                         Modifier
                     }
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
+                .padding(start = 14.dp, end = if (trailingContent != null) 6.dp else 14.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top
         ) {
-            if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.textSecondary.copy(alpha = 0.65f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.textSecondary.copy(alpha = 0.65f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
+                    singleLine = singleLine,
+                    maxLines = maxLines,
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    cursorBrush = SolidColor(colors.primary),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
-                singleLine = singleLine,
-                maxLines = maxLines,
-                visualTransformation = visualTransformation,
-                keyboardOptions = keyboardOptions,
-                cursorBrush = SolidColor(colors.primary),
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (trailingContent != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                trailingContent()
+            }
         }
     }
+}
+
+@Composable
+fun GlassPasswordField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false
+) {
+    val colors = PetPulseTheme.colors
+    var visible by remember { mutableStateOf(false) }
+    GlassInputField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        placeholder = placeholder,
+        modifier = modifier,
+        isError = isError,
+        visualTransformation = if (visible) VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+        trailingContent = {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable { visible = !visible },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (visible) "Скрыть пароль" else "Показать пароль",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    )
 }
 
 @Composable

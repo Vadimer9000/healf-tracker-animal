@@ -1,7 +1,9 @@
 package com.petpulse.tracker.core.designsystem
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.petpulse.tracker.core.preferences.ColorPalette
 
 @Immutable
 data class PetAccentPalette(
@@ -146,7 +148,262 @@ private val DarkPetAccents: List<PetAccentPalette> = listOf(
     )
 )
 
-// Warm Linen (Light) — tonal hierarchy with minimal hairline borders
+// 1. Mint & Teal (DEFAULT) — fresh airy eucalyptus/teal
+val MintTealLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFF2F7F6),
+    blobPrimary = Color(0xFFD9F0EC),
+    blobSecondary = Color(0xFFE2F1F5),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.40f),
+    glassBorder = Color(0xFF10302C).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFFE7F0EE),
+    surfaceLevel3 = Color(0xFFD9E6E3),
+    primary = Color(0xFF0E8074),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFD19A2E),
+    honeyBg = Color(0xFFFCF2D6),
+    honeyText = Color(0xFF5D4109),
+    textPrimary = Color(0xFF10211F),
+    textSecondary = Color(0xFF566B68),
+    terracotta = Color(0xFFC85442),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF0B1716).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF0F2623).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val MintTealDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF0D1414),
+    blobPrimary = Color(0xFF122625),
+    blobSecondary = Color(0xFF122026),
+    glassSurface = Color(0xFF141E1E).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF141E1E),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.04f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFF1C2828),
+    surfaceLevel3 = Color(0xFF253434),
+    primary = Color(0xFF4CD2C3),
+    onPrimary = Color(0xFF062522),
+    honey = Color(0xFFE8BE5E),
+    honeyBg = Color(0xFF2C2618),
+    honeyText = Color(0xFFF5D893),
+    textPrimary = Color(0xFFEDF5F4),
+    textSecondary = Color(0xFF8CA3A0),
+    terracotta = Color(0xFFE57C6B),
+    onTerracotta = Color(0xFF21100D),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.44f),
+    petAccents = DarkPetAccents
+)
+
+// 2. Ocean / Scandinavian Blue
+val OceanLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFF3F6FA),
+    blobPrimary = Color(0xFFDCE8F8),
+    blobSecondary = Color(0xFFE6EEF6),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.40f),
+    glassBorder = Color(0xFF14243B).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFFE8EEF5),
+    surfaceLevel3 = Color(0xFFDCE4EE),
+    primary = Color(0xFF2A669F),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFD19A2E),
+    honeyBg = Color(0xFFFCF2D6),
+    honeyText = Color(0xFF5D4109),
+    textPrimary = Color(0xFF121D2B),
+    textSecondary = Color(0xFF5B6B7F),
+    terracotta = Color(0xFFC85442),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF0D1520).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF121D2B).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val OceanDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF0E1218),
+    blobPrimary = Color(0xFF152030),
+    blobSecondary = Color(0xFF161D29),
+    glassSurface = Color(0xFF161C24).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF161C24),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.04f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFF1F2732),
+    surfaceLevel3 = Color(0xFF293341),
+    primary = Color(0xFF6BB0F0),
+    onPrimary = Color(0xFF091E33),
+    honey = Color(0xFFE8BE5E),
+    honeyBg = Color(0xFF2C2618),
+    honeyText = Color(0xFFF5D893),
+    textPrimary = Color(0xFFEEF2F7),
+    textSecondary = Color(0xFF8E9EB3),
+    terracotta = Color(0xFFE57C6B),
+    onTerracotta = Color(0xFF21100D),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.44f),
+    petAccents = DarkPetAccents
+)
+
+// 3. Lavender / Plum
+val LavenderLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFF7F5FA),
+    blobPrimary = Color(0xFFEBE4F7),
+    blobSecondary = Color(0xFFF2E6F1),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.38f),
+    glassBorder = Color(0xFF271B3D).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFFEEEAF4),
+    surfaceLevel3 = Color(0xFFE2DCEB),
+    primary = Color(0xFF6D53A8),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFD19A2E),
+    honeyBg = Color(0xFFFCF2D6),
+    honeyText = Color(0xFF5D4109),
+    textPrimary = Color(0xFF1E1829),
+    textSecondary = Color(0xFF69607A),
+    terracotta = Color(0xFFC85442),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF15101D).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF1E1829).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val LavenderDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF121017),
+    blobPrimary = Color(0xFF201A30),
+    blobSecondary = Color(0xFF221826),
+    glassSurface = Color(0xFF1B1822).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF1B1822),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.04f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFF25212E),
+    surfaceLevel3 = Color(0xFF312B3D),
+    primary = Color(0xFFB39BF0),
+    onPrimary = Color(0xFF1F1338),
+    honey = Color(0xFFE8BE5E),
+    honeyBg = Color(0xFF2C2618),
+    honeyText = Color(0xFFF5D893),
+    textPrimary = Color(0xFFF3F0F7),
+    textSecondary = Color(0xFF9F96B0),
+    terracotta = Color(0xFFE57C6B),
+    onTerracotta = Color(0xFF21100D),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.44f),
+    petAccents = DarkPetAccents
+)
+
+// 4. Terracotta / Warm Peach
+val TerracottaLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFFAF5F2),
+    blobPrimary = Color(0xFFF7E4DA),
+    blobSecondary = Color(0xFFF8EDE0),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.38f),
+    glassBorder = Color(0xFF361E16).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFFF2EAE4),
+    surfaceLevel3 = Color(0xFFE8DCD4),
+    primary = Color(0xFFC25C3E),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFD19A2E),
+    honeyBg = Color(0xFFFCF2D6),
+    honeyText = Color(0xFF5D4109),
+    textPrimary = Color(0xFF251A16),
+    textSecondary = Color(0xFF73625B),
+    terracotta = Color(0xFFBA3F36),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF1A110E).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF251A16).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val TerracottaDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF16110F),
+    blobPrimary = Color(0xFF2A1B16),
+    blobSecondary = Color(0xFF271F17),
+    glassSurface = Color(0xFF201916).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF201916),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.04f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFF2B221E),
+    surfaceLevel3 = Color(0xFF382C27),
+    primary = Color(0xFFEC9677),
+    onPrimary = Color(0xFF311409),
+    honey = Color(0xFFE8BE5E),
+    honeyBg = Color(0xFF2C2618),
+    honeyText = Color(0xFFF5D893),
+    textPrimary = Color(0xFFF6F1EE),
+    textSecondary = Color(0xFFAD9B93),
+    terracotta = Color(0xFFEB7568),
+    onTerracotta = Color(0xFF290F0C),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.44f),
+    petAccents = DarkPetAccents
+)
+
+// 5. Graphite / Monochrome
+val GraphiteLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFF5F5F7),
+    blobPrimary = Color(0xFFE6E8EC),
+    blobSecondary = Color(0xFFEDEDEF),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.40f),
+    glassBorder = Color(0xFF18191B).copy(alpha = 0.09f),
+    secondarySurface = Color(0xFFECECEE),
+    surfaceLevel3 = Color(0xFFE0E1E4),
+    primary = Color(0xFF24262A),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFC9922C),
+    honeyBg = Color(0xFFFAF0D6),
+    honeyText = Color(0xFF5A3F0B),
+    textPrimary = Color(0xFF151618),
+    textSecondary = Color(0xFF666970),
+    terracotta = Color(0xFFC4493C),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF000000).copy(alpha = 0.44f),
+    dockShadow = Color(0xFF151618).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val GraphiteDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF0E0F11),
+    blobPrimary = Color(0xFF1B1D21),
+    blobSecondary = Color(0xFF18191C),
+    glassSurface = Color(0xFF17181B).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF17181B),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.04f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.09f),
+    secondarySurface = Color(0xFF222428),
+    surfaceLevel3 = Color(0xFF2E3036),
+    primary = Color(0xFFE2E4E8),
+    onPrimary = Color(0xFF141517),
+    honey = Color(0xFFE8BE5E),
+    honeyBg = Color(0xFF2C2618),
+    honeyText = Color(0xFFF5D893),
+    textPrimary = Color(0xFFF3F4F6),
+    textSecondary = Color(0xFF9A9DA4),
+    terracotta = Color(0xFFE57C6B),
+    onTerracotta = Color(0xFF21100D),
+    scrim = Color(0xFF000000).copy(alpha = 0.72f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.48f),
+    petAccents = DarkPetAccents
+)
+
+// 6. Warm Linen / Sage (former default)
 val LightPetPulseColors = PetPulseColors(
     isDark = false,
     canvas = Color(0xFFF6F5F1),
@@ -172,7 +429,6 @@ val LightPetPulseColors = PetPulseColors(
     petAccents = LightPetAccents
 )
 
-// Deep Sage Slate (Dark) — clean elevated dark surfaces without muddy washes
 val DarkPetPulseColors = PetPulseColors(
     isDark = true,
     canvas = Color(0xFF101211),
@@ -197,3 +453,32 @@ val DarkPetPulseColors = PetPulseColors(
     dockShadow = Color(0xFF000000).copy(alpha = 0.42f),
     petAccents = DarkPetAccents
 )
+
+fun petPulseColorsFor(palette: ColorPalette, darkTheme: Boolean): PetPulseColors = when (palette) {
+    ColorPalette.MINT_TEAL, ColorPalette.DYNAMIC -> if (darkTheme) MintTealDarkColors else MintTealLightColors
+    ColorPalette.OCEAN -> if (darkTheme) OceanDarkColors else OceanLightColors
+    ColorPalette.LAVENDER -> if (darkTheme) LavenderDarkColors else LavenderLightColors
+    ColorPalette.TERRACOTTA -> if (darkTheme) TerracottaDarkColors else TerracottaLightColors
+    ColorPalette.GRAPHITE -> if (darkTheme) GraphiteDarkColors else GraphiteLightColors
+    ColorPalette.SAGE -> if (darkTheme) DarkPetPulseColors else LightPetPulseColors
+}
+
+fun dynamicPetPulseColors(scheme: ColorScheme, darkTheme: Boolean): PetPulseColors {
+    val base = if (darkTheme) MintTealDarkColors else MintTealLightColors
+    return base.copy(
+        canvas = scheme.background,
+        blobPrimary = scheme.primaryContainer.copy(alpha = if (darkTheme) 0.35f else 0.55f),
+        blobSecondary = scheme.secondaryContainer.copy(alpha = if (darkTheme) 0.25f else 0.45f),
+        glassSurface = scheme.surfaceContainerLow.copy(alpha = if (darkTheme) 0.94f else 0.92f),
+        glassSurfaceFallback = scheme.surfaceContainerLow,
+        secondarySurface = scheme.surfaceContainer,
+        surfaceLevel3 = scheme.surfaceContainerHigh,
+        primary = scheme.primary,
+        onPrimary = scheme.onPrimary,
+        textPrimary = scheme.onSurface,
+        textSecondary = scheme.onSurfaceVariant,
+        glassBorder = scheme.outlineVariant.copy(alpha = if (darkTheme) 0.35f else 0.45f),
+        terracotta = scheme.error,
+        onTerracotta = scheme.onError
+    )
+}

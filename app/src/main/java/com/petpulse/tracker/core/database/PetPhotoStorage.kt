@@ -156,6 +156,19 @@ class PetPhotoStorage @Inject constructor(
         deleteFileSafely(photoPath, vaccineStickersDir)
     }
 
+    suspend fun clearAllMedia() = withContext(Dispatchers.IO) {
+        listOf(
+            photosDir,
+            symptomPhotosDir,
+            vaccineStickersDir,
+            visitAttachmentsDir,
+            aiChatAttachmentsDir,
+            aiChatAudioDir
+        ).forEach { dir ->
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
     private fun saveCompressedImage(
         sourceUri: Uri,
         targetFile: File,
