@@ -833,7 +833,7 @@ private fun DialogConversationView(
         // Composer bar with hold-to-record, lock-up, slide-to-cancel & live waveform
         Box(modifier = Modifier.fillMaxWidth()) {
             // Floating lock indicator above mic while holding (unlocked)
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = state.isRecording && !state.isRecordingLocked,
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut(),
