@@ -29,7 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Medication
@@ -70,13 +72,17 @@ import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.export.backup.PetPulseBackupPayload
 import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
+import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
+import com.petpulse.tracker.core.model.PreventativeRecord
 import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightFormatter
+import com.petpulse.tracker.core.ui.components.ConfirmActionSheet
 import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -99,6 +105,7 @@ import com.petpulse.tracker.feature.care.CareViewModel
 import com.petpulse.tracker.feature.care.sheets.AddFoodProfileSheet
 import com.petpulse.tracker.feature.care.sheets.AddPreventativeSheet
 import com.petpulse.tracker.feature.care.sheets.AddTreatmentSheet
+import com.petpulse.tracker.feature.care.sheets.MedicationDetailSheet
 import com.petpulse.tracker.feature.care.sheets.PortionAdjustSheet
 import com.petpulse.tracker.feature.care.sheets.SkipReasonSheet
 import com.petpulse.tracker.feature.care.sheets.StartFoodTransitionSheet
@@ -164,6 +171,16 @@ fun MainAppShell(
     var taskPendingSkip by remember { mutableStateOf<CareTaskItem?>(null) }
     var showTreatmentSheet by remember { mutableStateOf(false) }
     var preselectedEpisodeUuid by remember { mutableStateOf<String?>(null) }
+    var editingMedicationSchedule by remember { mutableStateOf<MedicationSchedule?>(null) }
+    var detailMedicationUuid by remember { mutableStateOf<String?>(null) }
+    var episodePendingComplete by remember { mutableStateOf<TreatmentEpisode?>(null) }
+    var schedulePendingDelete by remember { mutableStateOf<MedicationSchedule?>(null) }
+    var schedulePendingComplete by remember { mutableStateOf<MedicationSchedule?>(null) }
+    var schedulePendingSplit by remember { mutableStateOf<Pair<MedicationSchedule, List<String>>?>(null) }
+    var preventativePendingDelete by remember { mutableStateOf<PreventativeRecord?>(null) }
+    var foodPendingDelete by remember { mutableStateOf<FoodProfile?>(null) }
+    var clinicPendingDelete by remember { mutableStateOf<VetClinic?>(null) }
+    var doctorPendingDelete by remember { mutableStateOf<VetDoctor?>(null) }
     var showPreventativeSheet by remember { mutableStateOf(false) }
     var initialPreventativeType by remember { mutableStateOf<PreventativeType?>(null) }
     var showFoodSheet by remember { mutableStateOf(false) }
@@ -219,6 +236,15 @@ fun MainAppShell(
         taskPendingPortion != null ||
         dayPendingPortion != null ||
         showTreatmentSheet ||
+        detailMedicationUuid != null ||
+        episodePendingComplete != null ||
+        schedulePendingDelete != null ||
+        schedulePendingComplete != null ||
+        schedulePendingSplit != null ||
+        preventativePendingDelete != null ||
+        foodPendingDelete != null ||
+        clinicPendingDelete != null ||
+        doctorPendingDelete != null ||
         showPreventativeSheet ||
         showFoodSheet ||
         showTransitionSheet ||
@@ -400,8 +426,30 @@ fun MainAppShell(
                         onAddPetClick = openAddWizard,
                         onViewPhoto = { path -> viewingPhotoPath = path },
                         onOpenAddTreatment = { epUuid ->
+                            editingMedicationSchedule = null
                             preselectedEpisodeUuid = epUuid
                             showTreatmentSheet = true
+                        },
+                        onOpenMedicationDetail = { sched ->
+                            detailMedicationUuid = sched.uuid
+                        },
+                        onRequestCompleteEpisode = { ep ->
+                            episodePendingComplete = ep
+                        },
+                        onRequestDeleteSchedule = { sched ->
+                            schedulePendingDelete = sched
+                        },
+                        onRequestDeletePreventative = { record ->
+                            preventativePendingDelete = record
+                        },
+                        onRequestDeleteFood = { food ->
+                            foodPendingDelete = food
+                        },
+                        onRequestDeleteClinic = { clinic ->
+                            clinicPendingDelete = clinic
+                        },
+                        onRequestDeleteDoctor = { doctor ->
+                            doctorPendingDelete = doctor
                         },
                         onOpenAddPreventative = { prevType ->
                             initialPreventativeType = prevType
@@ -586,6 +634,10 @@ fun MainAppShell(
                 },
                 onImportBackupClick = {
                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onExactAlarmGranted = {
+                    viewModel.rescheduleReminders()
+                    toastState.show("Точные будильники включены")
                 },
                 onOpenShowcase = onOpenShowcase
             )
@@ -941,7 +993,55 @@ fun MainAppShell(
                 onDismiss = { viewingPhotoPath = null }
             )
 
-            // Skip reason bottom sheet (triggered from Today task swipe / quick bar)
+            // Care sheets hoisted above SymmetricBottomDock
+            val careTargetPet = careState.activePet ?: state.activePet
+            val detailMedicationSchedule = detailMedicationUuid?.let { id ->
+                careState.schedules.firstOrNull { it.uuid == id }
+            }
+            MedicationDetailSheet(
+                visible = detailMedicationSchedule != null,
+                schedule = detailMedicationSchedule,
+                episode = careState.episodeByUuid(detailMedicationSchedule?.episodeUuid),
+                todayTasks = detailMedicationSchedule?.let { careState.todayTasksForSchedule(it.uuid) }.orEmpty(),
+                onDismiss = { detailMedicationUuid = null },
+                onEditClick = { sched ->
+                    editingMedicationSchedule = sched
+                    preselectedEpisodeUuid = sched.episodeUuid
+                    showTreatmentSheet = true
+                },
+                onTogglePauseClick = { sched ->
+                    careViewModel.toggleScheduleActive(sched)
+                    toastState.show(if (sched.isActive) "Препарат поставлен на паузу" else "Препарат возобновлён")
+                },
+                onCompleteClick = { sched ->
+                    schedulePendingComplete = sched
+                },
+                onSplitClick = { sched, parts ->
+                    schedulePendingSplit = sched to parts
+                },
+                onDeleteClick = { sched ->
+                    schedulePendingDelete = sched
+                },
+                onMarkTaskDone = { task ->
+                    careViewModel.markMedicationTaskCompleted(task) {
+                        toastState.show(
+                            text = "Выполнено: ${task.title}",
+                            actionLabel = "Отменить",
+                            onAction = { careViewModel.undoMedicationTaskAction(task.occurrenceKey) }
+                        )
+                    }
+                },
+                onRequestSkipTask = { task ->
+                    taskPendingSkip = task
+                },
+                onUndoTask = { task ->
+                    careViewModel.undoMedicationTaskAction(task.occurrenceKey) {
+                        toastState.show("Отметка отменена")
+                    }
+                }
+            )
+
+            // Skip reason bottom sheet (placed AFTER MedicationDetailSheet so it renders above it)
             val skipTarget = taskPendingSkip
             SkipReasonSheet(
                 visible = skipTarget != null,
@@ -961,20 +1061,171 @@ fun MainAppShell(
                 }
             )
 
-            // Care sheets hoisted above SymmetricBottomDock
-            val careTargetPet = careState.activePet ?: state.activePet
             AddTreatmentSheet(
                 visible = showTreatmentSheet,
                 pet = careTargetPet,
                 activeEpisodes = careState.activeEpisodes,
                 preselectedEpisodeUuid = preselectedEpisodeUuid,
-                onDismiss = { showTreatmentSheet = false },
+                editingSchedule = editingMedicationSchedule,
+                onDismiss = {
+                    showTreatmentSheet = false
+                    editingMedicationSchedule = null
+                    preselectedEpisodeUuid = null
+                },
                 onSave = { req ->
                     val target = careTargetPet ?: return@AddTreatmentSheet
+                    val wasEditing = req.editingScheduleUuid != null
                     careViewModel.saveTreatment(target.uuid, req) {
                         showTreatmentSheet = false
+                        editingMedicationSchedule = null
                         preselectedEpisodeUuid = null
-                        toastState.show("Курс сохранён")
+                        toastState.show(if (wasEditing) "Препарат обновлён" else "Курс сохранён")
+                    }
+                }
+            )
+
+            // Confirmation sheets for Care & Clinics destructive / completion actions
+            ConfirmActionSheet(
+                visible = episodePendingComplete != null,
+                title = "Завершить эпизод?",
+                message = episodePendingComplete?.let {
+                    "Эпизод «${it.title}» будет перенесён в архив, а все привязанные препараты остановятся."
+                }.orEmpty(),
+                confirmText = "Завершить",
+                icon = Icons.Rounded.CheckCircle,
+                isDestructive = false,
+                onDismiss = { episodePendingComplete = null },
+                onConfirm = {
+                    val target = episodePendingComplete ?: return@ConfirmActionSheet
+                    episodePendingComplete = null
+                    careViewModel.completeEpisode(target.uuid) {
+                        toastState.show("Эпизод «${target.title}» завершён")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = schedulePendingComplete != null,
+                title = "Завершить препарат?",
+                message = schedulePendingComplete?.let {
+                    "«${it.medicationName}» будет завершён сегодня. Остальные препараты и весь эпизод останутся без изменений."
+                }.orEmpty(),
+                confirmText = "Завершить",
+                icon = Icons.Rounded.CheckCircle,
+                isDestructive = false,
+                onDismiss = { schedulePendingComplete = null },
+                onConfirm = {
+                    val target = schedulePendingComplete ?: return@ConfirmActionSheet
+                    schedulePendingComplete = null
+                    careViewModel.completeMedicationSchedule(target) {
+                        toastState.show("Препарат «${target.medicationName}» завершён")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = schedulePendingSplit != null,
+                title = "Разделить препараты?",
+                message = schedulePendingSplit?.let { (_, parts) ->
+                    "Создадим ${parts.size}\u00A0отдельные карточки с одинаковой схемой: ${parts.joinToString(", ")}. После этого каждую можно редактировать отдельно."
+                }.orEmpty(),
+                confirmText = "Разделить",
+                icon = Icons.Rounded.CallSplit,
+                isDestructive = false,
+                onDismiss = { schedulePendingSplit = null },
+                onConfirm = {
+                    val (target, parts) = schedulePendingSplit ?: return@ConfirmActionSheet
+                    schedulePendingSplit = null
+                    careViewModel.splitMedicationSchedule(target, parts) { count ->
+                        toastState.show("Разделено на $count\u00A0препарата")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = schedulePendingDelete != null,
+                title = "Удалить препарат?",
+                message = schedulePendingDelete?.let {
+                    "Запись «${it.medicationName}» и её напоминания будут удалены. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { schedulePendingDelete = null },
+                onConfirm = {
+                    val target = schedulePendingDelete ?: return@ConfirmActionSheet
+                    schedulePendingDelete = null
+                    if (detailMedicationUuid == target.uuid) {
+                        detailMedicationUuid = null
+                    }
+                    careViewModel.deleteSchedule(target.uuid) {
+                        toastState.show("Препарат удалён")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = preventativePendingDelete != null,
+                title = "Удалить запись ухода?",
+                message = preventativePendingDelete?.let {
+                    "«${it.title}» (${it.type.labelRu}) будет удалено из журнала ухода и напоминаний. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { preventativePendingDelete = null },
+                onConfirm = {
+                    val target = preventativePendingDelete ?: return@ConfirmActionSheet
+                    preventativePendingDelete = null
+                    careViewModel.deletePreventative(target) {
+                        toastState.show("Запись удалена")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = foodPendingDelete != null,
+                title = "Удалить корм?",
+                message = foodPendingDelete?.let {
+                    "«${it.brandName}» будет удалён из истории кормов. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { foodPendingDelete = null },
+                onConfirm = {
+                    val target = foodPendingDelete ?: return@ConfirmActionSheet
+                    foodPendingDelete = null
+                    careViewModel.deleteFoodProfile(target.uuid) {
+                        toastState.show("Корм удалён")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = clinicPendingDelete != null,
+                title = "Удалить клинику?",
+                message = clinicPendingDelete?.let {
+                    "Клиника «${it.name}» будет удалена из вашего списка. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { clinicPendingDelete = null },
+                onConfirm = {
+                    val target = clinicPendingDelete ?: return@ConfirmActionSheet
+                    clinicPendingDelete = null
+                    clinicsViewModel.deleteClinic(target.uuid) {
+                        toastState.show("Клиника «${target.name}» удалена")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = doctorPendingDelete != null,
+                title = "Удалить врача?",
+                message = doctorPendingDelete?.let {
+                    "Врач «${it.fullName}» будет удалён из вашего списка. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { doctorPendingDelete = null },
+                onConfirm = {
+                    val target = doctorPendingDelete ?: return@ConfirmActionSheet
+                    doctorPendingDelete = null
+                    clinicsViewModel.deleteDoctor(target.uuid) {
+                        toastState.show("Врач «${target.fullName}» удалён")
                     }
                 }
             )

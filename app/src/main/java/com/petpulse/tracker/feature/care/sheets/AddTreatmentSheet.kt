@@ -44,7 +44,9 @@ import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.CareFormatting
 import com.petpulse.tracker.core.model.MedicationRoute
+import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.SchedulePattern
@@ -85,7 +87,8 @@ data class TreatmentSaveRequest(
     val startDateEpochDay: Long,
     val endDateEpochDay: Long?,
     val priority: ReminderPriority,
-    val instructions: String?
+    val instructions: String?,
+    val editingScheduleUuid: String? = null
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -95,6 +98,7 @@ fun AddTreatmentSheet(
     pet: Pet?,
     activeEpisodes: List<TreatmentEpisode>,
     preselectedEpisodeUuid: String? = null,
+    editingSchedule: MedicationSchedule? = null,
     onDismiss: () -> Unit,
     onSave: (TreatmentSaveRequest) -> Unit
 ) {
@@ -103,32 +107,63 @@ fun AddTreatmentSheet(
 
     if (pet == null) return
 
-    val sessionKey = "${pet.uuid}_${preselectedEpisodeUuid}_$visible"
+    val isEditing = editingSchedule != null
+    val sessionKey = "${pet.uuid}_${preselectedEpisodeUuid}_${editingSchedule?.uuid}_$visible"
     val today = remember { LocalDate.now() }
 
     var episodeModeNew by remember(visible, sessionKey) {
-        mutableStateOf(preselectedEpisodeUuid == null && activeEpisodes.isEmpty())
+        mutableStateOf(!isEditing && preselectedEpisodeUuid == null && activeEpisodes.isEmpty())
     }
     var selectedEpisodeUuid by remember(visible, sessionKey) {
-        mutableStateOf(preselectedEpisodeUuid ?: activeEpisodes.firstOrNull()?.uuid)
+        mutableStateOf(editingSchedule?.episodeUuid ?: preselectedEpisodeUuid ?: activeEpisodes.firstOrNull()?.uuid)
     }
     var newEpisodeTitle by remember(visible, sessionKey) { mutableStateOf("") }
     var newEpisodeDiagnosis by remember(visible, sessionKey) { mutableStateOf("") }
 
-    var medicationName by remember(visible, sessionKey) { mutableStateOf("") }
-    var dosageValue by remember(visible, sessionKey) { mutableDoubleStateOf(0.05) }
-    var dosageUnit by remember(visible, sessionKey) { mutableStateOf(DosageUnit.ML) }
-    var route by remember(visible, sessionKey) { mutableStateOf(MedicationRoute.ORAL) }
-    var pattern by remember(visible, sessionKey) { mutableStateOf(SchedulePattern.DAILY_FIXED_TIMES) }
-    var timesMinutes by remember(visible, sessionKey) { mutableStateOf(listOf(8 * 60, 20 * 60)) }
-    var intervalHours by remember(visible, sessionKey) { mutableIntStateOf(12) }
-    var intervalDays by remember(visible, sessionKey) { mutableIntStateOf(2) }
-    var startDate by remember(visible, sessionKey) { mutableStateOf(today) }
-    var hasEndDate by remember(visible, sessionKey) { mutableStateOf(true) }
-    var endDate by remember(visible, sessionKey) { mutableStateOf(today.plusDays(9)) }
-    var isCritical by remember(visible, sessionKey) { mutableStateOf(false) }
-    var instructions by remember(visible, sessionKey) { mutableStateOf("") }
-    var extraExpanded by remember(visible, sessionKey) { mutableStateOf(false) }
+    var medicationName by remember(visible, sessionKey) { mutableStateOf(editingSchedule?.medicationName.orEmpty()) }
+    var dosageValue by remember(visible, sessionKey) {
+        mutableDoubleStateOf(editingSchedule?.dosageValue?.toDouble() ?: 0.05)
+    }
+    var dosageUnit by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingSchedule?.dosageUnitName?.let { name ->
+                DosageUnit.entries.firstOrNull { it.name == name }
+            } ?: DosageUnit.ML
+        )
+    }
+    var route by remember(visible, sessionKey) { mutableStateOf(editingSchedule?.route ?: MedicationRoute.ORAL) }
+    var pattern by remember(visible, sessionKey) {
+        mutableStateOf(editingSchedule?.pattern ?: SchedulePattern.DAILY_FIXED_TIMES)
+    }
+    var timesMinutes by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingSchedule?.timesOfDayMinutes?.takeIf { it.isNotEmpty() } ?: listOf(8 * 60, 20 * 60)
+        )
+    }
+    var intervalHours by remember(visible, sessionKey) { mutableIntStateOf(editingSchedule?.intervalHours ?: 12) }
+    var intervalDays by remember(visible, sessionKey) { mutableIntStateOf(editingSchedule?.intervalDays ?: 2) }
+    var startDate by remember(visible, sessionKey) {
+        mutableStateOf(editingSchedule?.let { LocalDate.ofEpochDay(it.startDateEpochDay) } ?: today)
+    }
+    var hasEndDate by remember(visible, sessionKey) {
+        mutableStateOf(if (editingSchedule != null) editingSchedule.endDateEpochDay != null else true)
+    }
+    var endDate by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingSchedule?.endDateEpochDay?.let { LocalDate.ofEpochDay(it) }
+                ?: (editingSchedule?.let { LocalDate.ofEpochDay(it.startDateEpochDay).plusDays(9) } ?: today.plusDays(9))
+        )
+    }
+    var isCritical by remember(visible, sessionKey) {
+        mutableStateOf(editingSchedule?.priority == ReminderPriority.CRITICAL)
+    }
+    var instructions by remember(visible, sessionKey) { mutableStateOf(editingSchedule?.instructions.orEmpty()) }
+    var extraExpanded by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingSchedule != null &&
+                (editingSchedule.priority == ReminderPriority.CRITICAL || !editingSchedule.instructions.isNullOrBlank())
+        )
+    }
 
     val extraBadgeCount = remember(isCritical, instructions, newEpisodeDiagnosis) {
         listOf(isCritical, instructions.isNotBlank(), newEpisodeDiagnosis.isNotBlank()).count { it }
@@ -138,7 +173,7 @@ fun AddTreatmentSheet(
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
 
     val canSave = medicationName.isNotBlank() &&
-        (!episodeModeNew || newEpisodeTitle.isNotBlank() || preselectedEpisodeUuid != null)
+        (isEditing || !episodeModeNew || newEpisodeTitle.isNotBlank() || preselectedEpisodeUuid != null)
 
     Box(modifier = Modifier.fillMaxSize()) {
         GlassBottomSheet(visible = visible, onDismiss = onDismiss) {
@@ -154,7 +189,11 @@ fun AddTreatmentSheet(
                 ) {
                     Column {
                         Text(
-                            text = if (preselectedEpisodeUuid != null) "Добавить препарат" else "Новое лечение",
+                            text = when {
+                                isEditing -> "Редактировать препарат"
+                                preselectedEpisodeUuid != null -> "Добавить препарат"
+                                else -> "Новое лечение"
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary
                         )
@@ -182,7 +221,7 @@ fun AddTreatmentSheet(
                 ) {
 
                 // Episode selection (unified segmented control)
-                if (preselectedEpisodeUuid == null) {
+                if (!isEditing && preselectedEpisodeUuid == null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Эпизод лечения",
@@ -456,7 +495,7 @@ fun AddTreatmentSheet(
                     title = "Ограниченный курс",
                     subtitle = if (hasEndDate) {
                         val days = (endDate.toEpochDay() - startDate.toEpochDay() + 1L).coerceAtLeast(1L)
-                        "Длительность: $days дн."
+                        "Длительность: ${CareFormatting.durationDays(days)}"
                     } else {
                         "Бессрочно (пожизненный приём)"
                     },
@@ -479,7 +518,7 @@ fun AddTreatmentSheet(
                         extraExpanded = !extraExpanded
                     }
                 ) {
-                    if (episodeModeNew) {
+                    if (!isEditing && episodeModeNew) {
                         GlassInputField(
                             value = newEpisodeDiagnosis,
                             onValueChange = { newEpisodeDiagnosis = it },
@@ -508,16 +547,17 @@ fun AddTreatmentSheet(
 
                 StickySheetFooter {
                 GlassPrimaryButton(
-                    text = "Сохранить курс",
+                    text = if (isEditing) "Сохранить изменения" else "Сохранить курс",
                     enabled = canSave,
                     onClick = {
                         haptics.confirm()
                         val resolvedExisting = when {
+                            isEditing -> editingSchedule?.episodeUuid
                             preselectedEpisodeUuid != null -> preselectedEpisodeUuid
                             !episodeModeNew -> selectedEpisodeUuid
                             else -> null
                         }
-                        val resolvedNewTitle = if (preselectedEpisodeUuid == null && episodeModeNew) {
+                        val resolvedNewTitle = if (!isEditing && preselectedEpisodeUuid == null && episodeModeNew) {
                             newEpisodeTitle.trim().takeIf { it.isNotEmpty() }
                         } else {
                             null
@@ -549,7 +589,8 @@ fun AddTreatmentSheet(
                                 startDateEpochDay = startDate.toEpochDay(),
                                 endDateEpochDay = resolvedEnd,
                                 priority = if (isCritical) ReminderPriority.CRITICAL else ReminderPriority.REGULAR,
-                                instructions = instructions.trim().takeIf { it.isNotEmpty() }
+                                instructions = instructions.trim().takeIf { it.isNotEmpty() },
+                                editingScheduleUuid = editingSchedule?.uuid
                             )
                         )
                     }

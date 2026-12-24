@@ -38,6 +38,13 @@ class MainActivity : ComponentActivity() {
             .onAppForeground()
     }
 
+    override fun onStop() {
+        EntryPointAccessors.fromApplication(applicationContext, CareEntryPoint::class.java)
+            .autoSyncScheduler()
+            .onAppBackground()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

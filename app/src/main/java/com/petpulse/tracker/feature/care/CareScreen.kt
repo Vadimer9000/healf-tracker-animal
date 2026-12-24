@@ -65,10 +65,13 @@ import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.CareFormatting
 import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimate
 import com.petpulse.tracker.core.domain.care.FoodTransitionDayPlan
 import com.petpulse.tracker.core.domain.care.VaccinationReminderPlanner
+import com.petpulse.tracker.feature.care.sheets.MedicationDisplayState
+import com.petpulse.tracker.feature.care.sheets.resolveMedicationDisplayState
 import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodReaction
@@ -108,6 +111,13 @@ fun CareScreen(
     onAddPetClick: () -> Unit,
     onViewPhoto: (String) -> Unit,
     onOpenAddTreatment: (preselectedEpisodeUuid: String?) -> Unit,
+    onOpenMedicationDetail: (MedicationSchedule) -> Unit = {},
+    onRequestCompleteEpisode: (TreatmentEpisode) -> Unit = {},
+    onRequestDeleteSchedule: (MedicationSchedule) -> Unit = {},
+    onRequestDeletePreventative: (PreventativeRecord) -> Unit = {},
+    onRequestDeleteFood: (FoodProfile) -> Unit = {},
+    onRequestDeleteClinic: (VetClinic) -> Unit = {},
+    onRequestDeleteDoctor: (VetDoctor) -> Unit = {},
     onOpenAddPreventative: (initialType: PreventativeType?) -> Unit,
     onOpenAddFood: (editingProfile: FoodProfile?) -> Unit,
     onOpenStartTransition: () -> Unit,
@@ -261,17 +271,10 @@ fun CareScreen(
                                 episode = episode,
                                 schedules = state.schedulesForEpisode(episode.uuid),
                                 onAddMedication = { onOpenAddTreatment(episode.uuid) },
-                                onCompleteEpisode = {
-                                    viewModel.completeEpisode(episode.uuid) {
-                                        toastState.show("Эпизод «${episode.title}» завершён")
-                                    }
-                                },
+                                onCompleteEpisode = { onRequestCompleteEpisode(episode) },
+                                onOpenScheduleDetail = onOpenMedicationDetail,
                                 onToggleSchedule = viewModel::toggleScheduleActive,
-                                onDeleteSchedule = { sched ->
-                                    viewModel.deleteSchedule(sched.uuid) {
-                                        toastState.show("Препарат удалён")
-                                    }
-                                }
+                                onDeleteSchedule = onRequestDeleteSchedule
                             )
                         }
 
@@ -287,12 +290,9 @@ fun CareScreen(
                                 GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = PetPulseRadii.Card) {
                                     MedicationScheduleRow(
                                         schedule = schedule,
+                                        onOpenDetail = { onOpenMedicationDetail(schedule) },
                                         onToggleActive = { viewModel.toggleScheduleActive(schedule) },
-                                        onDelete = {
-                                            viewModel.deleteSchedule(schedule.uuid) {
-                                                toastState.show("Препарат удалён")
-                                            }
-                                        },
+                                        onDelete = { onRequestDeleteSchedule(schedule) },
                                         modifier = Modifier.padding(14.dp)
                                     )
                                 }
@@ -420,11 +420,7 @@ fun CareScreen(
                                 PreventativeCard(
                                     record = record,
                                     onViewSticker = { path -> onViewPhoto(path) },
-                                    onDelete = {
-                                        viewModel.deletePreventative(record) {
-                                            toastState.show("Запись удалена")
-                                        }
-                                    }
+                                    onDelete = { onRequestDeletePreventative(record) }
                                 )
                             }
                         }
@@ -594,11 +590,7 @@ fun CareScreen(
                                             tint = colors.textSecondary,
                                             modifier = Modifier
                                                 .size(22.dp)
-                                                .clickable {
-                                                    viewModel.deleteFoodProfile(food.uuid) {
-                                                        toastState.show("Корм удалён")
-                                                    }
-                                                }
+                                                .clickable { onRequestDeleteFood(food) }
                                         )
                                     }
                                 }
@@ -622,18 +614,10 @@ fun CareScreen(
                             onAddClinicClick = { onOpenAddClinic(null) },
                             onEditClinicClick = { clinic -> onOpenAddClinic(clinic) },
                             onToggleFavoriteClinic = clinicsViewModel::toggleClinicFavorite,
-                            onDeleteClinic = { clinic ->
-                                clinicsViewModel.deleteClinic(clinic.uuid) {
-                                    toastState.show("Клиника «${clinic.name}» удалена")
-                                }
-                            },
+                            onDeleteClinic = onRequestDeleteClinic,
                             onAddDoctorClick = { clinicUuid -> onOpenAddDoctor(null, clinicUuid) },
                             onEditDoctorClick = { doctor -> onOpenAddDoctor(doctor, doctor.clinicUuid) },
-                            onDeleteDoctor = { doctor ->
-                                clinicsViewModel.deleteDoctor(doctor.uuid) {
-                                    toastState.show("Врач «${doctor.fullName}» удалён")
-                                }
-                            },
+                            onDeleteDoctor = onRequestDeleteDoctor,
                             onSaveOsmClinic = { cached: CachedCityClinic ->
                                 clinicsViewModel.saveCachedClinicToMine(cached, clinicsState.selectedCity) { saved ->
                                     toastState.show("Сохранено: ${saved.name}")
@@ -654,6 +638,7 @@ private fun EpisodeCard(
     schedules: List<MedicationSchedule>,
     onAddMedication: () -> Unit,
     onCompleteEpisode: () -> Unit,
+    onOpenScheduleDetail: (MedicationSchedule) -> Unit,
     onToggleSchedule: (MedicationSchedule) -> Unit,
     onDeleteSchedule: (MedicationSchedule) -> Unit
 ) {
@@ -704,7 +689,7 @@ private fun EpisodeCard(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = progressInfo?.let { "День ${it.first} из ${it.second}" } ?: episode.status.labelRu,
+                        text = progressInfo?.let { CareFormatting.dayProgress(it.first, it.second) } ?: episode.status.labelRu,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.primary
                     )
@@ -732,6 +717,7 @@ private fun EpisodeCard(
             schedules.forEach { sched ->
                 MedicationScheduleRow(
                     schedule = sched,
+                    onOpenDetail = { onOpenScheduleDetail(sched) },
                     onToggleActive = { onToggleSchedule(sched) },
                     onDelete = { onDeleteSchedule(sched) }
                 )
@@ -761,37 +747,61 @@ private fun EpisodeCard(
 @Composable
 private fun MedicationScheduleRow(
     schedule: MedicationSchedule,
+    onOpenDetail: () -> Unit,
     onToggleActive: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
+    val today = remember { LocalDate.now().toEpochDay() }
+    val displayState = remember(schedule.isActive, schedule.endDateEpochDay, today) {
+        resolveMedicationDisplayState(schedule, today)
+    }
     val timesText = when (schedule.pattern) {
-        SchedulePattern.INTERVAL_HOURS -> "Каждые ${schedule.intervalHours ?: 12} ч"
-        SchedulePattern.EVERY_N_DAYS -> "Раз в ${schedule.intervalDays ?: 2} дн · " +
+        SchedulePattern.INTERVAL_HOURS -> CareFormatting.everyHours(schedule.intervalHours ?: 12)
+        SchedulePattern.EVERY_N_DAYS -> CareFormatting.everyDays(schedule.intervalDays ?: 2) + " · " +
             schedule.timesOfDayMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
         SchedulePattern.DAILY_FIXED_TIMES -> schedule.timesOfDayMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
     }
     val isCritical = schedule.priority == ReminderPriority.CRITICAL
+    val statusBg = when (displayState) {
+        MedicationDisplayState.ACTIVE -> colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+        MedicationDisplayState.PAUSED -> colors.honeyBg
+        MedicationDisplayState.COMPLETED -> colors.surfaceLevel3
+    }
+    val statusFg = when (displayState) {
+        MedicationDisplayState.ACTIVE -> colors.primary
+        MedicationDisplayState.PAUSED -> colors.honeyText
+        MedicationDisplayState.COMPLETED -> colors.textSecondary
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(PetPulseRadii.Medium))
             .background(colors.secondarySurface.copy(alpha = 0.85f))
+            .clickable {
+                haptics.tick()
+                onOpenDetail()
+            }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = schedule.medicationName,
+                    text = CareFormatting.withNbspUnits(schedule.medicationName),
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (schedule.isActive) colors.textPrimary else colors.textSecondary
+                    color = if (schedule.isActive) colors.textPrimary else colors.textSecondary,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (isCritical) {
                     Box(
@@ -809,18 +819,23 @@ private fun MedicationScheduleRow(
                 }
             }
             Text(
-                text = "${schedule.dosageDisplay} · ${schedule.route.labelRu} · $timesText",
+                text = CareFormatting.withNbspUnits("${schedule.dosageDisplay} · ${schedule.route.labelRu} · $timesText"),
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary
             )
         }
         Text(
-            text = if (schedule.isActive) "Активен" else "Пауза",
+            text = when (displayState) {
+                MedicationDisplayState.ACTIVE -> "Активен"
+                MedicationDisplayState.PAUSED -> "Пауза"
+                MedicationDisplayState.COMPLETED -> "Завершён"
+            },
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (schedule.isActive) colors.primary else colors.textSecondary,
+            color = statusFg,
+            maxLines = 1,
             modifier = Modifier
                 .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                .background(colors.canvas.copy(alpha = 0.65f))
+                .background(statusBg)
                 .clickable(onClick = onToggleActive)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
@@ -919,7 +934,7 @@ private fun PreventativeCard(
                     }
                     if (plan?.dewormingEpochDay != null) {
                         TinyChip(
-                            text = "Глистогонка за ${record.autoDewormingDaysBefore} дн.",
+                            text = "Глистогонка за ${CareFormatting.durationDays(record.autoDewormingDaysBefore?.toLong() ?: 10L)}",
                             isHoney = true
                         )
                     }
@@ -1049,7 +1064,7 @@ private fun CurrentFoodCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Остаток: ${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.remainingGrams))} г (~${estimate.daysLeft} дн.)",
+                            text = "Остаток: ${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.remainingGrams))}\u00A0г (~${estimate.daysLeft}\u00A0дн.)",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -1084,7 +1099,7 @@ private fun CurrentFoodCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         GlassPrimaryButton(
-                            text = "Списать день (−${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.dailyGrams))} г)",
+                            text = "Списать день (−${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.dailyGrams))}\u00A0г)",
                             height = 44.dp,
                             horizontalPadding = 12.dp,
                             onClick = onDeductDay,
@@ -1289,7 +1304,7 @@ private fun FoodTransitionCard(
                     color = colors.textPrimary
                 )
                 if (plan != null) {
-                    TinyChip(text = "День ${plan.dayNumber} из ${plan.totalDays}", isHoney = true)
+                    TinyChip(text = CareFormatting.dayProgress(plan.dayNumber, plan.totalDays), isHoney = true)
                 }
             }
             Text(

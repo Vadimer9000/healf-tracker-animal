@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
@@ -82,7 +83,8 @@ fun PrecisionRulerPicker(
     majorEvery: Int = 10,
     cautionMargin: Float = RulerPickerLogic.defaultCautionMargin(normalRange, step),
     decimals: Int? = null,
-    showNormalBadge: Boolean = true
+    showNormalBadge: Boolean = true,
+    onDraftStateChange: ((isEditing: Boolean, rawText: String, snappedPreview: Float?) -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -111,7 +113,31 @@ fun PrecisionRulerPicker(
     var isEditingText by remember { mutableStateOf(false) }
     var draftText by remember { mutableStateOf("") }
     var textInputError by remember { mutableStateOf(false) }
+    var hasBeenFocused by remember { mutableStateOf(false) }
+    var cancellingEdit by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+
+    val parseDraftSnapped: (String) -> Float? = remember(minValue, maxValue, step) {
+        { raw ->
+            val parsed = raw.trim().replace(',', '.').toFloatOrNull()
+            if (parsed != null && parsed.isFinite()) {
+                val clamped = parsed.coerceIn(minValue, maxValue)
+                RulerPickerLogic.snapToStep(clamped, minValue, maxValue, step)
+            } else {
+                null
+            }
+        }
+    }
+
+    val currentOnDraftStateChange by rememberUpdatedState(onDraftStateChange)
+
+    LaunchedEffect(isEditingText, draftText) {
+        currentOnDraftStateChange?.invoke(
+            isEditingText,
+            draftText,
+            if (isEditingText) parseDraftSnapped(draftText) else null
+        )
+    }
 
     val commitTypedValue: () -> Unit = {
         val parsed = draftText.trim().replace(',', '.').toFloatOrNull()
@@ -120,6 +146,7 @@ fun PrecisionRulerPicker(
             val targetIdx = RulerPickerLogic.valueToIndex(snapped, minValue, maxValue, step)
             currentOnValueChange(snapped)
             isEditingText = false
+            hasBeenFocused = false
             textInputError = false
             haptics.confirm()
             scope.launch { listState.scrollToItem(targetIdx) }
@@ -129,6 +156,7 @@ fun PrecisionRulerPicker(
             val targetIdx = RulerPickerLogic.valueToIndex(snapped, minValue, maxValue, step)
             currentOnValueChange(snapped)
             isEditingText = false
+            hasBeenFocused = false
             textInputError = false
             haptics.warning()
             scope.launch { listState.scrollToItem(targetIdx) }
@@ -140,6 +168,8 @@ fun PrecisionRulerPicker(
 
     LaunchedEffect(isEditingText) {
         if (isEditingText) {
+            cancellingEdit = false
+            hasBeenFocused = false
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -242,6 +272,21 @@ fun PrecisionRulerPicker(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(focusRequester)
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            hasBeenFocused = true
+                                        } else if (hasBeenFocused && isEditingText && !cancellingEdit) {
+                                            val snapped = parseDraftSnapped(draftText)
+                                            if (snapped != null) {
+                                                val targetIdx = RulerPickerLogic.valueToIndex(snapped, minValue, maxValue, step)
+                                                currentOnValueChange(snapped)
+                                                isEditingText = false
+                                                hasBeenFocused = false
+                                                textInputError = false
+                                                scope.launch { listState.scrollToItem(targetIdx) }
+                                            }
+                                        }
+                                    }
                             )
                         }
                         if (unit.isNotBlank()) {
@@ -272,7 +317,9 @@ fun PrecisionRulerPicker(
                                 .clip(CircleShape)
                                 .background(colors.secondarySurface)
                                 .clickable {
+                                    cancellingEdit = true
                                     isEditingText = false
+                                    hasBeenFocused = false
                                     textInputError = false
                                 },
                             contentAlignment = Alignment.Center

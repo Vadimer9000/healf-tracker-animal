@@ -94,8 +94,10 @@ class SyncEngine @Inject constructor(
             // 1. Collect all PENDING_UPLOAD changes across 17 tables & upload unmapped/changed files
             val outgoing = collectPendingChanges()
             val pendingUuidsByType = HashMap<String, MutableList<String>>()
+            val sentUpdatedAtByKey = HashMap<Pair<String, String>, Long>(outgoing.size)
             outgoing.forEach { item ->
                 pendingUuidsByType.getOrPut(item.entityType) { mutableListOf() }.add(item.uuid)
+                sentUpdatedAtByKey[item.entityType to item.uuid] = item.updatedAt
             }
 
             // 2. Push in chunks (max 500 per request; backend allows up to 2000)
@@ -128,10 +130,10 @@ class SyncEngine @Inject constructor(
                 }
             }
 
-            // 3. Mark accepted outgoing rows as SYNCED
+            // 3. Mark accepted outgoing rows as SYNCED (only if not edited locally while request was in-flight)
             if (allAcceptedUuids.isNotEmpty()) {
                 database.withTransaction {
-                    markAcceptedSynced(pendingUuidsByType, allAcceptedUuids)
+                    markAcceptedSynced(pendingUuidsByType, allAcceptedUuids, sentUpdatedAtByKey)
                 }
             }
 
@@ -399,10 +401,17 @@ class SyncEngine @Inject constructor(
 
     private suspend fun markAcceptedSynced(
         sentByType: Map<String, List<String>>,
-        acceptedSet: Set<String>
+        acceptedSet: Set<String>,
+        sentUpdatedAtByKey: Map<Pair<String, String>, Long>
     ) {
         sentByType.forEach { (entityType, uuids) ->
-            val acceptedForType = uuids.filter { it in acceptedSet }
+            val acceptedForType = uuids.filter { uuid ->
+                if (uuid !in acceptedSet) return@filter false
+                val sentTs = sentUpdatedAtByKey[entityType to uuid] ?: return@filter false
+                val currentLocalTs = currentLocalUpdatedAt(entityType, uuid)
+                // Preserve PENDING_UPLOAD if the row was edited again while sync was in-flight
+                currentLocalTs != null && currentLocalTs <= sentTs
+            }
             if (acceptedForType.isEmpty()) return@forEach
             acceptedForType.chunked(SQL_IN_CHUNK_SIZE).forEach { batch ->
                 when (entityType) {
@@ -426,6 +435,27 @@ class SyncEngine @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun currentLocalUpdatedAt(entityType: String, uuid: String): Long? = when (entityType) {
+        SyncPayloadHelper.ENTITY_PETS -> petDao.getPetById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> vitalsDao.getWeightById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> vitalsDao.getTemperatureById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> vitalsDao.getBreathingById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> vitalsDao.getSymptomById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_TREATMENT_EPISODES -> careDao.getEpisodeById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES -> careDao.getMedicationScheduleById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> careDao.getPreventativeById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_FOOD_PROFILES -> careDao.getFoodProfileById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> careDao.getFoodTransitionById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> careDao.getTaskActionLogById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_VET_CLINICS -> clinicDao.getClinicById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_VET_DOCTORS -> clinicDao.getDoctorById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_VET_VISITS -> clinicDao.getVisitById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_AI_CHAT_THREADS -> aiChatDao.getThreadById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES -> aiChatDao.getMessageById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS -> aiChatDao.getChangeLogById(uuid)?.updatedAt
+        else -> null
     }
 
     private suspend fun applyIncomingChange(change: SyncChangeItemDto): Boolean = runCatching {

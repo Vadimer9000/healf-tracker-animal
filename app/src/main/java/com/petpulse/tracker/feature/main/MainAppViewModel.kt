@@ -552,6 +552,10 @@ class MainAppViewModel @Inject constructor(
         }
     }
 
+    fun rescheduleReminders() {
+        reminderScheduler.rescheduleAll()
+    }
+
     fun exportBackup(
         uri: Uri,
         appVersion: String,

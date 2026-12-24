@@ -11,6 +11,8 @@ import com.petpulse.tracker.core.domain.care.FoodStockEstimate
 import com.petpulse.tracker.core.domain.care.FoodStockEstimator
 import com.petpulse.tracker.core.domain.care.FoodTransitionCalculator
 import com.petpulse.tracker.core.domain.care.FoodTransitionDayPlan
+import com.petpulse.tracker.core.domain.care.CareTaskItem
+import com.petpulse.tracker.core.domain.care.TodayTaskGenerator
 import com.petpulse.tracker.core.model.EpisodeStatus
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodTransition
@@ -19,6 +21,7 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PreventativeRecord
 import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.TaskActionLog
+import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.feature.care.sheets.PreventativeSaveRequest
@@ -61,6 +64,7 @@ data class CareUiState(
     val pausedMainStockEstimate: FoodStockEstimate? = null,
     val previousFoods: List<FoodProfile> = emptyList(),
     val foodLogs: List<TaskActionLog> = emptyList(),
+    val todayMedicationTasks: List<CareTaskItem> = emptyList(),
     val activeTransition: FoodTransition? = null,
     val transitionDayPlan: FoodTransitionDayPlan? = null
 ) {
@@ -69,6 +73,15 @@ data class CareUiState(
 
     fun schedulesForEpisode(episodeUuid: String): List<MedicationSchedule> =
         schedules.filter { it.episodeUuid == episodeUuid }
+
+    fun episodeByUuid(episodeUuid: String?): TreatmentEpisode? {
+        if (episodeUuid == null) return null
+        return activeEpisodes.firstOrNull { it.uuid == episodeUuid }
+            ?: archivedEpisodes.firstOrNull { it.uuid == episodeUuid }
+    }
+
+    fun todayTasksForSchedule(scheduleUuid: String): List<CareTaskItem> =
+        todayMedicationTasks.filter { it.sourceUuid == scheduleUuid }
 }
 
 @HiltViewModel
@@ -132,7 +145,22 @@ class CareViewModel @Inject constructor(
         }
         val activeIds = listOfNotNull(effectiveFood?.uuid, pausedMain?.uuid).toSet()
         val petFoodLogs = if (petUuid != null) {
-            care.logs.filter { !it.isDeleted && it.petUuid == petUuid && it.sourceType == com.petpulse.tracker.core.model.TaskSourceType.FOOD_FEEDING }
+            care.logs.filter { !it.isDeleted && it.petUuid == petUuid && it.sourceType == TaskSourceType.FOOD_FEEDING }
+        } else {
+            emptyList()
+        }
+        val todayMedTasks = if (activePet != null) {
+            TodayTaskGenerator.generateForToday(
+                todayEpochDay = todayEpochDay,
+                nowMillis = System.currentTimeMillis(),
+                zoneId = ZoneId.systemDefault(),
+                pets = listOf(activePet),
+                medicationSchedules = petSchedules,
+                preventatives = emptyList(),
+                foodProfiles = emptyList(),
+                foodTransitions = emptyList(),
+                actionLogs = care.logs.filter { it.petUuid == activePet.uuid }
+            ).allTasks.filter { it.sourceType == TaskSourceType.MEDICATION }
         } else {
             emptyList()
         }
@@ -154,6 +182,7 @@ class CareViewModel @Inject constructor(
             pausedMainStockEstimate = pausedMain?.let { FoodStockEstimator.estimate(it) },
             previousFoods = petFoods.filter { it.uuid !in activeIds },
             foodLogs = petFoodLogs,
+            todayMedicationTasks = todayMedTasks,
             activeTransition = activeTransition,
             transitionDayPlan = activeTransition?.let { FoodTransitionCalculator.planForDate(it, todayEpochDay) }
         )
@@ -175,6 +204,48 @@ class CareViewModel @Inject constructor(
 
     fun saveTreatment(petUuid: String, request: TreatmentSaveRequest, onSaved: () -> Unit) {
         viewModelScope.launch {
+            val editingUuid = request.editingScheduleUuid
+            if (editingUuid != null) {
+                val existing = uiState.value.schedules.firstOrNull { it.uuid == editingUuid }
+                val base = existing?.copy(
+                    episodeUuid = request.existingEpisodeUuid,
+                    medicationName = request.medicationName,
+                    dosageDisplay = request.dosageDisplay,
+                    dosageValue = request.dosageValue,
+                    dosageUnitName = request.dosageUnitName,
+                    route = request.route,
+                    pattern = request.pattern,
+                    timesOfDayMinutes = request.timesOfDayMinutes,
+                    intervalHours = request.intervalHours,
+                    intervalDays = request.intervalDays,
+                    startDateEpochDay = request.startDateEpochDay,
+                    endDateEpochDay = request.endDateEpochDay,
+                    priority = request.priority,
+                    instructions = request.instructions
+                ) ?: MedicationSchedule(
+                    uuid = editingUuid,
+                    petUuid = petUuid,
+                    episodeUuid = request.existingEpisodeUuid,
+                    medicationName = request.medicationName,
+                    dosageDisplay = request.dosageDisplay,
+                    dosageValue = request.dosageValue,
+                    dosageUnitName = request.dosageUnitName,
+                    route = request.route,
+                    pattern = request.pattern,
+                    timesOfDayMinutes = request.timesOfDayMinutes,
+                    intervalHours = request.intervalHours,
+                    intervalDays = request.intervalDays,
+                    startDateEpochDay = request.startDateEpochDay,
+                    endDateEpochDay = request.endDateEpochDay,
+                    priority = request.priority,
+                    instructions = request.instructions,
+                    isActive = true
+                )
+                careRepository.saveMedicationSchedule(base)
+                onSaved()
+                return@launch
+            }
+
             var episodeUuid = request.existingEpisodeUuid
             if (episodeUuid == null && !request.newEpisodeTitle.isNullOrBlank()) {
                 val created = careRepository.saveEpisode(
@@ -212,6 +283,69 @@ class CareViewModel @Inject constructor(
                 )
             )
             onSaved()
+        }
+    }
+
+    fun completeMedicationSchedule(schedule: MedicationSchedule, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val today = LocalDate.now().toEpochDay()
+            val clampedEnd = when {
+                today < schedule.startDateEpochDay -> schedule.startDateEpochDay
+                schedule.endDateEpochDay != null && schedule.endDateEpochDay < today -> schedule.endDateEpochDay
+                else -> today
+            }
+            careRepository.saveMedicationSchedule(
+                schedule.copy(
+                    isActive = false,
+                    endDateEpochDay = clampedEnd
+                )
+            )
+            onDone()
+        }
+    }
+
+    fun splitMedicationSchedule(
+        schedule: MedicationSchedule,
+        parts: List<String>,
+        onDone: (Int) -> Unit
+    ) {
+        if (parts.size < 2) return
+        viewModelScope.launch {
+            // Keep first schedule UUID so existing logs stay attached, create new entries for the rest.
+            careRepository.saveMedicationSchedule(
+                schedule.copy(medicationName = parts.first())
+            )
+            parts.drop(1).forEach { name ->
+                careRepository.saveMedicationSchedule(
+                    schedule.copy(
+                        uuid = UUID.randomUUID().toString(),
+                        medicationName = name,
+                        createdAt = 0L,
+                        updatedAt = 0L
+                    )
+                )
+            }
+            onDone(parts.size)
+        }
+    }
+
+    fun markMedicationTaskCompleted(task: CareTaskItem, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            careRepository.markTaskCompleted(
+                petUuid = task.petUuid,
+                occurrenceKey = task.occurrenceKey,
+                sourceType = task.sourceType,
+                sourceUuid = task.sourceUuid,
+                scheduledAt = task.scheduledAtMillis
+            )
+            onDone()
+        }
+    }
+
+    fun undoMedicationTaskAction(occurrenceKey: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            careRepository.undoTaskAction(occurrenceKey)
+            onDone()
         }
     }
 

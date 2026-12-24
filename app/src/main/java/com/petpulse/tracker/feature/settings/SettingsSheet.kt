@@ -135,6 +135,7 @@ fun SettingsSheet(
     onOpenAccountClick: () -> Unit = {},
     onExportBackupClick: () -> Unit = {},
     onImportBackupClick: () -> Unit = {},
+    onExactAlarmGranted: () -> Unit = {},
     onOpenShowcase: () -> Unit
 ) {
     BackHandler(enabled = visible) {
@@ -160,6 +161,7 @@ fun SettingsSheet(
         var pickingQuietEnd by remember(visible) { mutableStateOf(false) }
         var showResetDialogStep1 by remember(visible) { mutableStateOf(false) }
         var showResetDialogStep2 by remember(visible) { mutableStateOf(false) }
+        var showExactAlarmHelpDialog by remember(visible) { mutableStateOf(false) }
 
         var notificationsGranted by remember(visible) {
             mutableStateOf(isNotificationsGranted(context))
@@ -178,7 +180,12 @@ fun SettingsSheet(
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     notificationsGranted = isNotificationsGranted(context)
-                    exactAlarmsGranted = isExactAlarmGranted(context)
+                    val nowExact = isExactAlarmGranted(context)
+                    val wasExact = exactAlarmsGranted
+                    exactAlarmsGranted = nowExact
+                    if (!wasExact && nowExact) {
+                        onExactAlarmGranted()
+                    }
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -335,7 +342,7 @@ fun SettingsSheet(
                     SettingsSection(title = "Синхронизация") {
                         GlassSwitchRow(
                             title = "Автосинхронизация",
-                            subtitle = "Отправлять изменения в фоне при активном Premium",
+                            subtitle = "Мгновенная отправка изменений и автообновление с партнёром при открытом приложении",
                             checked = preferences.autoSyncEnabled,
                             onCheckedChange = {
                                 haptics.tick()
@@ -415,63 +422,105 @@ fun SettingsSheet(
 
                         // SCHEDULE_EXACT_ALARM (API 31+)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(PetPulseRadii.Medium))
                                     .background(colors.secondarySurface)
                                     .padding(horizontal = 14.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Alarm,
-                                        contentDescription = null,
-                                        tint = if (exactAlarmsGranted) colors.primary else colors.honeyText,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "Точные будильники",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.textPrimary
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Alarm,
+                                            contentDescription = null,
+                                            tint = if (exactAlarmsGranted) colors.primary else colors.honeyText,
+                                            modifier = Modifier.size(20.dp)
                                         )
+                                        Column {
+                                            Text(
+                                                text = "Точные будильники",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.textPrimary
+                                            )
+                                            Text(
+                                                text = if (exactAlarmsGranted) "Включены (минута в минуту)" else "Отключены (возможна задержка)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (exactAlarmsGranted) colors.primary else colors.honeyText
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .background(
+                                                if (exactAlarmsGranted) colors.canvas.copy(alpha = 0.6f)
+                                                else colors.honeyBg
+                                            )
+                                            .clickable {
+                                                haptics.tick()
+                                                if (!openExactAlarmSettings(context)) {
+                                                    showExactAlarmHelpDialog = true
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
                                         Text(
-                                            text = if (exactAlarmsGranted) "Включены (минута в минуту)" else "Отключены (возможна задержка)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (exactAlarmsGranted) colors.primary else colors.honeyText
+                                            text = if (exactAlarmsGranted) "Настройки" else "Включить",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (exactAlarmsGranted) colors.textSecondary else colors.honeyText
                                         )
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                        .background(
-                                            if (exactAlarmsGranted) colors.canvas.copy(alpha = 0.6f)
-                                            else colors.honeyBg
-                                        )
-                                        .clickable {
-                                            haptics.tick()
-                                            runCatching {
-                                                val intent = Intent(
-                                                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                                    Uri.parse("package:${context.packageName}")
-                                                )
-                                                context.startActivity(intent)
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
+                                if (!exactAlarmsGranted) {
                                     Text(
-                                        text = if (exactAlarmsGranted) "Настройки" else "Включить",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (exactAlarmsGranted) colors.textSecondary else colors.honeyText
+                                        text = "Если система не даёт включить переключатель, откройте «Инструкция» — на Android\u00A013+ для APK иногда нужно разрешить ограниченные настройки.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
                                     )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                                .background(colors.canvas.copy(alpha = 0.65f))
+                                                .clickable {
+                                                    haptics.tick()
+                                                    openAppDetailsSettings(context)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = "О приложении",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.textPrimary
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                                .background(colors.canvas.copy(alpha = 0.65f))
+                                                .clickable {
+                                                    haptics.tick()
+                                                    showExactAlarmHelpDialog = true
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = "Инструкция",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.primary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -878,6 +927,35 @@ fun SettingsSheet(
             )
         }
 
+        if (showExactAlarmHelpDialog) {
+            AlertDialog(
+                onDismissRequest = { showExactAlarmHelpDialog = false },
+                title = { Text("Как включить точные будильники") },
+                text = {
+                    Text(
+                        "1. Откройте «Настройки» → «Приложения» → «PetPulse».\n" +
+                            "2. Если переключатель «Будильники и напоминания» неактивен (Android\u00A013+ для APK), нажмите ⋮ в правом верхнем углу экрана «О приложении» → «Разрешить ограниченные настройки».\n" +
+                            "3. Затем вернитесь и включите «Будильники и напоминания» (на некоторых прошивках также помогает отключить экономию заряда для PetPulse)."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showExactAlarmHelpDialog = false
+                            openAppDetailsSettings(context)
+                        }
+                    ) {
+                        Text("Открыть настройки", color = colors.primary)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExactAlarmHelpDialog = false }) {
+                        Text("Закрыть")
+                    }
+                }
+            )
+        }
+
         if (showResetDialogStep2) {
             AlertDialog(
                 onDismissRequest = { showResetDialogStep2 = false },
@@ -1065,7 +1143,37 @@ private fun openAppNotificationSettings(context: Context) {
     runCatching {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+        context.startActivity(intent)
+    }.onFailure {
+        openAppDetailsSettings(context)
+    }
+}
+
+private fun openExactAlarmSettings(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val packageUri = Uri.parse("package:${context.packageName}")
+    val candidates = listOf(
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+    for (intent in candidates) {
+        val opened = runCatching {
+            context.startActivity(intent)
+        }.isSuccess
+        if (opened) return true
+    }
+    return false
+}
+
+private fun openAppDetailsSettings(context: Context) {
+    runCatching {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }
 }

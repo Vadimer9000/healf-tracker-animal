@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
@@ -49,8 +48,10 @@ import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
+import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.PrecisionRulerPicker
 import com.petpulse.tracker.core.ui.components.RulerPickerLogic
 import com.petpulse.tracker.core.ui.components.WheelTimePickerSheet
@@ -58,6 +59,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun AddWeightSheet(
@@ -75,6 +77,7 @@ fun AddWeightSheet(
     val sessionKey = "${pet.uuid}_$visible"
     val preset = remember(pet.species) { SpeciesPresets.forSpecies(pet.species) }
     val rulerConfig = remember(preset, pet.weightUnit) { preset.weightConfigFor(pet.weightUnit) }
+    val decimals = if (rulerConfig.unit == WeightUnit.GRAMS) 0 else if (rulerConfig.step == 0.05f) 2 else 1
     val latestGrams = remember(weightHistory, pet.latestWeightGrams) {
         weightHistory.firstOrNull { !it.isDeleted }?.weightGrams ?: pet.latestWeightGrams
     }
@@ -85,17 +88,71 @@ fun AddWeightSheet(
     }
 
     var weightInUnit by remember(visible, sessionKey) { mutableFloatStateOf(initialWeightInUnit) }
+    var isEditingWeightText by remember(visible, sessionKey) { mutableStateOf(false) }
+    var draftWeightText by remember(visible, sessionKey) { mutableStateOf("") }
+    var pendingDraftWeight by remember(visible, sessionKey) { mutableStateOf<Float?>(null) }
     var note by remember(visible, sessionKey) { mutableStateOf("") }
     var selectedDate by remember(visible, sessionKey) { mutableStateOf(LocalDate.now()) }
     var selectedTime by remember(visible, sessionKey) { mutableStateOf(LocalTime.now()) }
     var isNow by remember(visible, sessionKey) { mutableStateOf(true) }
     var showCalendar by remember(visible, sessionKey) { mutableStateOf(false) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
+    var showDiscardDialog by remember(visible, sessionKey) { mutableStateOf(false) }
+    var inputValidationError by remember(visible, sessionKey) { mutableStateOf<String?>(null) }
 
-    val candidateGrams = WeightFormatter.toGrams(weightInUnit, rulerConfig.unit)
+    // Effective weight includes unconfirmed manual input so users never lose typed values.
+    val effectiveWeightInUnit = if (isEditingWeightText && pendingDraftWeight != null) {
+        pendingDraftWeight!!
+    } else {
+        weightInUnit
+    }
+    val candidateGrams = WeightFormatter.toGrams(effectiveWeightInUnit, rulerConfig.unit)
     val recordedAt = remember(selectedDate, selectedTime, isNow) {
         if (isNow) System.currentTimeMillis()
         else localDateTimeToEpochMillis(LocalDateTime.of(selectedDate, selectedTime))
+    }
+
+    val isDirty = remember(
+        effectiveWeightInUnit,
+        initialWeightInUnit,
+        rulerConfig.step,
+        isEditingWeightText,
+        draftWeightText,
+        note,
+        isNow
+    ) {
+        val weightChanged = abs(effectiveWeightInUnit - initialWeightInUnit) > (rulerConfig.step * 0.4f)
+        val initialFormatted = RulerPickerLogic.formatValue(initialWeightInUnit, rulerConfig.step, "", decimals)
+        val typedChanged = isEditingWeightText && draftWeightText.trim().isNotEmpty() &&
+            draftWeightText.trim().replace(',', '.') != initialFormatted.replace(',', '.')
+        weightChanged || typedChanged || note.isNotBlank() || !isNow
+    }
+
+    val performSave: () -> Unit = {
+        if (isEditingWeightText && draftWeightText.isNotBlank() && pendingDraftWeight == null) {
+            haptics.warning()
+            inputValidationError = "Введите корректное число веса"
+        } else {
+            inputValidationError = null
+            haptics.confirm()
+            val finalTimestamp = if (isNow) {
+                System.currentTimeMillis()
+            } else {
+                localDateTimeToEpochMillis(LocalDateTime.of(selectedDate, selectedTime))
+            }
+            val finalGrams = WeightFormatter.toGrams(effectiveWeightInUnit, rulerConfig.unit)
+            showDiscardDialog = false
+            onSave(finalGrams, finalTimestamp, note.trim().takeIf { it.isNotEmpty() })
+        }
+    }
+
+    val requestDismiss: () -> Unit = {
+        if (isDirty) {
+            haptics.tick()
+            showDiscardDialog = true
+        } else {
+            onDismiss()
+        }
     }
 
     val previewAnalysis = remember(weightHistory, candidateGrams, recordedAt, preset, pet.customWeightDropPercent) {
@@ -117,8 +174,13 @@ fun AddWeightSheet(
         if (minNormal < maxNormal) minNormal..maxNormal else rulerConfig.min..rulerConfig.max
     }
 
+    val formattedEffectiveWeight = remember(effectiveWeightInUnit, rulerConfig, decimals) {
+        RulerPickerLogic.formatValue(effectiveWeightInUnit, rulerConfig.step, "", decimals) +
+            "\u00A0" + rulerConfig.unit.symbolRu
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        GlassBottomSheet(visible = visible, onDismiss = onDismiss) {
+        GlassBottomSheet(visible = visible, onDismiss = requestDismiss) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -131,7 +193,7 @@ fun AddWeightSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Новый замер веса",
                             style = MaterialTheme.typography.titleLarge,
@@ -148,7 +210,7 @@ fun AddWeightSheet(
                             .size(36.dp)
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
                             .background(colors.secondarySurface)
-                            .clickable(onClick = onDismiss),
+                            .clickable(onClick = requestDismiss),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -168,11 +230,30 @@ fun AddWeightSheet(
                     step = rulerConfig.step,
                     unit = rulerConfig.unit.symbolRu,
                     normalRange = normalRange,
-                    onValueChange = { weightInUnit = it },
+                    onValueChange = {
+                        weightInUnit = it
+                        inputValidationError = null
+                    },
                     majorEvery = 10,
                     cautionMargin = (normalRange.endInclusive - normalRange.start) * 0.25f,
-                    decimals = if (rulerConfig.unit == WeightUnit.GRAMS) 0 else if (rulerConfig.step == 0.05f) 2 else 1
+                    decimals = decimals,
+                    onDraftStateChange = { editing, raw, snapped ->
+                        isEditingWeightText = editing
+                        draftWeightText = raw
+                        pendingDraftWeight = snapped
+                        if (snapped != null || !editing) {
+                            inputValidationError = null
+                        }
+                    }
                 )
+
+                if (inputValidationError != null) {
+                    Text(
+                        text = inputValidationError!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.terracotta
+                    )
+                }
 
                 // Real-time delta & alert preview
                 val deltaGrams = previewAnalysis.deltaGrams
@@ -223,13 +304,13 @@ fun AddWeightSheet(
                             )
                             if (previewAnalysis.status == WeightTrendStatus.ALERT_DROP) {
                                 Text(
-                                    text = "Тревога: снижение на ${String.format(Locale.US, "%.1f", previewAnalysis.dropFromPeakPercent)}% от пика за ${previewAnalysis.windowDays} дн",
+                                    text = "Тревога: снижение на ${String.format(Locale.US, "%.1f", previewAnalysis.dropFromPeakPercent)}%\u00A0от пика за ${previewAnalysis.windowDays}\u00A0дн.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = chipText
                                 )
                             } else if (previewAnalysis.status == WeightTrendStatus.WATCH_DROP) {
                                 Text(
-                                    text = "Внимание: снижение на ${String.format(Locale.US, "%.1f", previewAnalysis.dropFromPeakPercent)}% за ${previewAnalysis.windowDays} дн",
+                                    text = "Внимание: снижение на ${String.format(Locale.US, "%.1f", previewAnalysis.dropFromPeakPercent)}%\u00A0за ${previewAnalysis.windowDays}\u00A0дн.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = chipText
                                 )
@@ -265,16 +346,71 @@ fun AddWeightSheet(
 
                 GlassPrimaryButton(
                     text = "Сохранить",
-                    onClick = {
-                        haptics.confirm()
-                        val finalTimestamp = if (isNow) {
-                            System.currentTimeMillis()
-                        } else {
-                            localDateTimeToEpochMillis(LocalDateTime.of(selectedDate, selectedTime))
-                        }
-                        onSave(candidateGrams, finalTimestamp, note.trim().takeIf { it.isNotEmpty() })
-                    }
+                    onClick = performSave
                 )
+            }
+        }
+
+        GlassBottomSheet(
+            visible = showDiscardDialog,
+            onDismiss = { showDiscardDialog = false }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Save,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = "Сохранить вес?",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                }
+                Text(
+                    text = "Вы изменили замер ($formattedEffectiveWeight). Сохранить его перед выходом?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+                GlassPrimaryButton(
+                    text = "Сохранить ($formattedEffectiveWeight)",
+                    onClick = performSave
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassSecondaryButton(
+                        text = "Вернуться",
+                        onClick = { showDiscardDialog = false },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassDestructiveTextButton(
+                        text = "Не сохранять",
+                        onClick = {
+                            haptics.tick()
+                            showDiscardDialog = false
+                            onDismiss()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 

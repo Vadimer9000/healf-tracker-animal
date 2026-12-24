@@ -59,7 +59,7 @@ class BackgroundSyncWorker(
             wifiOnly: Boolean = false,
             replaceExisting: Boolean = false
         ) {
-            val request = PeriodicWorkRequestBuilder<BackgroundSyncWorker>(30, TimeUnit.MINUTES)
+            val request = PeriodicWorkRequestBuilder<BackgroundSyncWorker>(15, TimeUnit.MINUTES)
                 .setConstraints(networkConstraints(wifiOnly))
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(

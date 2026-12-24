@@ -1,6 +1,9 @@
 package com.petpulse.tracker.core.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.petpulse.tracker.core.database.SyncAndAiDao
 import com.petpulse.tracker.core.network.api.AccountSessionStore
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
@@ -9,9 +12,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -19,20 +25,45 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Watches PENDING_UPLOAD rows across all 17 synced tables and schedules debounced
- * immediate delta-sync via WorkManager, respecting user auto-sync and Wi-Fi-only settings.
+ * Coordinates fast bidirectional partner sync:
+ * 1. Debounced immediate push on local Room changes (800ms) directly in foreground via SyncEngine.
+ * 2. Lightweight foreground delta-polling every 15s while the app is visible, with backoff on errors.
+ * 3. Instant sync when returning to foreground or regaining network connectivity.
+ * 4. Background WorkManager flush on stop + 15-minute periodic fallback.
  */
 @Singleton
 class AutoSyncScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val syncAndAiDao: SyncAndAiDao,
+    private val syncEngine: SyncEngine,
     private val sessionStore: AccountSessionStore,
     private val preferencesRepository: UserPreferencesRepository
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
+    private val isForeground = AtomicBoolean(false)
+    private val networkCallbackRegistered = AtomicBoolean(false)
     private var observerJob: Job? = null
+    private var pollingJob: Job? = null
     private val lastForegroundTriggerAt = AtomicLong(0L)
+    private val lastNetworkSyncAt = AtomicLong(0L)
+
+    private val connectivityManager: ConnectivityManager? by lazy {
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (!isForeground.get()) return
+            val now = System.currentTimeMillis()
+            val prev = lastNetworkSyncAt.get()
+            if (now - prev < NETWORK_RESUME_COOLDOWN_MS) return
+            if (!lastNetworkSyncAt.compareAndSet(prev, now)) return
+            scope.launch {
+                runDirectOrEnqueue()
+            }
+        }
+    }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun startObserving() {
@@ -43,27 +74,55 @@ class AutoSyncScheduler @Inject constructor(
                 .filter { it > 0 }
                 .debounce(LOCAL_CHANGE_DEBOUNCE_MS)
                 .collect {
-                    triggerIfAllowed()
+                    if (isForeground.get()) {
+                        runDirectOrEnqueue()
+                    } else {
+                        triggerWorkManagerIfAllowed()
+                    }
                 }
         }
     }
 
     fun onAppForeground() {
         startObserving()
+        isForeground.set(true)
+        registerNetworkCallbackIfNeeded()
+        startForegroundPolling()
+
         val now = System.currentTimeMillis()
         val prev = lastForegroundTriggerAt.get()
         if (now - prev < FOREGROUND_COOLDOWN_MS) return
         if (!lastForegroundTriggerAt.compareAndSet(prev, now)) return
 
         scope.launch {
-            triggerIfAllowed()
+            runDirectOrEnqueue()
+        }
+    }
+
+    fun onAppBackground() {
+        isForeground.set(false)
+        pollingJob?.cancel()
+        pollingJob = null
+        unregisterNetworkCallbackIfNeeded()
+
+        scope.launch {
+            val pendingCount = runCatching {
+                syncAndAiDao.observePendingUploadCount().first()
+            }.getOrDefault(0)
+            if (pendingCount > 0) {
+                triggerWorkManagerIfAllowed()
+            }
         }
     }
 
     fun notifyLocalChange() {
         startObserving()
         scope.launch {
-            triggerIfAllowed()
+            if (isForeground.get()) {
+                runDirectOrEnqueue()
+            } else {
+                triggerWorkManagerIfAllowed()
+            }
         }
     }
 
@@ -77,13 +136,79 @@ class AutoSyncScheduler @Inject constructor(
                     wifiOnly = prefs.autoSyncWifiOnly,
                     replaceExisting = true
                 )
+                if (isForeground.get()) {
+                    startForegroundPolling()
+                    runDirectOrEnqueue()
+                }
             } else {
+                pollingJob?.cancel()
+                pollingJob = null
                 BackgroundSyncWorker.cancelPeriodicSync(context)
             }
         }
     }
 
-    private suspend fun triggerIfAllowed() {
+    private fun startForegroundPolling() {
+        if (pollingJob?.isActive == true) return
+        pollingJob = scope.launch {
+            var currentDelayMs = FOREGROUND_POLL_INTERVAL_MS
+            while (isActive && isForeground.get()) {
+                delay(currentDelayMs)
+                if (!isActive || !isForeground.get()) break
+
+                val session = sessionStore.current()
+                val prefs = preferencesRepository.current()
+                if (!session.canUseCloudFeatures || !prefs.autoSyncEnabled) {
+                    currentDelayMs = FOREGROUND_POLL_INTERVAL_MS
+                    continue
+                }
+                if (!isNetworkAllowed(prefs.autoSyncWifiOnly)) {
+                    currentDelayMs = FOREGROUND_POLL_INTERVAL_MS
+                    continue
+                }
+
+                when (val outcome = syncEngine.syncNow()) {
+                    is SyncOutcome.Success -> currentDelayMs = FOREGROUND_POLL_INTERVAL_MS
+                    is SyncOutcome.Skipped -> currentDelayMs = FOREGROUND_POLL_INTERVAL_MS
+                    is SyncOutcome.PremiumRequired -> {
+                        BackgroundSyncWorker.cancelPeriodicSync(context)
+                        currentDelayMs = MAX_POLL_BACKOFF_MS
+                    }
+                    is SyncOutcome.Error -> {
+                        currentDelayMs = if (outcome.isTokenRevoked) {
+                            MAX_POLL_BACKOFF_MS
+                        } else {
+                            (currentDelayMs * 2L).coerceAtMost(MAX_POLL_BACKOFF_MS)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runDirectOrEnqueue() {
+        val session = sessionStore.current()
+        if (!session.canUseCloudFeatures) return
+        val prefs = preferencesRepository.current()
+        if (!prefs.autoSyncEnabled) {
+            BackgroundSyncWorker.cancelPeriodicSync(context)
+            return
+        }
+        BackgroundSyncWorker.schedulePeriodicSync(context, wifiOnly = prefs.autoSyncWifiOnly)
+
+        if (!isNetworkAllowed(prefs.autoSyncWifiOnly)) {
+            BackgroundSyncWorker.triggerImmediateSync(context, wifiOnly = prefs.autoSyncWifiOnly)
+            return
+        }
+
+        val outcome = syncEngine.syncNow()
+        if (outcome is SyncOutcome.Error && !outcome.isTokenRevoked) {
+            // Queue WorkManager retry so pending edits still upload after connectivity returns.
+            BackgroundSyncWorker.triggerImmediateSync(context, wifiOnly = prefs.autoSyncWifiOnly)
+        }
+    }
+
+    private suspend fun triggerWorkManagerIfAllowed() {
         val session = sessionStore.current()
         if (!session.canUseCloudFeatures) return
         val prefs = preferencesRepository.current()
@@ -95,8 +220,39 @@ class AutoSyncScheduler @Inject constructor(
         BackgroundSyncWorker.triggerImmediateSync(context, wifiOnly = prefs.autoSyncWifiOnly)
     }
 
+    private fun isNetworkAllowed(wifiOnly: Boolean): Boolean {
+        val cm = connectivityManager ?: return true
+        return runCatching {
+            val active = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            if (!hasInternet) return@runCatching false
+            if (!wifiOnly) true
+            else !cm.isActiveNetworkMetered
+        }.getOrDefault(true)
+    }
+
+    private fun registerNetworkCallbackIfNeeded() {
+        if (!networkCallbackRegistered.compareAndSet(false, true)) return
+        runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+        }.onFailure {
+            networkCallbackRegistered.set(false)
+        }
+    }
+
+    private fun unregisterNetworkCallbackIfNeeded() {
+        if (!networkCallbackRegistered.compareAndSet(true, false)) return
+        runCatching {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        }
+    }
+
     companion object {
-        private const val LOCAL_CHANGE_DEBOUNCE_MS = 3_500L
-        private const val FOREGROUND_COOLDOWN_MS = 60_000L
+        private const val LOCAL_CHANGE_DEBOUNCE_MS = 800L
+        private const val FOREGROUND_COOLDOWN_MS = 5_000L
+        private const val FOREGROUND_POLL_INTERVAL_MS = 15_000L
+        private const val MAX_POLL_BACKOFF_MS = 120_000L
+        private const val NETWORK_RESUME_COOLDOWN_MS = 3_000L
     }
 }
