@@ -30,6 +30,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -679,9 +680,10 @@ private fun DialogConversationView(
     var editingTarget by remember { mutableStateOf<Pair<AiChatMessage, ProposedChatActionDto>?>(null) }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+    LaunchedEffect(state.messages.size, state.isSending) {
+        val lastIdx = state.messages.lastIndex + if (state.isSending) 1 else 0
+        if (lastIdx >= 0) {
+            runCatching { listState.animateScrollToItem(lastIdx) }
         }
     }
 
@@ -710,6 +712,15 @@ private fun DialogConversationView(
     val latestIsRecording by rememberUpdatedState(state.isRecording)
     val latestIsLocked by rememberUpdatedState(state.isRecordingLocked)
     val latestIsSending by rememberUpdatedState(state.isSending)
+    val latestCanSendTextOrFiles by rememberUpdatedState(
+        draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()
+    )
+    val latestDraftText by rememberUpdatedState(draftText)
+    val latestStartRecording by rememberUpdatedState(onStartRecording)
+    val latestLockRecording by rememberUpdatedState(onLockRecording)
+    val latestCancelRecording by rememberUpdatedState(onCancelRecording)
+    val latestStopAndSend by rememberUpdatedState(onStopAndSendRecording)
+    val latestSendText by rememberUpdatedState(onSendText)
 
     LaunchedEffect(state.isRecording) {
         if (!state.isRecording) {
@@ -918,281 +929,304 @@ private fun DialogConversationView(
                 tintColor = colors.glassSurfaceFallback,
                 borderColor = colors.glassBorder
             ) {
-                AnimatedContent(
-                    targetState = state.isRecording,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + expandVertically()) togetherWith
-                            (fadeOut(tween(140)) + shrinkVertically())
-                    },
-                    label = "composerMode"
-                ) { recording ->
-                    if (recording) {
-                        val pulseTransition = rememberInfiniteTransition(label = "recPulse")
-                        val dotAlpha by pulseTransition.animateFloat(
-                            initialValue = 1f,
-                            targetValue = 0.22f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(600, easing = FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "recDotAlpha"
-                        )
-                        val ringScale by pulseTransition.animateFloat(
-                            initialValue = 1f,
-                            targetValue = 1.55f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(900, easing = FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Restart
-                            ),
-                            label = "recRingScale"
-                        )
-                        val ringAlpha by pulseTransition.animateFloat(
-                            initialValue = 0.55f,
-                            targetValue = 0f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(900, easing = FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Restart
-                            ),
-                            label = "recRingAlpha"
-                        )
-                        val ampScale = 1f + state.recordingAmplitude * 0.26f
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            // Blinking dot + elapsed timer
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .alpha(dotAlpha)
-                                    .clip(CircleShape)
-                                    .background(colors.terracotta)
-                            )
-                            Text(
-                                text = formatDurationMmSs(state.recordingElapsedMs),
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = colors.textPrimary
-                            )
-
-                            // Live audio waveform bars reacting to mic amplitude
-                            VoiceWaveformVisualizer(
-                                levels = state.recordingLevels,
-                                color = colors.terracotta,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(28.dp)
-                                    .padding(horizontal = 4.dp)
-                                    .offset { IntOffset((micDragOffsetX * 0.25f).coerceAtMost(0f).roundToInt(), 0) }
-                            )
-
-                            if (state.isRecordingLocked) {
-                                Text(
-                                    text = "Отмена",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.textSecondary,
-                                    modifier = Modifier
-                                        .clickable {
-                                            haptics.warning()
-                                            onCancelRecording()
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Left/middle content swaps smoothly WITHOUT unmounting the right mic/send button
+                    Box(modifier = Modifier.weight(1f)) {
+                        AnimatedContent(
+                            targetState = state.isRecording,
+                            transitionSpec = {
+                                (fadeIn(tween(170)) + slideInVertically { it / 4 }) togetherWith
+                                    fadeOut(tween(130))
+                            },
+                            label = "composerLeftContent"
+                        ) { recording ->
+                            if (recording) {
+                                val pulseTransition = rememberInfiniteTransition(label = "recPulse")
+                                val dotAlpha by pulseTransition.animateFloat(
+                                    initialValue = 1f,
+                                    targetValue = 0.22f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(600, easing = FastOutSlowInEasing),
+                                        repeatMode = RepeatMode.Reverse
+                                    ),
+                                    label = "recDotAlpha"
                                 )
-                            } else {
+
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .alpha((1f + micDragOffsetX / cancelThresholdPx).coerceIn(0.35f, 1f))
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowLeft,
-                                        contentDescription = null,
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(16.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .alpha(dotAlpha)
+                                            .clip(CircleShape)
+                                            .background(colors.terracotta)
                                     )
                                     Text(
-                                        text = "Отмена",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary
+                                        text = formatDurationMmSs(state.recordingElapsedMs),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = colors.textPrimary
                                     )
-                                }
-                            }
 
-                            // Pulsing record / send circle
-                            Box(
-                                modifier = Modifier.size(46.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .scale(ringScale)
-                                        .alpha(ringAlpha)
-                                        .clip(CircleShape)
-                                        .background(colors.terracotta)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .scale(ampScale)
-                                        .clip(CircleShape)
-                                        .background(if (state.isRecordingLocked) colors.primary else colors.terracotta)
-                                        .clickable(enabled = state.isRecordingLocked) {
-                                            haptics.confirm()
-                                            onStopAndSendRecording()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.isRecordingLocked) Icons.Rounded.Send else Icons.Rounded.Mic,
-                                        contentDescription = "Отправить голосовое",
-                                        tint = if (state.isRecordingLocked) colors.onPrimary else colors.onTerracotta,
-                                        modifier = Modifier.size(19.dp)
+                                    VoiceWaveformVisualizer(
+                                        levels = state.recordingLevels,
+                                        color = colors.terracotta,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(28.dp)
+                                            .padding(horizontal = 4.dp)
+                                            .offset {
+                                                IntOffset(
+                                                    (micDragOffsetX * 0.25f).coerceAtMost(0f).roundToInt(),
+                                                    0
+                                                )
+                                            }
                                     )
+
+                                    if (state.isRecordingLocked) {
+                                        Text(
+                                            text = "Отмена",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.textSecondary,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    haptics.warning()
+                                                    onCancelRecording()
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.alpha(
+                                                (1f + micDragOffsetX / cancelThresholdPx).coerceIn(0.35f, 1f)
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowLeft,
+                                                contentDescription = null,
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Отмена",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.secondarySurface)
+                                            .clickable {
+                                                haptics.tick()
+                                                showAttachMenu = !showAttachMenu
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AttachFile,
+                                            contentDescription = "Прикрепить",
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                            .background(colors.secondarySurface)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        if (draftText.isEmpty()) {
+                                            Text(
+                                                text = "Сообщение или правка...",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.textSecondary.copy(alpha = 0.7f)
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = draftText,
+                                            onValueChange = { draftText = it },
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                                            maxLines = 4,
+                                            cursorBrush = SolidColor(colors.primary),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.secondarySurface)
-                                    .clickable {
-                                        haptics.tick()
-                                        showAttachMenu = !showAttachMenu
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AttachFile,
-                                    contentDescription = "Прикрепить",
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                    }
 
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                    .background(colors.secondarySurface)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                if (draftText.isEmpty()) {
-                                    Text(
-                                        text = "Сообщение или правка...",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.textSecondary.copy(alpha = 0.7f)
-                                    )
-                                }
-                                BasicTextField(
-                                    value = draftText,
-                                    onValueChange = { draftText = it },
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
-                                    maxLines = 4,
-                                    cursorBrush = SolidColor(colors.primary),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                    // PERSISTENT action button — stays mounted across recording state changes
+                    // so slide-up-to-lock and slide-left-to-cancel gestures NEVER cancel mid-drag!
+                    val isRecUnlocked = state.isRecording && !state.isRecordingLocked
+                    val pulseTransition = rememberInfiniteTransition(label = "micPulse")
+                    val ringScale by pulseTransition.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 1.55f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(900, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "micRingScale"
+                    )
+                    val ringAlpha by pulseTransition.animateFloat(
+                        initialValue = 0.50f,
+                        targetValue = 0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(900, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "micRingAlpha"
+                    )
+                    val animatedAmpScale by animateFloatAsState(
+                        targetValue = if (state.isRecording) 1f + state.recordingAmplitude * 0.24f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "micAmpScale"
+                    )
+                    val btnBg = if (isRecUnlocked) colors.terracotta else colors.primary
+                    val btnFg = if (isRecUnlocked) colors.onTerracotta else colors.onPrimary
+                    val showSendIcon = (draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()) || state.isRecordingLocked
 
-                            val canSendTextOrFiles = draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primary)
-                                    .then(
-                                        if (canSendTextOrFiles) {
-                                            Modifier.clickable(enabled = !state.isSending) {
-                                                haptics.confirm()
-                                                val toSend = draftText
-                                                draftText = ""
-                                                showAttachMenu = false
-                                                onSendText(toSend)
-                                            }
-                                        } else {
-                                            Modifier.pointerInput(Unit) {
-                                                awaitEachGesture {
-                                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                                    if (latestIsSending) return@awaitEachGesture
-                                                    val granted = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.RECORD_AUDIO
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (!granted) {
-                                                        audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                        return@awaitEachGesture
-                                                    }
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (latestIsSending) return@awaitEachGesture
 
-                                                    val downTime = System.currentTimeMillis()
-                                                    micDragOffsetX = 0f
-                                                    micDragOffsetY = 0f
-                                                    haptics.confirm()
-                                                    onStartRecording(false)
-
-                                                    var cancelled = false
-                                                    var locked = false
-                                                    while (true) {
-                                                        val event = awaitPointerEvent()
-                                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                                        if (change == null || !change.pressed) break
-                                                        val dx = change.position.x - down.position.x
-                                                        val dy = change.position.y - down.position.y
-                                                        micDragOffsetX = dx
-                                                        micDragOffsetY = dy
-                                                        if (dx < -cancelThresholdPx) {
-                                                            cancelled = true
-                                                            haptics.warning()
-                                                            onCancelRecording()
-                                                            break
-                                                        }
-                                                        if (dy < -lockThresholdPx) {
-                                                            locked = true
-                                                            haptics.confirm()
-                                                            onLockRecording()
-                                                            break
-                                                        }
-                                                    }
-
-                                                    if (!cancelled && !locked && latestIsRecording && !latestIsLocked) {
-                                                        val heldMs = System.currentTimeMillis() - downTime
-                                                        if (heldMs < 350L) {
-                                                            // Quick tap locks recording hands-free!
-                                                            onLockRecording()
-                                                        } else {
-                                                            haptics.confirm()
-                                                            onStopAndSendRecording()
-                                                        }
-                                                    }
-                                                    micDragOffsetX = 0f
-                                                    micDragOffsetY = 0f
-                                                }
-                                            }
+                                    // Mode 1: locked recording -> tap sends voice immediately
+                                    if (latestIsRecording && latestIsLocked) {
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null) {
+                                            up.consume()
+                                            haptics.confirm()
+                                            latestStopAndSend()
                                         }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (canSendTextOrFiles) Icons.Rounded.Send else Icons.Rounded.Mic,
-                                    contentDescription = if (canSendTextOrFiles) "Отправить" else "Удерживайте для записи",
-                                    tint = colors.onPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                                        return@awaitEachGesture
+                                    }
+
+                                    // Mode 2: text/files ready -> tap sends message
+                                    if (latestCanSendTextOrFiles && !latestIsRecording) {
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null) {
+                                            up.consume()
+                                            haptics.confirm()
+                                            val toSend = latestDraftText
+                                            draftText = ""
+                                            showAttachMenu = false
+                                            latestSendText(toSend)
+                                        }
+                                        return@awaitEachGesture
+                                    }
+
+                                    // Mode 3: mic hold / tap-to-lock / slide-up-to-lock / slide-left-to-cancel
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!granted) {
+                                        audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        return@awaitEachGesture
+                                    }
+
+                                    val downTime = System.currentTimeMillis()
+                                    micDragOffsetX = 0f
+                                    micDragOffsetY = 0f
+                                    haptics.confirm()
+                                    latestStartRecording(false)
+
+                                    var cancelled = false
+                                    var locked = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || !change.pressed) break
+                                        change.consume()
+                                        val dx = change.position.x - down.position.x
+                                        val dy = change.position.y - down.position.y
+                                        micDragOffsetX = dx
+                                        micDragOffsetY = dy
+                                        if (dx < -cancelThresholdPx) {
+                                            cancelled = true
+                                            haptics.warning()
+                                            latestCancelRecording()
+                                            break
+                                        }
+                                        if (dy < -lockThresholdPx) {
+                                            locked = true
+                                            haptics.confirm()
+                                            latestLockRecording()
+                                            break
+                                        }
+                                    }
+
+                                    if (!cancelled && !locked && latestIsRecording && !latestIsLocked) {
+                                        val heldMs = System.currentTimeMillis() - downTime
+                                        if (heldMs < 350L) {
+                                            latestLockRecording()
+                                        } else {
+                                            haptics.confirm()
+                                            latestStopAndSend()
+                                        }
+                                    }
+                                    micDragOffsetX = 0f
+                                    micDragOffsetY = 0f
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (state.isRecording) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .scale(ringScale)
+                                    .alpha(ringAlpha)
+                                    .clip(CircleShape)
+                                    .background(btnBg)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .scale(animatedAmpScale)
+                                .clip(CircleShape)
+                                .background(btnBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (showSendIcon) Icons.Rounded.Send else Icons.Rounded.Mic,
+                                contentDescription = if (showSendIcon) "Отправить" else "Удерживайте для записи",
+                                tint = btnFg,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                 }

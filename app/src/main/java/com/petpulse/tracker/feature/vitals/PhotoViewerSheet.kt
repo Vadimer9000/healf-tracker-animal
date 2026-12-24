@@ -56,10 +56,19 @@ fun PhotoViewerSheet(
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 120.dp.toPx() }
     val visible = !photoPath.isNullOrBlank()
+    val latestOnDismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
 
     var scale by remember(photoPath) { mutableFloatStateOf(1f) }
     var offset by remember(photoPath) { mutableStateOf(Offset.Zero) }
     var dismissDragY by remember(photoPath) { mutableFloatStateOf(0f) }
+    val animatedDismissY by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = dismissDragY,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+        ),
+        label = "photoDismissY"
+    )
 
     LaunchedEffect(photoPath) {
         scale = 1f
@@ -83,7 +92,7 @@ fun PhotoViewerSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.scrim.copy(alpha = (0.94f * scrimAlpha).coerceIn(0.35f, 0.96f)))
-                .pointerInput(onDismiss, dismissThresholdPx) {
+                .pointerInput(dismissThresholdPx) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         do {
@@ -121,7 +130,7 @@ fun PhotoViewerSheet(
 
                         if (scale <= 1.05f && dismissDragY > dismissThresholdPx) {
                             dismissDragY = 0f
-                            onDismiss()
+                            latestOnDismiss()
                         } else {
                             dismissDragY = 0f
                         }
@@ -136,7 +145,7 @@ fun PhotoViewerSheet(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .offset { IntOffset(0, dismissDragY.roundToInt()) }
+                        .offset { IntOffset(0, animatedDismissY.roundToInt()) }
                         .graphicsLayer(
                             scaleX = scale,
                             scaleY = scale,

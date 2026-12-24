@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -301,8 +302,9 @@ private fun SinglePetPage(
     val pullThresholdPx = with(density) { 84.dp.toPx() }
     var pullDistancePx by remember { mutableFloatStateOf(0f) }
     var thresholdReached by remember { mutableStateOf(false) }
+    val latestOnEmergencyClick by rememberUpdatedState(onEmergencyClick)
 
-    val nestedScrollConnection = remember(pullThresholdPx, onEmergencyClick) {
+    val nestedScrollConnection = remember(pullThresholdPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (pullDistancePx > 0f && available.y < 0f) {
@@ -334,7 +336,7 @@ private fun SinglePetPage(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (pullDistancePx >= pullThresholdPx) {
-                    onEmergencyClick()
+                    latestOnEmergencyClick()
                 }
                 pullDistancePx = 0f
                 thresholdReached = false

@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,8 @@ fun GlassBottomSheet(
         ),
         label = "sheetDragOffset"
     )
+
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
     if (visible) {
         BackHandler(onBack = onDismiss)
@@ -144,11 +147,11 @@ fun GlassBottomSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pointerInput(onDismiss) {
+                            .pointerInput(Unit) {
                                 detectVerticalDragGestures(
                                     onDragEnd = {
                                         if (dragOffsetY > dismissThresholdPx) {
-                                            onDismiss()
+                                            latestOnDismiss()
                                         }
                                         dragOffsetY = 0f
                                     },

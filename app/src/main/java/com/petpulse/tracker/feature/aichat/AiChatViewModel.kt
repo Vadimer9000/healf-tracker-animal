@@ -113,6 +113,8 @@ class AiChatViewModel @Inject constructor(
     private var recordingTimerJob: Job? = null
     private var sendingStageJob: Job? = null
     private var playbackPollJob: Job? = null
+    @Volatile
+    private var pendingLockOnStart: Boolean = false
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val activeMessagesFlow = activeThreadUuid.flatMapLatest { threadId ->
@@ -352,11 +354,14 @@ class AiChatViewModel @Inject constructor(
             if (locked) isRecordingLocked.value = true
             return
         }
+        pendingLockOnStart = locked
         val file = photoStorage.newAiChatAudioFile()
         recorder.start(file)
             .onSuccess {
+                val shouldLock = locked || pendingLockOnStart
+                pendingLockOnStart = false
                 isRecording.value = true
-                isRecordingLocked.value = locked
+                isRecordingLocked.value = shouldLock
                 recordingElapsedMs.value = 0L
                 recordingAmplitude.value = 0f
                 recordingLevels.value = List(24) { 0.08f }
@@ -374,6 +379,7 @@ class AiChatViewModel @Inject constructor(
                 }
             }
             .onFailure {
+                pendingLockOnStart = false
                 errorMessage.value = "Не удалось начать запись аудио"
             }
     }
@@ -381,10 +387,13 @@ class AiChatViewModel @Inject constructor(
     fun lockRecording() {
         if (isRecording.value) {
             isRecordingLocked.value = true
+        } else {
+            pendingLockOnStart = true
         }
     }
 
     fun cancelRecording() {
+        pendingLockOnStart = false
         recordingTimerJob?.cancel()
         recordingTimerJob = null
         isRecording.value = false
