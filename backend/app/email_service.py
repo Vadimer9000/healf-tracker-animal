@@ -4,6 +4,7 @@ import asyncio
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formataddr
 
 from app.config import Settings
 
@@ -16,7 +17,7 @@ def _send_smtp_sync(
 ) -> None:
     from_email = (settings.smtp_from_email or settings.smtp_username).strip()
     msg = EmailMessage()
-    msg["From"] = from_email
+    msg["From"] = formataddr(("PetPulse", from_email))
     msg["To"] = to_email
     msg["Subject"] = subject
     msg.set_content(body_text)
