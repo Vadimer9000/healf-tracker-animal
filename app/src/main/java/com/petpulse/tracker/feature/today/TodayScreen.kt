@@ -88,6 +88,7 @@ import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.notifications.ReminderScheduler
 import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.ui.components.AmbidextrousSwipeCard
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastState
 import com.petpulse.tracker.core.ui.components.PetAvatar
@@ -207,56 +208,29 @@ fun TodayScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GlassSurface(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable(onClick = onOpenAiChat),
-                        shape = CircleShape,
-                        blurRadius = 20.dp
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = "ИИ-чат",
-                                tint = colors.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+                    GlassIconButton(
+                        icon = Icons.Rounded.AutoAwesome,
+                        contentDescription = "ИИ-чат",
+                        size = 40.dp,
+                        tint = colors.primary,
+                        onClick = onOpenAiChat
+                    )
 
-                    GlassSurface(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable(onClick = onOpenAccount),
-                        shape = CircleShape,
-                        blurRadius = 20.dp
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isCloudActive) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
-                                contentDescription = "Аккаунт и облако",
-                                tint = if (isCloudActive) colors.primary else colors.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+                    GlassIconButton(
+                        icon = if (isCloudActive) Icons.Rounded.CloudDone else Icons.Rounded.CloudQueue,
+                        contentDescription = "Аккаунт и облако",
+                        size = 40.dp,
+                        tint = if (isCloudActive) colors.primary else colors.textSecondary,
+                        onClick = onOpenAccount
+                    )
 
-                    GlassSurface(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable(onClick = onOpenSettings),
-                        shape = CircleShape,
-                        blurRadius = 20.dp
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Настройки",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
-                    }
+                    GlassIconButton(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Настройки",
+                        size = 40.dp,
+                        tint = colors.textPrimary,
+                        onClick = onOpenSettings
+                    )
                 }
             }
         }

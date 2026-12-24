@@ -87,6 +87,7 @@ import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastState
 import com.petpulse.tracker.core.ui.components.PetAvatar
+import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.feature.vitals.VitalSheetType
 import com.petpulse.tracker.feature.vitals.breathingStatusBg
@@ -372,38 +373,17 @@ fun MedcardScreen(
                     }
                 }
 
-                // Segmented mode toggle: Графики | Таймлайн
+                // Unified segmented mode toggle: Графики | Таймлайн | Приёмы
                 item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.secondarySurface)
-                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
-                            .padding(4.dp)
-                    ) {
-                        MedcardMode.entries.forEach { tabMode ->
-                            val isSelected = state.mode == tabMode
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                    .background(if (isSelected) colors.primary else colors.canvas.copy(alpha = 0f))
-                                    .clickable {
-                                        haptics.tick()
-                                        viewModel.setMode(tabMode)
-                                    }
-                                    .padding(vertical = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = tabMode.labelRu,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) colors.onPrimary else colors.textSecondary
-                                )
-                            }
+                    PetSegmentedControl(
+                        items = MedcardMode.entries,
+                        selectedItem = state.mode,
+                        labelProvider = { it.labelRu },
+                        onItemSelected = { tabMode ->
+                            haptics.tick()
+                            viewModel.setMode(tabMode)
                         }
-                    }
+                    )
                 }
 
                 if (state.mode == MedcardMode.GRAPHS) {

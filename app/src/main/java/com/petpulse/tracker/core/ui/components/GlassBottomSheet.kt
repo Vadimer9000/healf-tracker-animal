@@ -128,11 +128,8 @@ fun GlassBottomSheet(
                     ),
                 shape = shape,
                 blurRadius = 28.dp,
-                tintColor = if (colors.isDark) {
-                    colors.glassSurfaceFallback.copy(alpha = 0.90f)
-                } else {
-                    colors.glassSurfaceFallback.copy(alpha = 0.92f)
-                }
+                tintColor = colors.glassSurfaceFallback,
+                borderWidth = 0.75.dp
             ) {
                 Column(
                     modifier = Modifier
@@ -140,10 +137,10 @@ fun GlassBottomSheet(
                         .navigationBarsPadding()
                         .imePadding()
                         .padding(horizontal = 20.dp)
-                        .padding(bottom = 20.dp),
+                        .padding(bottom = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Drag handle
+                    // Drag handle always visible above sheet title
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -161,20 +158,20 @@ fun GlassBottomSheet(
                                     }
                                 )
                             }
-                            .padding(vertical = 12.dp),
+                            .padding(top = 10.dp, bottom = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(40.dp)
+                                .width(38.dp)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(colors.textSecondary.copy(alpha = 0.35f))
+                                .background(colors.textSecondary.copy(alpha = 0.42f))
                         )
                     }
 
                     content()
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
             }
         }

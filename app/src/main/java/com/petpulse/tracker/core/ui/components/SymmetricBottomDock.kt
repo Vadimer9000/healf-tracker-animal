@@ -31,7 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MedicalInformation
 import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.MonitorWeight
@@ -76,7 +76,7 @@ enum class DockTab(val labelRu: String, val icon: ImageVector) {
     TODAY("Сегодня", Icons.Rounded.Today),
     PET("Питомец", Icons.Rounded.Pets),
     MEDCARD("Медкарта", Icons.Rounded.MedicalInformation),
-    CARE("Уход", Icons.Rounded.FavoriteBorder)
+    CARE("Уход", Icons.Rounded.Favorite)
 }
 
 enum class RadialQuickAction(val labelRu: String, val icon: ImageVector, val angleDeg: Double) {
@@ -429,16 +429,28 @@ private fun DockTabItem(
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 6.dp),
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = tab.icon,
-            contentDescription = tab.labelRu,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
-        )
+        Box(
+            modifier = Modifier
+                .width(46.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                .background(
+                    if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.14f)
+                    else androidx.compose.ui.graphics.Color.Transparent
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = tab.labelRu,
+                tint = tint,
+                modifier = Modifier.size(21.dp)
+            )
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = tab.labelRu,

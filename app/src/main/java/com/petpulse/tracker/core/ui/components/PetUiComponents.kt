@@ -56,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -75,6 +76,16 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PetSpecies
 import java.io.File
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
+
+fun formatThousandsRu(value: Int): String {
+    val symbols = DecimalFormatSymbols(Locale.US).apply { groupingSeparator = '\u00A0' }
+    return DecimalFormat("#,###", symbols).format(value)
+}
+
+fun formatThousandsRu(value: Float): String = formatThousandsRu(value.toInt())
 
 fun speciesIcon(species: PetSpecies): ImageVector = when (species) {
     PetSpecies.CAT -> Icons.Rounded.Pets
@@ -200,11 +211,17 @@ fun GlassInputField(
                 .fillMaxWidth()
                 .heightIn(min = PetPulseDimens.InputHeight)
                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                .background(colors.secondarySurface)
-                .border(
-                    width = 1.dp,
-                    color = if (isError) colors.terracotta else colors.glassBorder,
-                    shape = RoundedCornerShape(PetPulseRadii.Medium)
+                .background(colors.surfaceLevel3.copy(alpha = if (colors.isDark) 0.55f else 0.65f))
+                .then(
+                    if (isError) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = colors.terracotta,
+                            shape = RoundedCornerShape(PetPulseRadii.Medium)
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
@@ -246,9 +263,9 @@ fun GlassSwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(PetPulseRadii.Medium))
-            .background(colors.secondarySurface.copy(alpha = 0.7f))
+            .background(colors.secondarySurface)
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -345,7 +362,7 @@ fun GlassSecondaryButton(
             .height(height)
             .clip(RoundedCornerShape(PetPulseRadii.Pill))
             .background(colors.secondarySurface)
-            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
+            .border(0.75.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
             .clickable(onClick = onClick)
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -382,19 +399,22 @@ fun SelectablePillChip(
     accentText: Color? = null
 ) {
     val colors = PetPulseTheme.colors
-    val bg = if (selected) (accentBg ?: colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f)) else colors.secondarySurface
-    val borderColor = if (selected) (accentTint ?: colors.primary) else colors.glassBorder
-    val fg = if (selected) (accentText ?: colors.primary) else colors.textSecondary
+    val resolvedAccent = accentTint ?: colors.primary
+    val bg = if (selected) {
+        accentBg ?: resolvedAccent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
+    } else {
+        colors.secondarySurface
+    }
+    val fg = if (selected) (accentText ?: resolvedAccent) else colors.textSecondary
 
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(PetPulseRadii.Pill))
             .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(PetPulseRadii.Pill))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 13.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.Center
     ) {
         if (icon != null) {
             Icon(
@@ -403,13 +423,7 @@ fun SelectablePillChip(
                 tint = fg,
                 modifier = Modifier.size(15.dp)
             )
-        } else if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(14.dp)
-            )
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = label,
@@ -419,6 +433,171 @@ fun SelectablePillChip(
             color = fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun <T> PetSegmentedControl(
+    items: List<T>,
+    selectedItem: T,
+    labelProvider: (T) -> String,
+    onItemSelected: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PetPulseTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+            .background(colors.secondarySurface)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        items.forEach { item ->
+            val selected = item == selectedItem
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                    .background(if (selected) colors.primary else Color.Transparent)
+                    .clickable { onItemSelected(item) }
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = labelProvider(item),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (selected) colors.onPrimary else colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = PetPulseDimens.IconButtonSize,
+    tint: Color? = null,
+    containerColor: Color? = null
+) {
+    val colors = PetPulseTheme.colors
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(containerColor ?: colors.secondarySurface)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint ?: colors.textPrimary,
+            modifier = Modifier.size(size * 0.5f)
+        )
+    }
+}
+
+@Composable
+fun HeaderNewButton(
+    text: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PetPulseTheme.colors
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+            .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = text,
+            tint = colors.primary,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.primary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun GlassDestructiveTextButton(
+    text: String,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PetPulseTheme.colors
+    Row(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.terracotta,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.terracotta,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun StickySheetFooter(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(14.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, colors.glassSurfaceFallback)
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.glassSurfaceFallback)
+                .padding(top = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
         )
     }
 }
@@ -438,8 +617,7 @@ fun CollapsibleGlassSection(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(PetPulseRadii.Medium))
-            .background(colors.secondarySurface.copy(alpha = 0.65f))
-            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+            .background(colors.secondarySurface)
     ) {
         Row(
             modifier = Modifier

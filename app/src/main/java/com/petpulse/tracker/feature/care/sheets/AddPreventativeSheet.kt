@@ -50,10 +50,12 @@ import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSwitchRow
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
+import com.petpulse.tracker.core.ui.components.StickySheetFooter
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -136,8 +138,6 @@ fun AddPreventativeSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 640.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -156,22 +156,22 @@ fun AddPreventativeSheet(
                             color = colors.textSecondary
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.secondarySurface)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрыть",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    GlassIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Закрыть",
+                        onClick = onDismiss
+                    )
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
 
                 // Species-prioritized type chips
                 FlowRow(
@@ -236,7 +236,7 @@ fun AddPreventativeSheet(
 
                 GlassSwitchRow(
                     title = "Запланировать повтор",
-                    subtitle = if (hasNextDue) "Напоминание появится в ленте «Сегодня»" else "Разовая запись без повтора",
+                    subtitle = if (hasNextDue) "Напоминание появится в «Сегодня»" else "Разовая запись без повтора",
                     checked = hasNextDue,
                     onCheckedChange = { hasNextDue = it }
                 )
@@ -274,7 +274,7 @@ fun AddPreventativeSheet(
                     if (type == PreventativeType.VACCINATION && hasNextDue) {
                         GlassSwitchRow(
                             title = "Авто-напоминание о глистогонке",
-                            subtitle = "За $dewormingDaysBefore дн. + запись в клинику за 7 дн.",
+                            subtitle = "За $dewormingDaysBefore дн., клиника за 7 дн.",
                             checked = autoDeworming,
                             onCheckedChange = { autoDeworming = it }
                         )
@@ -295,75 +295,67 @@ fun AddPreventativeSheet(
                         }
                     }
 
-                    // Sticker photo picker
+                    // Balanced horizontal sticker photo picker row
                     if (type == PreventativeType.VACCINATION || type == PreventativeType.DEWORMING || type == PreventativeType.FLEA_TICK) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Фото наклейки из ветпаспорта",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textSecondary
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.surfaceLevel3.copy(alpha = if (colors.isDark) 0.55f else 0.65f))
+                                .clickable {
+                                    haptics.tick()
+                                    stickerPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (stickerUri != null) {
-                                    Box(modifier = Modifier.size(76.dp)) {
-                                        AsyncImage(
-                                            model = stickerUri,
-                                            contentDescription = "Фото наклейки",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(4.dp)
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.textPrimary.copy(alpha = 0.8f))
-                                                .clickable { stickerUri = null },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Убрать фото",
-                                                tint = colors.canvas,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
-                                    }
-                                } else {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Фото наклейки из ветпаспорта",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = if (stickerUri != null) "Нажмите, чтобы заменить" else "Необязательно · JPG, PNG, HEIC",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            if (stickerUri != null) {
+                                Box(modifier = Modifier.size(48.dp)) {
+                                    AsyncImage(
+                                        model = stickerUri,
+                                        contentDescription = "Фото наклейки",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .size(76.dp)
-                                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                            .background(colors.secondarySurface)
-                                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                                            .clickable {
-                                                haptics.tick()
-                                                stickerPicker.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                )
-                                            },
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.textPrimary.copy(alpha = 0.85f))
+                                            .clickable { stickerUri = null },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                                contentDescription = "Прикрепить фото",
-                                                tint = colors.primary,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                            Text(
-                                                text = "Наклейка",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.textSecondary
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Убрать фото",
+                                            tint = colors.canvas,
+                                            modifier = Modifier.size(11.dp)
+                                        )
                                     }
                                 }
                             }
@@ -379,9 +371,9 @@ fun AddPreventativeSheet(
                         maxLines = 2
                     )
                 }
+                }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
+                StickySheetFooter {
                 GlassPrimaryButton(
                     text = "Сохранить запись",
                     onClick = {
@@ -413,6 +405,7 @@ fun AddPreventativeSheet(
                         )
                     }
                 )
+                }
             }
         }
 

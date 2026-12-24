@@ -55,9 +55,12 @@ import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
+import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -146,27 +149,22 @@ fun AccountCloudSheet(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.secondarySurface)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Закрыть",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                GlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Закрыть",
+                    onClick = onDismiss
+                )
             }
 
-            // Server URL section (collapsed by default so login form stays clean)
+            // Server URL section (URL hidden when collapsed)
             CollapsibleGlassSection(
                 title = "Настройки сервера",
-                subtitle = serverUrl,
+                subtitle = when (state.healthStatus) {
+                    is HealthCheckStatus.Ok -> "Сервер доступен"
+                    is HealthCheckStatus.Error -> "Ошибка подключения"
+                    HealthCheckStatus.Checking -> "Проверка соединения..."
+                    HealthCheckStatus.Idle -> "Сервер по умолчанию"
+                },
                 badgeText = if (state.healthStatus is HealthCheckStatus.Error) "Ошибка" else null,
                 expanded = serverExpanded || state.healthStatus is HealthCheckStatus.Error,
                 onToggle = {
@@ -281,37 +279,16 @@ fun AccountCloudSheet(
             }
 
             if (!state.session.isAuthenticated) {
-                // Auth segment
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(colors.secondarySurface)
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
-                        .padding(4.dp)
-                ) {
-                    AuthTab.entries.forEach { tab ->
-                        val selected = authTab == tab
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(if (selected) colors.primary else colors.canvas.copy(alpha = 0f))
-                                .clickable {
-                                    haptics.tick()
-                                    authTab = tab
-                                }
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tab.labelRu,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) colors.onPrimary else colors.textSecondary
-                            )
-                        }
+                // Auth segment (unified segmented control)
+                PetSegmentedControl(
+                    items = AuthTab.entries,
+                    selectedItem = authTab,
+                    labelProvider = { it.labelRu },
+                    onItemSelected = { tab ->
+                        haptics.tick()
+                        authTab = tab
                     }
-                }
+                )
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -367,18 +344,13 @@ fun AccountCloudSheet(
                 }
             } else {
                 val session = state.session
-                // Profile card
+                // Profile card (clean tonal surface, no heavy green outline)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PetPulseRadii.Card))
                         .background(colors.secondarySurface)
-                        .border(
-                            1.dp,
-                            if (session.isPremium) colors.primary.copy(alpha = 0.5f) else colors.glassBorder,
-                            RoundedCornerShape(PetPulseRadii.Card)
-                        )
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -486,52 +458,37 @@ fun AccountCloudSheet(
                             LinearProgressIndicator(
                                 progress = { progress },
                                 color = if (session.aiQuotaRemaining == 0) colors.terracotta else colors.primary,
-                                trackColor = colors.canvas.copy(alpha = 0.6f),
+                                trackColor = colors.surfaceLevel3,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(8.dp)
                                     .clip(RoundedCornerShape(PetPulseRadii.Pill))
                             )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassSecondaryButton(
-                            text = if (state.isRefreshingProfile) "Проверка..." else "Обновить права",
-                            leadingIcon = Icons.Rounded.Refresh,
-                            tintColor = colors.primary,
-                            onClick = {
-                                if (!state.isRefreshingProfile) {
-                                    haptics.tick()
-                                    onRefreshProfile()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassSecondaryButton(
-                            text = "Выйти",
-                            leadingIcon = Icons.Rounded.Logout,
-                            tintColor = colors.terracotta,
-                            onClick = {
-                                haptics.warning()
-                                onLogout()
+                    GlassSecondaryButton(
+                        text = if (state.isRefreshingProfile) "Проверка..." else "Обновить права",
+                        leadingIcon = Icons.Rounded.Refresh,
+                        tintColor = colors.primary,
+                        onClick = {
+                            if (!state.isRefreshingProfile) {
+                                haptics.tick()
+                                onRefreshProfile()
                             }
-                        )
-                    }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
-                // Cloud Sync section
+                // Cloud Sync section (clean tonal surface)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PetPulseRadii.Card))
                         .background(colors.secondarySurface)
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Card))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = "Облачная синхронизация",
@@ -620,18 +577,17 @@ fun AccountCloudSheet(
                     }
                 }
 
-                // Family block button
+                // Family block button (clean tonal surface)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PetPulseRadii.Card))
                         .background(colors.secondarySurface)
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Card))
                         .clickable {
                             haptics.tick()
                             onOpenHousehold()
                         }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -671,6 +627,21 @@ fun AccountCloudSheet(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
                         tint = colors.textSecondary
+                    )
+                }
+
+                // Quiet destructive action separated cleanly at bottom
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GlassDestructiveTextButton(
+                        text = "Выйти из аккаунта",
+                        icon = Icons.Rounded.Logout,
+                        onClick = {
+                            haptics.warning()
+                            onLogout()
+                        }
                     )
                 }
             }

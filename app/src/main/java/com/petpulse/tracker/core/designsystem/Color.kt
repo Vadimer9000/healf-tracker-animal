@@ -24,6 +24,7 @@ data class PetPulseColors(
     val glassHighlight: Color,
     val glassBorder: Color,
     val secondarySurface: Color,
+    val surfaceLevel3: Color,
     val primary: Color,
     val onPrimary: Color,
     val honey: Color,
@@ -98,99 +99,101 @@ private val DarkPetAccents: List<PetAccentPalette> = listOf(
     PetAccentPalette(
         index = 0,
         labelRu = "Шалфей",
-        tint = Color(0xFF7FB88F),
-        badgeBg = Color(0xFF1E2D22),
-        badgeText = Color(0xFFC5E5CE),
-        meshWash = Color(0xFF1B2B20)
+        tint = Color(0xFF72C28B),
+        badgeBg = Color(0xFF1D2C22),
+        badgeText = Color(0xFFC5E8CF),
+        meshWash = Color(0xFF161C18)
     ),
     PetAccentPalette(
         index = 1,
         labelRu = "Мёд",
-        tint = Color(0xFFE6BD6A),
+        tint = Color(0xFFF0C259),
         badgeBg = Color(0xFF332917),
-        badgeText = Color(0xFFF5DDA6),
-        meshWash = Color(0xFF2E2516)
+        badgeText = Color(0xFFF8DFA2),
+        meshWash = Color(0xFF1B1914)
     ),
     PetAccentPalette(
         index = 2,
-        labelRu = "Тёплый песок",
-        tint = Color(0xFFD4AC87),
-        badgeBg = Color(0xFF2E241C),
-        badgeText = Color(0xFFF0D7C0),
-        meshWash = Color(0xFF2B221B)
+        labelRu = "Персик",
+        tint = Color(0xFFE6996A),
+        badgeBg = Color(0xFF30221A),
+        badgeText = Color(0xFFF7D4BE),
+        meshWash = Color(0xFF1C1714)
     ),
     PetAccentPalette(
         index = 3,
         labelRu = "Пыльная роза",
-        tint = Color(0xFFDB96A2),
-        badgeBg = Color(0xFF302024),
-        badgeText = Color(0xFFF2CCD3),
-        meshWash = Color(0xFF2D1E22)
+        tint = Color(0xFFE38CA3),
+        badgeBg = Color(0xFF311E25),
+        badgeText = Color(0xFFF5CAD6),
+        meshWash = Color(0xFF1C1518)
     ),
     PetAccentPalette(
         index = 4,
         labelRu = "Лаванда",
-        tint = Color(0xFFB3A6D9),
-        badgeBg = Color(0xFF252130),
-        badgeText = Color(0xFFDDD5F2),
-        meshWash = Color(0xFF231F2E)
+        tint = Color(0xFFB39EE8),
+        badgeBg = Color(0xFF242032),
+        badgeText = Color(0xFFE0D7F7),
+        meshWash = Color(0xFF18161E)
     ),
     PetAccentPalette(
         index = 5,
-        labelRu = "Эвкалипт",
-        tint = Color(0xFF88BACB),
-        badgeBg = Color(0xFF1C292E),
-        badgeText = Color(0xFFC6E3ED),
-        meshWash = Color(0xFF1A272D)
+        labelRu = "Бирюза",
+        tint = Color(0xFF6CC0D4),
+        badgeBg = Color(0xFF192A2F),
+        badgeText = Color(0xFFC1E7F0),
+        meshWash = Color(0xFF141B1D)
     )
 )
 
-// Warm Linen (Light)
+// Warm Linen (Light) — tonal hierarchy with minimal hairline borders
 val LightPetPulseColors = PetPulseColors(
     isDark = false,
-    canvas = Color(0xFFFBF9F5),
-    blobPrimary = Color(0xFFE7F0E6),
-    blobSecondary = Color(0xFFFCF3D9),
-    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.74f),
-    glassSurfaceFallback = Color(0xFFFFFFFF).copy(alpha = 0.90f),
-    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.48f),
-    glassBorder = Color(0xFFEAE3D5),
-    secondarySurface = Color(0xFFF3EDE2),
-    primary = Color(0xFF4A7C59),
+    canvas = Color(0xFFF6F5F1),
+    blobPrimary = Color(0xFFEBF2EC),
+    blobSecondary = Color(0xFFF5F1E6),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.35f),
+    glassBorder = Color(0xFF1E2420).copy(alpha = 0.07f),
+    secondarySurface = Color(0xFFF0EEE8),
+    surfaceLevel3 = Color(0xFFE6E3DB),
+    primary = Color(0xFF3F7A54),
     onPrimary = Color(0xFFFFFFFF),
-    honey = Color(0xFFD8A23B),
-    honeyBg = Color(0xFFFDF3D7),
-    honeyText = Color(0xFF5B420F),
-    textPrimary = Color(0xFF1E2420),
-    textSecondary = Color(0xFF666D67),
-    terracotta = Color(0xFFC85A48),
+    honey = Color(0xFFD19A2E),
+    honeyBg = Color(0xFFFCF2D6),
+    honeyText = Color(0xFF5D4109),
+    textPrimary = Color(0xFF1A201C),
+    textSecondary = Color(0xFF646C66),
+    terracotta = Color(0xFFC85442),
     onTerracotta = Color(0xFFFFFFFF),
-    scrim = Color(0xFF1E2420).copy(alpha = 0.34f),
-    dockShadow = Color(0xFF1E2420).copy(alpha = 0.10f),
+    scrim = Color(0xFF121614).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF1A201C).copy(alpha = 0.09f),
     petAccents = LightPetAccents
 )
 
-// Deep Sage Slate (Dark)
+// Deep Sage Slate (Dark) — clean elevated dark surfaces without muddy washes
 val DarkPetPulseColors = PetPulseColors(
     isDark = true,
-    canvas = Color(0xFF121412),
-    blobPrimary = Color(0xFF1D2820),
-    blobSecondary = Color(0xFF2A2418),
-    glassSurface = Color(0xFF1F221F).copy(alpha = 0.76f),
-    glassSurfaceFallback = Color(0xFF1F221F).copy(alpha = 0.92f),
-    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.08f),
-    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.10f),
-    secondarySurface = Color(0xFF26241F),
-    primary = Color(0xFF7FB88F),
-    onPrimary = Color(0xFF112116),
-    honey = Color(0xFFE6BD6A),
-    honeyBg = Color(0xFF332B1A),
-    honeyText = Color(0xFFF5DCA3),
-    textPrimary = Color(0xFFF2EFE9),
-    textSecondary = Color(0xFF9FA29B),
-    terracotta = Color(0xFFE07A68),
-    onTerracotta = Color(0xFF1F110E),
-    scrim = Color(0xFF000000).copy(alpha = 0.56f),
-    dockShadow = Color(0xFF000000).copy(alpha = 0.38f),
+    canvas = Color(0xFF101211),
+    blobPrimary = Color(0xFF161D18),
+    blobSecondary = Color(0xFF181A19),
+    glassSurface = Color(0xFF191C1A).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF191C1A),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.04f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.07f),
+    secondarySurface = Color(0xFF222624),
+    surfaceLevel3 = Color(0xFF2B302D),
+    primary = Color(0xFF72C28B),
+    onPrimary = Color(0xFF0E2115),
+    honey = Color(0xFFE8BE5E),
+    honeyBg = Color(0xFF2C2618),
+    honeyText = Color(0xFFF5D893),
+    textPrimary = Color(0xFFF1F0EC),
+    textSecondary = Color(0xFF98A09B),
+    terracotta = Color(0xFFE27A6A),
+    onTerracotta = Color(0xFF20100D),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.42f),
     petAccents = DarkPetAccents
 )

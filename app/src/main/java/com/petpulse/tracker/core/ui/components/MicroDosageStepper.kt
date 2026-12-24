@@ -1,19 +1,18 @@
 package com.petpulse.tracker.core.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,8 +36,9 @@ import kotlin.math.abs
 
 /**
  * Custom micro-dosage control supporting microliters, tablet fractions, drops, and grams.
- * Provides quick preset chips, fine -/+ stepping, and inline unit switching.
+ * Provides unit-filtered preset chips, balanced -/+ stepping, and a unified segmented unit control.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MicroDosageStepper(
     value: Double,
@@ -47,50 +48,27 @@ fun MicroDosageStepper(
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val unitPresets = remember(unit) { MicroDosageLogic.presetsForUnit(unit) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Unit switcher capsule
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                .background(colors.secondarySurface)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            DosageUnit.entries.forEach { candidate ->
-                val selected = candidate == unit
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(if (selected) colors.primary else colors.canvas.copy(alpha = 0f))
-                        .clickable {
-                            haptics.tick()
-                            val clamped = MicroDosageLogic.clampAndRound(value, candidate)
-                            onDosageChange(clamped, candidate)
-                        }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = candidate.labelRu,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = if (selected) colors.onPrimary else colors.textSecondary,
-                        maxLines = 1
-                    )
-                }
+        // Unified segmented unit switcher capsule
+        PetSegmentedControl(
+            items = DosageUnit.entries,
+            selectedItem = unit,
+            labelProvider = { it.labelRu },
+            onItemSelected = { candidate ->
+                haptics.tick()
+                val clamped = MicroDosageLogic.clampAndRound(value, candidate)
+                onDosageChange(clamped, candidate)
             }
-        }
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Main fine stepper (-  value  +)
+        // Main fine stepper (-  value  +) with balanced tonal buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -98,10 +76,9 @@ fun MicroDosageStepper(
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
-                    .background(colors.secondarySurface)
-                    .border(1.dp, colors.glassBorder, CircleShape)
+                    .background(colors.surfaceLevel3)
                     .clickable {
                         haptics.tick()
                         onDosageChange(MicroDosageLogic.stepDosage(value, unit, -1), unit)
@@ -135,7 +112,7 @@ fun MicroDosageStepper(
 
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(46.dp)
                     .clip(CircleShape)
                     .background(colors.primary)
                     .clickable {
@@ -153,40 +130,24 @@ fun MicroDosageStepper(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Quick preset chips (micro-liquids & tablet fractions)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Quick preset chips filtered to active unit, wrapped cleanly (no right-edge clipping)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MicroDosageLogic.defaultPresets.forEach { preset ->
-                val isSelected = preset.unit == unit && abs(preset.value - value) < 1e-4
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(if (isSelected) colors.honeyBg else colors.secondarySurface)
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelected) colors.honey else colors.glassBorder,
-                            shape = RoundedCornerShape(PetPulseRadii.Pill)
-                        )
-                        .clickable {
-                            haptics.tick()
-                            onDosageChange(preset.value, preset.unit)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isSelected) colors.honeyText else colors.textPrimary,
-                        maxLines = 1
-                    )
-                }
+            unitPresets.forEach { preset ->
+                val isSelected = abs(preset.value - value) < 1e-4
+                SelectablePillChip(
+                    label = preset.label,
+                    selected = isSelected,
+                    onClick = {
+                        haptics.tick()
+                        onDosageChange(preset.value, preset.unit)
+                    }
+                )
             }
         }
     }

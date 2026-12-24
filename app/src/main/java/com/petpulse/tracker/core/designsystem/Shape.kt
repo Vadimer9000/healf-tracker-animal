@@ -13,8 +13,8 @@ object PetPulseRadii {
 }
 
 object PetPulseDimens {
-    val ButtonHeight = 52.dp
-    val SecondaryButtonHeight = 46.dp
+    val ButtonHeight = 48.dp
+    val SecondaryButtonHeight = 44.dp
     val InputHeight = 48.dp
     val IconButtonSize = 36.dp
     val CardPadding = 16.dp

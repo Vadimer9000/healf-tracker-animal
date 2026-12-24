@@ -68,9 +68,11 @@ import com.petpulse.tracker.core.preferences.PresetCities
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.preferences.UserPreferences
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
+import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -140,36 +142,21 @@ fun SettingsSheet(
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.textPrimary
                 )
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(colors.secondarySurface)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Закрыть",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                GlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Закрыть",
+                    onClick = onDismiss
+                )
             }
 
-            // Account & Cloud entry
+            // Account & Cloud entry (tonal, no heavy border)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(PetPulseRadii.Medium))
                     .background(
-                        if (isCloudActive) colors.primary.copy(alpha = if (colors.isDark) 0.2f else 0.11f)
+                        if (isCloudActive) colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
                         else colors.secondarySurface
-                    )
-                    .border(
-                        1.dp,
-                        if (isCloudActive) colors.primary.copy(alpha = 0.45f) else colors.glassBorder,
-                        RoundedCornerShape(PetPulseRadii.Medium)
                     )
                     .clickable {
                         haptics.tick()
@@ -211,29 +198,22 @@ fun SettingsSheet(
                 )
             }
 
-            // Theme mode
+            // Theme mode — unified segmented control (no ellipsis on 360dp!)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Тема оформления",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.textSecondary
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ThemeMode.entries.forEach { mode ->
-                        SelectablePillChip(
-                            label = mode.labelRu,
-                            selected = preferences.themeMode == mode,
-                            onClick = {
-                                haptics.tick()
-                                onThemeModeChange(mode)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                PetSegmentedControl(
+                    items = ThemeMode.entries,
+                    selectedItem = preferences.themeMode,
+                    labelProvider = { it.labelRu },
+                    onItemSelected = { mode ->
+                        haptics.tick()
+                        onThemeModeChange(mode)
                     }
-                }
+                )
             }
 
             // City selection for upcoming vet clinic directory
@@ -249,12 +229,11 @@ fun SettingsSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PetPulseRadii.Medium))
                         .background(colors.secondarySurface)
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
                         .clickable {
                             haptics.tick()
                             showCityPicker = !showCityPicker
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -347,8 +326,7 @@ fun SettingsSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(PetPulseRadii.Medium))
                         .background(colors.secondarySurface)
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -408,8 +386,7 @@ fun SettingsSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(PetPulseRadii.Medium))
                             .background(colors.secondarySurface)
-                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -481,7 +458,6 @@ fun SettingsSheet(
                     GlassSecondaryButton(
                         text = "Экспорт JSON",
                         leadingIcon = Icons.Rounded.Upload,
-                        tintColor = colors.primary,
                         onClick = {
                             haptics.tick()
                             onExportBackupClick()

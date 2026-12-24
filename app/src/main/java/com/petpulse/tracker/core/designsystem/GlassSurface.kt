@@ -28,7 +28,7 @@ fun GlassSurface(
     blurRadius: Dp = 20.dp,
     tintColor: Color? = null,
     borderColor: Color? = null,
-    borderWidth: Dp = 1.dp,
+    borderWidth: Dp = 0.75.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val colors = PetPulseTheme.colors
@@ -42,11 +42,11 @@ fun GlassSurface(
             .hazeEffect(state = hazeState) {
                 this.blurRadius = blurRadius
                 tints = listOf(HazeTint(color = resolvedTint))
-                noiseFactor = if (colors.isDark) 0.04f else 0.025f
+                noiseFactor = if (colors.isDark) 0.02f else 0.015f
             }
             .background(
                 brush = Brush.verticalGradient(
-                    colors = listOf(colors.glassHighlight.copy(alpha = colors.glassHighlight.alpha * 0.45f), Color.Transparent)
+                    colors = listOf(colors.glassHighlight.copy(alpha = colors.glassHighlight.alpha * 0.35f), Color.Transparent)
                 )
             )
             .border(BorderStroke(borderWidth, resolvedBorder), shape)
@@ -55,11 +55,6 @@ fun GlassSurface(
         modifier
             .clip(shape)
             .background(fallbackTint)
-            .background(
-                brush = Brush.verticalGradient(
-                    colors = listOf(colors.glassHighlight.copy(alpha = colors.glassHighlight.alpha * 0.55f), Color.Transparent)
-                )
-            )
             .border(BorderStroke(borderWidth, resolvedBorder), shape)
     }
 

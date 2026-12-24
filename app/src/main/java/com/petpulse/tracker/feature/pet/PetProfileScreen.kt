@@ -71,8 +71,10 @@ import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
+import com.petpulse.tracker.core.ui.components.HeaderNewButton
 import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.core.ui.components.RulerPickerLogic
 import com.petpulse.tracker.core.ui.components.RulerZone
@@ -210,45 +212,18 @@ fun PetProfileScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(colors.glassSurfaceFallback)
-                            .border(1.dp, colors.glassBorder, CircleShape)
-                            .clickable(onClick = onOpenAiChat),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "ИИ-чат",
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    GlassIconButton(
+                        icon = Icons.Rounded.AutoAwesome,
+                        contentDescription = "ИИ-чат",
+                        tint = colors.primary,
+                        onClick = onOpenAiChat
+                    )
 
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.glassSurfaceFallback)
-                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
-                            .clickable(onClick = onAddPetClick)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Новый питомец",
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Новый",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary
-                        )
-                    }
+                    HeaderNewButton(
+                        text = "Новый",
+                        icon = Icons.Rounded.Add,
+                        onClick = onAddPetClick
+                    )
                 }
             }
 
@@ -471,25 +446,15 @@ private fun SinglePetPage(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.secondarySurface)
-                                        .border(1.dp, colors.glassBorder, CircleShape)
-                                        .clickable {
-                                            haptics.tick()
-                                            onEditClick()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Изменить профиль",
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                GlassIconButton(
+                                    icon = Icons.Rounded.Edit,
+                                    contentDescription = "Изменить профиль",
+                                    size = 34.dp,
+                                    onClick = {
+                                        haptics.tick()
+                                        onEditClick()
+                                    }
+                                )
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Box(
@@ -650,17 +615,12 @@ private fun SinglePetPage(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Pull-down hint & direct button to open Vet Emergency Card
+                    // Calm neutral-tonal button & swipe hint to open Vet Emergency Card
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
-                            .border(
-                                width = 1.dp,
-                                color = colors.terracotta.copy(alpha = 0.38f),
-                                shape = RoundedCornerShape(PetPulseRadii.Pill)
-                            )
+                            .background(colors.secondarySurface)
                             .clickable {
                                 haptics.tick()
                                 onEmergencyClick()
@@ -672,14 +632,14 @@ private fun SinglePetPage(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = colors.terracotta,
+                            tint = colors.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Потяните вниз — карта для врача",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.terracotta,
+                            text = "Карта для врача · или потяните вниз",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -687,17 +647,13 @@ private fun SinglePetPage(
                 }
             }
 
-            // Species modules grid
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Species modules grouped logically (eliminates 9th orphan card)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "Подключённые модули (${pet.enabledModules.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.textPrimary
                 )
-
-                val moduleRows = remember(pet.enabledModules) {
-                    pet.enabledModules.toList().chunked(2)
-                }
 
                 val onModuleClick: (PetModule) -> Unit = { module ->
                     val linkedSheet = when (module) {
@@ -729,111 +685,102 @@ private fun SinglePetPage(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    moduleRows.forEach { rowItems ->
-                        if (rowItems.size == 2) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Min),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowItems.forEach { module ->
-                                    GlassSurface(
+                val vitalsGroup = pet.enabledModules.filter {
+                    it in setOf(PetModule.WEIGHT, PetModule.TEMPERATURE, PetModule.BREATHING_RR, PetModule.SYMPTOMS)
+                }
+                val careGroup = pet.enabledModules.filter {
+                    it in setOf(
+                        PetModule.MEDICATIONS,
+                        PetModule.VACCINATIONS,
+                        PetModule.ANTIPARASITIC,
+                        PetModule.FOOD,
+                        PetModule.VITAMIN_C,
+                        PetModule.CAGE_CLEANING,
+                        PetModule.TEETH_CLAWS_BEAK,
+                        PetModule.MOLTING_DROPPINGS
+                    )
+                }
+                val visitsGroup = pet.enabledModules.filter { it == PetModule.VET_VISITS }
+                val groups = listOf(
+                    "Показатели" to vitalsGroup,
+                    "Уход и питание" to careGroup,
+                    "Здоровье и визиты" to visitsGroup
+                ).filter { it.second.isNotEmpty() }
+
+                groups.forEach { (groupTitle, items) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = groupTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        GlassSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = PetPulseRadii.Card
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                items.forEachIndexed { idx, module ->
+                                    val liveHint = when (module) {
+                                        PetModule.WEIGHT -> pet.formattedLatestWeight
+                                        PetModule.TEMPERATURE -> pet.formattedLatestTemp
+                                        else -> null
+                                    }
+                                    Row(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .heightIn(min = 128.dp)
-                                            .clickable { onModuleClick(module) },
-                                        cornerRadius = PetPulseRadii.Card
+                                            .fillMaxWidth()
+                                            .clickable { onModuleClick(module) }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Column(
+                                        Box(
                                             modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(14.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                                .background(colors.secondarySurface),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(RoundedCornerShape(PetPulseRadii.Small))
-                                                    .background(accent.badgeBg),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = moduleIcon(module),
-                                                    contentDescription = null,
-                                                    tint = accent.badgeText,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Column {
-                                                Text(
-                                                    text = module.titleRu,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = colors.textPrimary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Spacer(modifier = Modifier.height(3.dp))
-                                                Text(
-                                                    text = module.descriptionRu,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.textSecondary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            Icon(
+                                                imageVector = moduleIcon(module),
+                                                contentDescription = null,
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = module.titleRu,
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = module.descriptionRu,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (!liveHint.isNullOrBlank()) {
+                                            Text(
+                                                text = liveHint,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFeatureSettings = "tnum"
+                                                ),
+                                                color = colors.textPrimary
+                                            )
                                         }
                                     }
-                                }
-                            }
-                        } else {
-                            // Odd trailing module stretches full width in a balanced horizontal layout
-                            val module = rowItems.first()
-                            GlassSurface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onModuleClick(module) },
-                                cornerRadius = PetPulseRadii.Card
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(PetPulseRadii.Small))
-                                            .background(accent.badgeBg),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = moduleIcon(module),
-                                            contentDescription = null,
-                                            tint = accent.badgeText,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = module.titleRu,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = colors.textPrimary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = module.descriptionRu,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.textSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                    if (idx < items.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 60.dp, end = 14.dp)
+                                                .height(0.5.dp)
+                                                .background(colors.glassBorder)
                                         )
                                     }
                                 }
@@ -865,20 +812,20 @@ private fun SinglePetPage(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         GlassSecondaryButton(
-                            text = "Медкарта",
-                            leadingIcon = Icons.Rounded.MedicalServices,
-                            tintColor = colors.terracotta,
-                            onClick = onEmergencyClick,
-                            height = 48.dp,
-                            horizontalPadding = 12.dp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassSecondaryButton(
                             text = "PDF врачу",
                             leadingIcon = Icons.Rounded.PictureAsPdf,
                             tintColor = colors.primary,
                             onClick = onExportPdfClick,
-                            height = 48.dp,
+                            height = 46.dp,
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassSecondaryButton(
+                            text = "Экстренно",
+                            leadingIcon = Icons.Rounded.MedicalServices,
+                            tintColor = colors.textPrimary,
+                            onClick = onEmergencyClick,
+                            height = 46.dp,
                             horizontalPadding = 12.dp,
                             modifier = Modifier.weight(1f)
                         )
@@ -887,9 +834,9 @@ private fun SinglePetPage(
                     GlassSecondaryButton(
                         text = "ИИ-разбор документа",
                         leadingIcon = Icons.Rounded.AutoAwesome,
-                        tintColor = colors.honeyText,
+                        tintColor = colors.primary,
                         onClick = onOpenAiAnalysis,
-                        height = 48.dp,
+                        height = 46.dp,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

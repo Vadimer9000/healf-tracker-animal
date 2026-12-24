@@ -30,14 +30,14 @@ fun OrganicMeshBackground(
 ) {
     val colors = PetPulseTheme.colors
     val targetPrimary = if (accentColorIndex != null) {
-        colors.accentAt(accentColorIndex).meshWash
+        colors.accentAt(accentColorIndex).meshWash.copy(alpha = if (colors.isDark) 0.36f else 0.48f)
     } else {
-        colors.blobPrimary
+        colors.blobPrimary.copy(alpha = if (colors.isDark) 0.28f else 0.42f)
     }
     val targetSecondary = if (accentColorIndex != null) {
-        colors.accentAt(accentColorIndex).badgeBg.copy(alpha = if (colors.isDark) 0.9f else 0.78f)
+        colors.blobSecondary.copy(alpha = if (colors.isDark) 0.18f else 0.30f)
     } else {
-        colors.blobSecondary
+        colors.blobSecondary.copy(alpha = if (colors.isDark) 0.16f else 0.28f)
     }
 
     val animatedPrimary by animateColorAsState(
@@ -63,48 +63,26 @@ fun OrganicMeshBackground(
             val w = size.width
             val h = size.height
 
-            // Top-left organic wash reacting to active pet accent
+            // Subtle top-left wash for depth without reducing card contrast
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(animatedPrimary, Color.Transparent),
-                    center = Offset(w * 0.16f, h * 0.14f),
-                    radius = w * 0.92f
-                ),
-                radius = w * 0.92f,
-                center = Offset(w * 0.16f, h * 0.14f)
-            )
-
-            // Right complementary wash
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(animatedSecondary, Color.Transparent),
-                    center = Offset(w * 0.90f, h * 0.30f),
+                    center = Offset(w * 0.12f, h * 0.08f),
                     radius = w * 0.85f
                 ),
                 radius = w * 0.85f,
-                center = Offset(w * 0.90f, h * 0.30f)
+                center = Offset(w * 0.12f, h * 0.08f)
             )
 
-            // Bottom-left gentle balance wash
+            // Whisper-subtle complementary corner wash
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(animatedPrimary.copy(alpha = 0.85f), Color.Transparent),
-                    center = Offset(w * 0.24f, h * 0.82f),
-                    radius = w * 0.88f
+                    colors = listOf(animatedSecondary, Color.Transparent),
+                    center = Offset(w * 0.92f, h * 0.24f),
+                    radius = w * 0.72f
                 ),
-                radius = w * 0.88f,
-                center = Offset(w * 0.24f, h * 0.82f)
-            )
-
-            // Subtle warm accent glow near bottom-right for floating dock glass depth
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(colors.blobSecondary.copy(alpha = 0.70f), Color.Transparent),
-                    center = Offset(w * 0.82f, h * 0.92f),
-                    radius = w * 0.65f
-                ),
-                radius = w * 0.65f,
-                center = Offset(w * 0.82f, h * 0.92f)
+                radius = w * 0.72f,
+                center = Offset(w * 0.92f, h * 0.24f)
             )
         }
 

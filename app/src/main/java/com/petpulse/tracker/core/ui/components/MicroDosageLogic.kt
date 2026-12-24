@@ -31,11 +31,25 @@ object MicroDosageLogic {
         DosagePreset("0.02 мл", 0.02, DosageUnit.ML),
         DosagePreset("0.05 мл", 0.05, DosageUnit.ML),
         DosagePreset("0.1 мл", 0.1, DosageUnit.ML),
+        DosagePreset("0.2 мл", 0.2, DosageUnit.ML),
+        DosagePreset("0.5 мл", 0.5, DosageUnit.ML),
+        DosagePreset("1 мл", 1.0, DosageUnit.ML),
         DosagePreset("1/8 табл", 0.125, DosageUnit.TABLET),
         DosagePreset("1/4 табл", 0.25, DosageUnit.TABLET),
         DosagePreset("1/2 табл", 0.5, DosageUnit.TABLET),
-        DosagePreset("1 табл", 1.0, DosageUnit.TABLET)
+        DosagePreset("1 табл", 1.0, DosageUnit.TABLET),
+        DosagePreset("1 капля", 1.0, DosageUnit.DROP),
+        DosagePreset("2 капли", 2.0, DosageUnit.DROP),
+        DosagePreset("3 капли", 3.0, DosageUnit.DROP),
+        DosagePreset("5 капель", 5.0, DosageUnit.DROP),
+        DosagePreset("0.25 г", 0.25, DosageUnit.GRAM),
+        DosagePreset("0.5 г", 0.5, DosageUnit.GRAM),
+        DosagePreset("1 г", 1.0, DosageUnit.GRAM),
+        DosagePreset("5 г", 5.0, DosageUnit.GRAM)
     )
+
+    fun presetsForUnit(unit: DosageUnit): List<DosagePreset> =
+        defaultPresets.filter { it.unit == unit }
 
     fun clampAndRound(value: Double, unit: DosageUnit): Double {
         val clamped = value.coerceIn(unit.minValue, unit.maxValue)

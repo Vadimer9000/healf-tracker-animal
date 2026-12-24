@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -80,6 +81,8 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -126,8 +129,12 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.network.api.ApiJson
 import com.petpulse.tracker.core.network.api.ProposedChatActionDto
 import com.petpulse.tracker.core.ui.components.GlassInputField
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.HeaderNewButton
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.time.LocalDate
@@ -169,29 +176,19 @@ fun AiChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                GlassSurface(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clickable {
-                            haptics.tick()
-                            if (state.activeThreadUuid != null) {
-                                viewModel.closeActiveThread()
-                            } else {
-                                onBack()
-                            }
-                        },
-                    shape = CircleShape,
-                    blurRadius = 18.dp
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
-                            contentDescription = "Назад",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                GlassIconButton(
+                    icon = Icons.Rounded.ArrowBack,
+                    contentDescription = "Назад",
+                    size = 40.dp,
+                    onClick = {
+                        haptics.tick()
+                        if (state.activeThreadUuid != null) {
+                            viewModel.closeActiveThread()
+                        } else {
+                            onBack()
+                        }
                     }
-                }
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -204,37 +201,40 @@ fun AiChatScreen(
                     Text(
                         text = when {
                             state.activeThreadUuid == AiChatViewModel.CHANGE_LOG_THREAD_UUID -> "Семейная история изменений"
-                            state.activeThreadUuid != null -> "Квота: ${state.session.aiQuotaRemaining} из ${state.session.aiQuotaLimit}"
-                            else -> "Диалоги и история изменений семьи"
+                            state.activeThreadUuid != null -> "Ассистент PetPulse"
+                            else -> "Диалоги и история изменений"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (state.activeThreadUuid == null) {
-                    Row(
+                    HeaderNewButton(
+                        text = "Новый",
+                        icon = Icons.Rounded.Add,
+                        onClick = {
+                            haptics.confirm()
+                            viewModel.startNewDialog()
+                        }
+                    )
+                } else if (state.activeThreadUuid != AiChatViewModel.CHANGE_LOG_THREAD_UUID && state.session.aiQuotaLimit > 0) {
+                    Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.primary)
-                            .clickable {
-                                haptics.confirm()
-                                viewModel.startNewDialog()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .background(colors.secondarySurface)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Новый диалог",
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
                         Text(
-                            text = "Новый",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.onPrimary
+                            text = "${state.session.aiQuotaRemaining}/${state.session.aiQuotaLimit}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.textSecondary,
+                            maxLines = 1
                         )
                     }
                 }
@@ -361,29 +361,35 @@ private fun ThreadListView(
         }
 
         items(threads, key = { it.uuid }) { thread ->
-            GlassSurface(
+            var menuExpanded by remember(thread.uuid) { mutableStateOf(false) }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(PetPulseRadii.Card))
+                    .background(
+                        if (thread.isChangeLog) {
+                            colors.primary.copy(alpha = if (colors.isDark) 0.11f else 0.08f)
+                        } else {
+                            colors.glassSurfaceFallback
+                        }
+                    )
                     .clickable {
                         haptics.tick()
                         onOpenThread(thread.uuid)
-                    },
-                cornerRadius = PetPulseRadii.Card,
-                borderColor = if (thread.isPinned) colors.primary.copy(alpha = 0.55f) else colors.glassBorder
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
                             .background(
-                                if (thread.isChangeLog) colors.primary.copy(alpha = 0.16f)
+                                if (thread.isChangeLog) colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
                                 else colors.secondarySurface
                             ),
                         contentAlignment = Alignment.Center
@@ -391,8 +397,8 @@ private fun ThreadListView(
                         Icon(
                             imageVector = if (thread.isChangeLog) Icons.Rounded.History else Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = if (thread.isChangeLog) colors.primary else colors.textPrimary,
-                            modifier = Modifier.size(22.dp)
+                            tint = if (thread.isChangeLog) colors.primary else colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -406,7 +412,7 @@ private fun ThreadListView(
                                     imageVector = Icons.Rounded.PushPin,
                                     contentDescription = "Закреплено",
                                     tint = colors.primary,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                             Text(
@@ -421,34 +427,51 @@ private fun ThreadListView(
                         Text(
                             text = thread.lastMessagePreview ?: "Начните диалог текстом, голосом или фото",
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
+                            color = colors.textSecondary.copy(alpha = 0.88f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (thread.updatedAt > 0L) {
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = Instant.ofEpochMilli(thread.updatedAt)
                                     .atZone(ZoneId.systemDefault())
                                     .format(dateFmt),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary.copy(alpha = 0.8f)
+                                color = colors.textSecondary.copy(alpha = 0.65f)
                             )
                         }
                     }
 
                     if (!thread.isPinned) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Удалить диалог",
-                            tint = colors.textSecondary.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable {
-                                    haptics.warning()
-                                    onDeleteThread(thread.uuid)
-                                }
-                        )
+                        Box {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Действия",
+                                tint = colors.textSecondary.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { menuExpanded = true }
+                                    .padding(4.dp)
+                            )
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Удалить диалог", color = colors.terracotta) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.terracotta)
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        haptics.warning()
+                                        onDeleteThread(thread.uuid)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -720,9 +743,14 @@ private fun DialogConversationView(
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Например: «Рекс сегодня весит 18.4 кг, температура 38.6» или прикрепите фото анализов / назначений. Удерживайте микрофон для записи, сдвиньте влево для отмены или вверх для фиксации.",
+                                text = "Например: «Рекс сегодня весит 18.4 кг, температура 38.6» или прикрепите фото анализов. Удерживайте микрофон для записи, сдвиньте влево для отмены или вверх для фиксации.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
+                            )
+                            Text(
+                                text = "Ответы носят справочный характер и не заменяют осмотр ветеринара.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary.copy(alpha = 0.72f)
                             )
                         }
                     }
@@ -830,8 +858,20 @@ private fun DialogConversationView(
             }
         }
 
-        // Composer bar with hold-to-record, lock-up, slide-to-cancel & live waveform
+        // Composer bar with soft gradient fade above so messages never stick to the capsule
         Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-14).dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, colors.canvas)
+                        )
+                    )
+            )
             // Floating lock indicator above mic while holding (unlocked)
             androidx.compose.animation.AnimatedVisibility(
                 visible = state.isRecording && !state.isRecordingLocked,
@@ -875,7 +915,8 @@ private fun DialogConversationView(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 cornerRadius = PetPulseRadii.Sheet,
                 blurRadius = 22.dp,
-                borderColor = if (state.isRecording) colors.terracotta.copy(alpha = 0.55f) else colors.glassBorder
+                tintColor = colors.glassSurfaceFallback,
+                borderColor = colors.glassBorder
             ) {
                 AnimatedContent(
                     targetState = state.isRecording,
@@ -1001,7 +1042,7 @@ private fun DialogConversationView(
                                         .size(40.dp)
                                         .scale(ampScale)
                                         .clip(CircleShape)
-                                        .background(colors.terracotta)
+                                        .background(if (state.isRecordingLocked) colors.primary else colors.terracotta)
                                         .clickable(enabled = state.isRecordingLocked) {
                                             haptics.confirm()
                                             onStopAndSendRecording()
@@ -1011,8 +1052,8 @@ private fun DialogConversationView(
                                     Icon(
                                         imageVector = if (state.isRecordingLocked) Icons.Rounded.Send else Icons.Rounded.Mic,
                                         contentDescription = "Отправить голосовое",
-                                        tint = colors.onTerracotta,
-                                        modifier = Modifier.size(20.dp)
+                                        tint = if (state.isRecordingLocked) colors.onPrimary else colors.onTerracotta,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }
@@ -1199,13 +1240,27 @@ private fun ChatMessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
-        GlassSurface(
-            modifier = Modifier.widthIn(max = 330.dp),
-            cornerRadius = PetPulseRadii.Card,
-            borderColor = if (isUser) colors.primary.copy(alpha = 0.45f) else colors.glassBorder
+        Box(
+            modifier = Modifier
+                .widthIn(max = if (isUser) 292.dp else 332.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = if (isUser) 20.dp else 6.dp,
+                        bottomEnd = if (isUser) 6.dp else 20.dp
+                    )
+                )
+                .background(
+                    if (isUser) {
+                        colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+                    } else {
+                        colors.glassSurfaceFallback
+                    }
+                )
+                .padding(13.dp)
         ) {
             Column(
-                modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!message.authorName.isNullOrBlank()) {
@@ -1335,22 +1390,22 @@ private fun ChatMessageBubble(
                                 "UPDATE" -> colors.honey
                                 else -> colors.primary
                             }
+                            val opLabel = when (act.operation.uppercase()) {
+                                "DELETE" -> "Удалено"
+                                "UPDATE" -> "Обновлено"
+                                else -> if (act.entityType == "pets") "Создан профиль" else "Добавлено"
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(PetPulseRadii.Medium))
                                     .background(colors.secondarySurface)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isApplied) colors.primary.copy(alpha = 0.4f) else opColor.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(PetPulseRadii.Medium)
-                                    )
-                                    .padding(10.dp),
+                                    .padding(11.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     if (isApplied) {
                                         Icon(
@@ -1374,7 +1429,7 @@ private fun ChatMessageBubble(
                                             color = colors.textPrimary
                                         )
                                         Text(
-                                            text = "${AiChatActionExecutor.entityLabelRu(act.entityType)} · ${act.operation}${act.targetPetName?.let { " · $it" }.orEmpty()}",
+                                            text = "$opLabel · ${AiChatActionExecutor.entityLabelRu(act.entityType)}${act.targetPetName?.let { " · $it" }.orEmpty()}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = opColor
                                         )
@@ -1449,14 +1504,6 @@ private fun ChatMessageBubble(
                             )
                         }
                     }
-                }
-
-                if (!message.disclaimer.isNullOrBlank()) {
-                    Text(
-                        text = message.disclaimer,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary.copy(alpha = 0.72f)
-                    )
                 }
             }
         }

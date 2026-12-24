@@ -85,9 +85,13 @@ import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.model.CachedCityClinic
 import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastState
+import com.petpulse.tracker.core.ui.components.PetAvatar
+import com.petpulse.tracker.core.ui.components.PetSegmentedControl
+import com.petpulse.tracker.core.ui.components.formatThousandsRu
 import com.petpulse.tracker.feature.clinics.ClinicsSubTab
 import com.petpulse.tracker.feature.clinics.ClinicsViewModel
 import com.petpulse.tracker.feature.clinics.clinicsTabItems
@@ -180,7 +184,7 @@ fun CareScreen(
             } else {
                 val activePet = state.activePet!!
 
-                // Pet switcher bar synced with lastSelectedPetUuid
+                // Pet switcher bar with mini-avatars & distinct pet accent colors
                 if (state.pets.size > 1) {
                     item {
                         Row(
@@ -196,31 +200,22 @@ fun CareScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(PetPulseRadii.Pill))
                                         .background(if (selected) accent.badgeBg else colors.secondarySurface)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selected) accent.tint else colors.glassBorder,
-                                            shape = RoundedCornerShape(PetPulseRadii.Pill)
-                                        )
                                         .clickable {
                                             haptics.tick()
                                             viewModel.selectPet(pet.uuid)
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        .padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(accent.tint)
-                                    )
+                                    PetAvatar(pet = pet, size = 22.dp, borderWidth = if (selected) 1.5.dp else 1.dp)
                                     Text(
                                         text = pet.name,
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                                         ),
-                                        color = if (selected) accent.badgeText else colors.textPrimary
+                                        color = if (selected) accent.badgeText else colors.textPrimary,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -228,45 +223,17 @@ fun CareScreen(
                     }
                 }
 
-                // 3 Glass Segments
+                // Unified segmented control
                 item {
-                    GlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(PetPulseRadii.Pill)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            CareSegment.entries.forEach { seg ->
-                                val selected = state.segment == seg
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                        .background(if (selected) colors.primary else colors.canvas.copy(alpha = 0f))
-                                        .clickable {
-                                            haptics.tick()
-                                            viewModel.selectSegment(seg)
-                                        }
-                                        .padding(vertical = 9.dp, horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = seg.labelRu,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                        ),
-                                        color = if (selected) colors.onPrimary else colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                    PetSegmentedControl(
+                        items = CareSegment.entries,
+                        selectedItem = state.segment,
+                        labelProvider = { it.labelRu },
+                        onItemSelected = { seg ->
+                            haptics.tick()
+                            viewModel.selectSegment(seg)
                         }
-                    }
+                    )
                 }
 
                 when (state.segment) {
@@ -470,10 +437,11 @@ fun CareScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                GlassPrimaryButton(
+                                GlassSecondaryButton(
                                     text = if (state.currentFood == null) "Добавить корм" else "Новый корм",
                                     leadingIcon = Icons.Rounded.Add,
-                                    height = PetPulseDimens.ButtonHeight,
+                                    tintColor = colors.primary,
+                                    height = 40.dp,
                                     horizontalPadding = 12.dp,
                                     onClick = { onOpenAddFood(null) },
                                     modifier = Modifier.weight(1f)
@@ -481,7 +449,7 @@ fun CareScreen(
                                 GlassSecondaryButton(
                                     text = "Переход",
                                     leadingIcon = Icons.Rounded.SwapHoriz,
-                                    height = PetPulseDimens.ButtonHeight,
+                                    height = 40.dp,
                                     horizontalPadding = 12.dp,
                                     onClick = onOpenStartTransition,
                                     modifier = Modifier.weight(1f)
@@ -1012,40 +980,46 @@ private fun CurrentFoodCard(
                     ).joinToString(" · ")
                     Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                 }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.secondarySurface)
-                        .clickable(onClick = onEdit),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", tint = colors.textPrimary, modifier = Modifier.size(18.dp))
-                }
+                GlassIconButton(
+                    icon = Icons.Rounded.Edit,
+                    contentDescription = "Редактировать",
+                    size = 36.dp,
+                    onClick = onEdit
+                )
             }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (isTemporaryActive) {
-                    val endText = profile.endDateEpochDay?.let {
-                        " до ${formatShortDateRu(LocalDate.ofEpochDay(it))}"
-                    }.orEmpty()
-                    TinyChip(
-                        text = if (overriddenMainName != null) "Временный · перекрывает $overriddenMainName$endText"
-                        else "Временный корм$endText",
-                        isHoney = true
-                    )
+            // Separated visual hierarchy: status badge vs muted schedule & auto-deduct metadata
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isTemporaryActive) {
+                        val endText = profile.endDateEpochDay?.let {
+                            " до ${formatShortDateRu(LocalDate.ofEpochDay(it))}"
+                        }.orEmpty()
+                        TinyChip(
+                            text = if (overriddenMainName != null) "Временный · перекрывает $overriddenMainName$endText"
+                            else "Временный корм$endText",
+                            isHoney = true
+                        )
+                    }
+                    TinyChip(text = profile.reaction.labelRu, isDanger = isAllergy, isAccent = profile.reaction == FoodReaction.GOOD)
                 }
-                TinyChip(text = profile.reaction.labelRu, isDanger = isAllergy, isAccent = profile.reaction == FoodReaction.GOOD)
-                if (profile.feedingTimesMinutes.isNotEmpty()) {
-                    TinyChip(
-                        text = profile.feedingTimesMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
-                    )
+                val metaParts = buildList {
+                    if (profile.feedingTimesMinutes.isNotEmpty()) {
+                        add(profile.feedingTimesMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) })
+                    }
+                    if (profile.autoDeductEnabled) {
+                        add("Автосписание вкл.")
+                    }
                 }
-                if (profile.autoDeductEnabled) {
-                    TinyChip(text = "Автосписание вкл.", isAccent = true)
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
                 }
             }
 
@@ -1075,7 +1049,7 @@ private fun CurrentFoodCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Остаток: ${FoodFeedingLogic.roundGramsInt(estimate.remainingGrams)} г (~${estimate.daysLeft} дн.)",
+                            text = "Остаток: ${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.remainingGrams))} г (~${estimate.daysLeft} дн.)",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -1093,14 +1067,14 @@ private fun CurrentFoodCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(8.dp)
+                            .height(7.dp)
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.textSecondary.copy(alpha = 0.16f))
+                            .background(colors.textSecondary.copy(alpha = 0.14f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(estimate.fillFraction)
-                                .height(8.dp)
+                                .height(7.dp)
                                 .clip(RoundedCornerShape(PetPulseRadii.Pill))
                                 .background(if (estimate.isLowStock) colors.honey else colors.primary)
                         )
@@ -1109,18 +1083,17 @@ private fun CurrentFoodCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        GlassSecondaryButton(
-                            text = "Списать день (−${FoodFeedingLogic.roundGramsInt(estimate.dailyGrams)} г)",
-                            height = PetPulseDimens.SecondaryButtonHeight,
+                        GlassPrimaryButton(
+                            text = "Списать день (−${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.dailyGrams))} г)",
+                            height = 44.dp,
                             horizontalPadding = 12.dp,
                             onClick = onDeductDay,
                             modifier = Modifier.weight(1f)
                         )
                         GlassSecondaryButton(
                             text = "Порция",
-                            height = PetPulseDimens.SecondaryButtonHeight,
-                            horizontalPadding = 12.dp,
-                            tintColor = colors.primary,
+                            height = 44.dp,
+                            horizontalPadding = 14.dp,
                             onClick = {
                                 val todayDay = today.toEpochDay()
                                 val dayLog = recentLogs.firstOrNull {
@@ -1177,17 +1150,13 @@ private fun CurrentFoodCard(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
                                 .background(
-                                    if (loggedGrams != null) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
+                                    if (loggedGrams != null) colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.11f)
                                     else colors.secondarySurface
                                 )
-                                .border(
-                                    1.dp,
-                                    if (loggedGrams != null) colors.primary.copy(alpha = 0.35f) else colors.glassBorder,
-                                    RoundedCornerShape(PetPulseRadii.Medium)
-                                )
                                 .clickable { onAdjustDay(epochDay, loggedGrams, loggedFraction) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .padding(horizontal = 13.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = dayLabel,
@@ -1195,15 +1164,24 @@ private fun CurrentFoodCard(
                                 color = colors.textSecondary,
                                 maxLines = 1
                             )
-                            Text(
-                                text = valueLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = if (loggedGrams != null) colors.primary else colors.textSecondary,
-                                maxLines = 1
-                            )
+                            if (loggedGrams != null) {
+                                Text(
+                                    text = valueLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = colors.primary,
+                                    maxLines = 1
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.textSecondary.copy(alpha = 0.35f))
+                                )
+                            }
                         }
                     }
                 }

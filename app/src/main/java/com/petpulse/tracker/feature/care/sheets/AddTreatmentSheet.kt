@@ -53,12 +53,15 @@ import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.DosageUnit
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
+import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSwitchRow
 import com.petpulse.tracker.core.ui.components.MicroDosageLogic
 import com.petpulse.tracker.core.ui.components.MicroDosageStepper
+import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
+import com.petpulse.tracker.core.ui.components.StickySheetFooter
 import com.petpulse.tracker.core.ui.components.WheelTimePickerSheet
 import com.petpulse.tracker.feature.vitals.formatShortDateRu
 import java.time.LocalDate
@@ -143,8 +146,6 @@ fun AddTreatmentSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 650.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -158,29 +159,29 @@ fun AddTreatmentSheet(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = pet.name,
+                            text = "${pet.name} · ${pet.displaySpecies}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.secondarySurface)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрыть",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    GlassIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Закрыть",
+                        onClick = onDismiss
+                    )
                 }
 
-                // Episode selection (when not locked to a specific episode)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+
+                // Episode selection (unified segmented control)
                 if (preselectedEpisodeUuid == null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -188,29 +189,18 @@ fun AddTreatmentSheet(
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textSecondary
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SelectablePillChip(
-                                label = "Новый эпизод",
-                                selected = episodeModeNew,
-                                onClick = {
-                                    haptics.tick()
-                                    episodeModeNew = true
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            SelectablePillChip(
-                                label = if (activeEpisodes.isNotEmpty()) "Существующий" else "Без эпизода",
-                                selected = !episodeModeNew,
-                                onClick = {
-                                    haptics.tick()
-                                    episodeModeNew = false
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                        PetSegmentedControl(
+                            items = listOf(true, false),
+                            selectedItem = episodeModeNew,
+                            labelProvider = { isNew ->
+                                if (isNew) "Новый эпизод"
+                                else if (activeEpisodes.isNotEmpty()) "Существующий" else "Без эпизода"
+                            },
+                            onItemSelected = { isNew ->
+                                haptics.tick()
+                                episodeModeNew = isNew
+                            }
+                        )
 
                         if (episodeModeNew) {
                             GlassInputField(
@@ -271,7 +261,7 @@ fun AddTreatmentSheet(
                     )
                 }
 
-                // Route chips
+                // Route chips — balanced 2-row grid (no orphan "Другое" row)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Способ введения",
@@ -279,8 +269,9 @@ fun AddTreatmentSheet(
                         color = colors.textSecondary
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        maxItemsInEachRow = 3
                     ) {
                         MedicationRoute.entries.forEach { candidate ->
                             SelectablePillChip(
@@ -289,34 +280,35 @@ fun AddTreatmentSheet(
                                 onClick = {
                                     haptics.tick()
                                     route = candidate
-                                }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
 
-                // Schedule pattern
+                // Schedule pattern — unified single-row segmented control
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Схема приёма",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        SchedulePattern.entries.forEach { candidate ->
-                            SelectablePillChip(
-                                label = candidate.labelRu,
-                                selected = pattern == candidate,
-                                onClick = {
-                                    haptics.tick()
-                                    pattern = candidate
-                                }
-                            )
+                    PetSegmentedControl(
+                        items = SchedulePattern.entries,
+                        selectedItem = pattern,
+                        labelProvider = { p ->
+                            when (p) {
+                                SchedulePattern.DAILY_FIXED_TIMES -> "По времени"
+                                SchedulePattern.INTERVAL_HOURS -> "Каждые N ч"
+                                SchedulePattern.EVERY_N_DAYS -> "Раз в N дн"
+                            }
+                        },
+                        onItemSelected = { candidate ->
+                            haptics.tick()
+                            pattern = candidate
                         }
-                    }
+                    )
 
                     when (pattern) {
                         SchedulePattern.DAILY_FIXED_TIMES, SchedulePattern.EVERY_N_DAYS -> {
@@ -512,9 +504,9 @@ fun AddTreatmentSheet(
                         maxLines = 2
                     )
                 }
+                }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
+                StickySheetFooter {
                 GlassPrimaryButton(
                     text = "Сохранить курс",
                     enabled = canSave,
@@ -562,6 +554,7 @@ fun AddTreatmentSheet(
                         )
                     }
                 )
+                }
             }
         }
 
@@ -693,8 +686,7 @@ internal fun DatePickPill(
                 .fillMaxWidth()
                 .height(PetPulseDimens.InputHeight)
                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                .background(colors.secondarySurface)
-                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                .background(colors.surfaceLevel3.copy(alpha = if (colors.isDark) 0.55f else 0.65f))
                 .clickable {
                     haptics.tick()
                     onClick()
