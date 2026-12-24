@@ -476,6 +476,7 @@ fun DesignShowcaseScreen(
                         }
                         RadialQuickAction.WEIGHT,
                         RadialQuickAction.TEMPERATURE,
+                        RadialQuickAction.AI_CHAT,
                         RadialQuickAction.SYMPTOM -> {
                             toastState.show("Выбрано из веера: ${action.labelRu}")
                         }

@@ -1,12 +1,14 @@
 package com.petpulse.tracker.feature.aichat
 
 import com.petpulse.tracker.core.database.AiChatRepository
+import com.petpulse.tracker.core.database.CareDao
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.VitalsRepository
+import com.petpulse.tracker.core.database.toEntity
 import com.petpulse.tracker.core.model.AiChangeLogEntry
 import com.petpulse.tracker.core.model.AiChangeOperation
 import com.petpulse.tracker.core.model.BreathingRecord
@@ -31,6 +33,7 @@ import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.SymptomSeverity
 import com.petpulse.tracker.core.model.SymptomTag
+import com.petpulse.tracker.core.model.SyncStatus
 import com.petpulse.tracker.core.model.TaskActionLog
 import com.petpulse.tracker.core.model.TaskActionStatus
 import com.petpulse.tracker.core.model.TaskSourceType
@@ -74,6 +77,7 @@ class AiChatActionExecutor @Inject constructor(
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
     private val careRepository: CareRepository,
+    private val careDao: CareDao,
     private val clinicRepository: ClinicRepository,
     private val aiChatRepository: AiChatRepository,
     private val photoStorage: PetPhotoStorage,
@@ -360,8 +364,11 @@ class AiChatActionExecutor @Inject constructor(
             SyncPayloadHelper.ENTITY_FOOD_PROFILES -> careRepository.softDeleteFoodProfile(uuid)
             SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> careRepository.softDeleteFoodTransition(uuid)
             SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> {
+                val now = System.currentTimeMillis()
                 careRepository.observeAllTaskActionLogs().first().firstOrNull { it.uuid == uuid }?.let {
-                    careRepository.saveTaskActionLog(it.copy(isDeleted = true))
+                    careDao.upsertTaskActionLog(
+                        it.copy(isDeleted = true, updatedAt = now, syncStatus = SyncStatus.PENDING_UPLOAD).toEntity()
+                    )
                 }
             }
             SyncPayloadHelper.ENTITY_VET_CLINICS -> clinicRepository.softDeleteClinic(uuid)
@@ -382,7 +389,16 @@ class AiChatActionExecutor @Inject constructor(
             SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> careRepository.savePreventative(ApiJson.instance.decodeFromString(PreventativeRecord.serializer(), jsonStr))
             SyncPayloadHelper.ENTITY_FOOD_PROFILES -> careRepository.saveFoodProfile(ApiJson.instance.decodeFromString(FoodProfile.serializer(), jsonStr))
             SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> careRepository.saveFoodTransition(ApiJson.instance.decodeFromString(FoodTransition.serializer(), jsonStr))
-            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> careRepository.saveTaskActionLog(ApiJson.instance.decodeFromString(TaskActionLog.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> {
+                val restored = ApiJson.instance.decodeFromString(TaskActionLog.serializer(), jsonStr)
+                careDao.upsertTaskActionLog(
+                    restored.copy(
+                        isDeleted = false,
+                        updatedAt = System.currentTimeMillis(),
+                        syncStatus = SyncStatus.PENDING_UPLOAD
+                    ).toEntity()
+                )
+            }
             SyncPayloadHelper.ENTITY_VET_CLINICS -> clinicRepository.saveClinic(ApiJson.instance.decodeFromString(VetClinic.serializer(), jsonStr))
             SyncPayloadHelper.ENTITY_VET_DOCTORS -> clinicRepository.saveDoctor(ApiJson.instance.decodeFromString(VetDoctor.serializer(), jsonStr))
             SyncPayloadHelper.ENTITY_VET_VISITS -> clinicRepository.saveVisit(ApiJson.instance.decodeFromString(VetVisit.serializer(), jsonStr))
@@ -809,7 +825,9 @@ class AiChatActionExecutor @Inject constructor(
         val prev = existing?.let { ApiJson.instance.encodeToString(TaskActionLog.serializer(), it) }
         if (op == AiChangeOperation.DELETE) {
             val target = existing ?: throw IllegalStateException("Отметка не найдена")
-            careRepository.saveTaskActionLog(target.copy(isDeleted = true))
+            careDao.upsertTaskActionLog(
+                target.copy(isDeleted = true, updatedAt = now, syncStatus = SyncStatus.PENDING_UPLOAD).toEntity()
+            )
             return Triple(target.uuid, prev, null)
         }
         val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
@@ -835,10 +853,12 @@ class AiChatActionExecutor @Inject constructor(
             portionFraction = data.float("portionFraction") ?: existing?.portionFraction,
             isAutoLogged = false,
             createdAt = existing?.createdAt ?: now,
-            updatedAt = now
+            updatedAt = now,
+            isDeleted = false,
+            syncStatus = SyncStatus.PENDING_UPLOAD
         )
-        val saved = careRepository.saveTaskActionLog(model)
-        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(TaskActionLog.serializer(), saved))
+        careDao.upsertTaskActionLog(model.toEntity())
+        return Triple(model.uuid, prev, ApiJson.instance.encodeToString(TaskActionLog.serializer(), model))
     }
 
     private suspend fun applyClinic(
