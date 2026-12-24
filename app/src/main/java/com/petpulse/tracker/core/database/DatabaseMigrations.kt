@@ -473,3 +473,97 @@ val MIGRATION_5_6: Migration = object : Migration(5, 6) {
         )
     }
 }
+
+val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `ai_chat_threads` (
+                `uuid` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `isPinned` INTEGER NOT NULL,
+                `isChangeLog` INTEGER NOT NULL,
+                `lastMessagePreview` TEXT,
+                `createdByUserId` TEXT,
+                `createdByName` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_chat_threads_isPinned_updatedAt` ON `ai_chat_threads` (`isPinned`, `updatedAt`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `ai_chat_messages` (
+                `uuid` TEXT NOT NULL,
+                `threadUuid` TEXT NOT NULL,
+                `role` TEXT NOT NULL,
+                `authorUserId` TEXT,
+                `authorName` TEXT,
+                `text` TEXT NOT NULL,
+                `transcript` TEXT,
+                `audioPath` TEXT,
+                `audioDurationMs` INTEGER,
+                `attachmentPaths` TEXT NOT NULL,
+                `attachmentNames` TEXT NOT NULL,
+                `proposedActionsJson` TEXT,
+                `appliedActionIdsJson` TEXT,
+                `warningsJson` TEXT,
+                `questionsJson` TEXT,
+                `disclaimer` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_chat_messages_threadUuid_createdAt` ON `ai_chat_messages` (`threadUuid`, `createdAt`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `ai_change_logs` (
+                `uuid` TEXT NOT NULL,
+                `threadUuid` TEXT,
+                `messageUuid` TEXT,
+                `petUuid` TEXT,
+                `petName` TEXT,
+                `entityType` TEXT NOT NULL,
+                `recordUuid` TEXT NOT NULL,
+                `operation` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `summary` TEXT NOT NULL,
+                `previousPayloadJson` TEXT,
+                `appliedPayloadJson` TEXT,
+                `authorUserId` TEXT,
+                `authorName` TEXT,
+                `isReverted` INTEGER NOT NULL,
+                `revertedAt` INTEGER,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_change_logs_createdAt` ON `ai_change_logs` (`createdAt`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_change_logs_petUuid` ON `ai_change_logs` (`petUuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_ai_change_logs_recordUuid` ON `ai_change_logs` (`recordUuid`)"
+        )
+    }
+}

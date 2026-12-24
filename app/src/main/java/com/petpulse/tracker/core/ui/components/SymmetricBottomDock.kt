@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MedicalInformation
@@ -79,10 +80,11 @@ enum class DockTab(val labelRu: String, val icon: ImageVector) {
 }
 
 enum class RadialQuickAction(val labelRu: String, val icon: ImageVector, val angleDeg: Double) {
-    WEIGHT("Вес", Icons.Rounded.MonitorWeight, 158.0),
-    TEMPERATURE("Темп.", Icons.Rounded.Thermostat, 113.0),
-    SYMPTOM("Симптом", Icons.Rounded.ReportProblem, 67.0),
-    DOSAGE("Доза", Icons.Rounded.Medication, 22.0)
+    WEIGHT("Вес", Icons.Rounded.MonitorWeight, 162.0),
+    TEMPERATURE("Темп.", Icons.Rounded.Thermostat, 126.0),
+    AI_CHAT("ИИ-чат", Icons.Rounded.AutoAwesome, 90.0),
+    SYMPTOM("Симптом", Icons.Rounded.ReportProblem, 54.0),
+    DOSAGE("Доза", Icons.Rounded.Medication, 18.0)
 }
 
 @Composable

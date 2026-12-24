@@ -50,11 +50,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
@@ -381,11 +383,24 @@ fun AddEditPetSheet(
                 ) {
                     // Photo picker row
                     val accent = colors.accentAt(accentColorIndex)
-                    val existingFile = remember(editingPet?.photoPath, removeExistingPhoto) {
+                    val context = LocalContext.current
+                    val existingModel = remember(editingPet?.photoPath, removeExistingPhoto, context) {
                         if (removeExistingPhoto) null
-                        else editingPet?.photoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                        else editingPet?.photoPath
+                            ?.takeIf { it.isNotBlank() && !it.startsWith("petpulse-file://") }
+                            ?.let(::File)
+                            ?.takeIf { it.exists() && it.length() > 0L }
+                            ?.let { f ->
+                                val key = "${f.absolutePath}:${f.length()}:${f.lastModified()}"
+                                ImageRequest.Builder(context)
+                                    .data(f)
+                                    .memoryCacheKey(key)
+                                    .diskCacheKey(key)
+                                    .crossfade(true)
+                                    .build()
+                            }
                     }
-                    val imageModel: Any? = pickedPhotoUri ?: existingFile
+                    val imageModel: Any? = pickedPhotoUri ?: existingModel
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

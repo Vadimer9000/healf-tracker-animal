@@ -4,6 +4,7 @@ import com.petpulse.tracker.core.database.CareDao
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.PetDao
 import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.sync.AutoSyncScheduler
 import com.petpulse.tracker.core.sync.SyncEngine
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -17,5 +18,6 @@ interface CareEntryPoint {
     fun careRepository(): CareRepository
     fun reminderScheduler(): ReminderScheduler
     fun syncEngine(): SyncEngine
+    fun autoSyncScheduler(): AutoSyncScheduler
     fun accountSessionStore(): AccountSessionStore
 }

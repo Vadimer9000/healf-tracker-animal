@@ -7,13 +7,15 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from app.ai.providers import AIProvider, DocumentAttachment, get_ai_provider
+from app.ai.providers import AIProvider, ChatProviderInput, DocumentAttachment, get_ai_provider
 from app.ai.schemas import (
+    AiChatResult,
     AnamnesisRequest,
     AnamnesisResult,
     AnalyzeDocumentResult,
     LabParameterItem,
     PetContext,
+    ProposedChatAction,
     ProposedMedicationDraft,
     SpeciesRiskItem,
 )
@@ -29,6 +31,7 @@ class MockAIProvider(AIProvider):
         self._should_fail = should_fail
         self.analyze_calls = 0
         self.anamnesis_calls = 0
+        self.chat_calls = 0
 
     @property
     def is_configured(self) -> bool:
@@ -105,6 +108,32 @@ class MockAIProvider(AIProvider):
             keyTrends=["Снижение веса на 4.2%"],
             redFlags=["Повышенная ЧДД во сне"],
             questionsForVet=["Требуется ли рентген?", "Нужна ли смена терапии?"],
+        )
+
+    async def chat(self, payload: ChatProviderInput) -> AiChatResult:
+        self.chat_calls += 1
+        if self._should_fail:
+            raise AppError(502, "AI_PROVIDER_ERROR", "Simulated provider outage")
+        transcript = "Рекс весит 18.5 килограмм" if payload.audio is not None else None
+        return AiChatResult(
+            threadTitle="Вес Рекса",
+            replyText="Нашла запись веса для Рекса. Подтвердите добавление.",
+            transcript=transcript,
+            proposedActions=[
+                ProposedChatAction(
+                    actionId="act_1",
+                    operation="CREATE",
+                    entityType="weightRecords",
+                    targetPetUuid="pet-1",
+                    targetPetName="Рекс",
+                    petResolutionConfidence="HIGH",
+                    title="Вес: 18.5 кг",
+                    summary="Добавить замер веса 18500 г для Рекса",
+                    data={"weightGrams": 18500.0, "note": "из чата"},
+                    attachUploadedIndices=[0] if payload.files else [],
+                )
+            ],
+            questions=["Это сегодняшний замер?"],
         )
 
 

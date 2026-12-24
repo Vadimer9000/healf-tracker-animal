@@ -97,6 +97,7 @@ fun PetProfileScreen(
     onOpenCareModule: (PetModule, Pet) -> Unit = { _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
     onOpenAiAnalysis: (Pet) -> Unit = {},
+    onOpenAiChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
@@ -206,26 +207,48 @@ fun PetProfileScreen(
                 )
 
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(colors.glassSurfaceFallback)
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
-                        .clickable(onClick = onAddPetClick)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Новый питомец",
-                        tint = colors.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Новый",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.primary
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.glassSurfaceFallback)
+                            .border(1.dp, colors.glassBorder, CircleShape)
+                            .clickable(onClick = onOpenAiChat),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "ИИ-чат",
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                            .background(colors.glassSurfaceFallback)
+                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
+                            .clickable(onClick = onAddPetClick)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Новый питомец",
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Новый",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primary
+                        )
+                    }
                 }
             }
 

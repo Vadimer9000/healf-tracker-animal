@@ -123,7 +123,8 @@ import java.util.Locale
 @Composable
 fun MainAppShell(
     viewModel: MainAppViewModel,
-    onOpenShowcase: () -> Unit
+    onOpenShowcase: () -> Unit,
+    onOpenAiChat: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val todayViewModel: TodayViewModel = hiltViewModel()
@@ -311,6 +312,7 @@ fun MainAppShell(
                         toastState = toastState,
                         onOpenSettings = { showSettingsSheet = true },
                         onOpenAccount = { showAccountSheet = true },
+                        onOpenAiChat = onOpenAiChat,
                         isCloudActive = accountState.session.canUseCloudFeatures,
                         onAddPetClick = openAddWizard,
                         onPetCardClick = { pet ->
@@ -352,7 +354,8 @@ fun MainAppShell(
                             aiTargetPet = pet
                             aiInitialSegment = AiSegment.DOCUMENT
                             showAiSheet = true
-                        }
+                        },
+                        onOpenAiChat = onOpenAiChat
                     )
 
                     DockTab.MEDCARD -> MedcardScreen(
@@ -445,6 +448,7 @@ fun MainAppShell(
                     when (action) {
                         RadialQuickAction.WEIGHT -> openVitalForPet(VitalSheetType.WEIGHT, state.activePet)
                         RadialQuickAction.TEMPERATURE -> openVitalForPet(VitalSheetType.TEMPERATURE, state.activePet)
+                        RadialQuickAction.AI_CHAT -> onOpenAiChat()
                         RadialQuickAction.SYMPTOM -> openVitalForPet(VitalSheetType.SYMPTOM, state.activePet)
                         RadialQuickAction.DOSAGE -> {
                             val target = state.activePet
@@ -687,11 +691,16 @@ fun MainAppShell(
                     editingPet = null
                 },
                 onSave = { draft, photoUri ->
-                    viewModel.savePet(draft, photoUri) { _, isNew ->
+                    viewModel.savePet(draft, photoUri) { _, isNew, photoError ->
                         showAddEditSheet = false
                         editingPet = null
                         viewModel.selectTab(DockTab.PET)
-                        toastState.show(if (isNew) "Питомец добавлен" else "Профиль обновлён")
+                        val msg = when {
+                            photoError != null -> "Профиль сохранён, но фото не загрузилось: $photoError"
+                            isNew -> "Питомец добавлен"
+                            else -> "Профиль обновлён"
+                        }
+                        toastState.show(msg)
                     }
                 },
                 onArchiveClick = { pet -> petPendingArchive = pet },

@@ -9,7 +9,13 @@ import aiosqlite
 from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
-from app.config import ALLOWED_MIME_EXTENSIONS, Settings, get_settings
+from app.config import (
+    ALLOWED_AUDIO_EXTENSIONS,
+    ALLOWED_DOCUMENT_EXTENSIONS,
+    ALLOWED_MIME_EXTENSIONS,
+    Settings,
+    get_settings,
+)
 from app.db import get_db
 from app.errors import AppError
 from app.premium import AccessContext, require_premium
@@ -17,6 +23,15 @@ from app.schemas import FileUploadResponse
 from app.time_utils import now_ms
 
 router = APIRouter(prefix="/v1/files", tags=["files"])
+
+
+def normalize_provider_mime(mime_type: str) -> str:
+    lower = (mime_type or "").split(";", 1)[0].strip().lower()
+    if lower in ("audio/m4a", "audio/x-m4a"):
+        return "audio/mp4"
+    if lower == "audio/x-wav":
+        return "audio/wav"
+    return lower
 
 
 def detect_valid_magic(data: bytes, mime_type: str) -> bool:
@@ -28,20 +43,44 @@ def detect_valid_magic(data: bytes, mime_type: str) -> bool:
         return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
     if mime_type == "application/pdf":
         return data.startswith(b"%PDF-")
+    if mime_type in ("audio/mp4", "audio/m4a", "audio/x-m4a"):
+        return len(data) >= 12 and data[4:8] == b"ftyp"
+    if mime_type == "audio/aac":
+        return (
+            (len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xF0) == 0xF0)
+            or (len(data) >= 12 and data[4:8] == b"ftyp")
+        )
+    if mime_type == "audio/ogg":
+        return data.startswith(b"OggS")
+    if mime_type == "audio/webm":
+        return data.startswith(b"\x1a\x45\xdf\xa3")
+    if mime_type in ("audio/wav", "audio/x-wav"):
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+    if mime_type == "audio/mpeg":
+        return data.startswith(b"ID3") or (
+            len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0
+        )
     return False
 
 
 async def read_and_validate_upload(
     upload: UploadFile,
     max_bytes: int,
+    allowed_extensions: dict[str, str] | None = None,
 ) -> tuple[bytes, str, str]:
+    allowed = allowed_extensions or ALLOWED_MIME_EXTENSIONS
     mime_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
-    if mime_type not in ALLOWED_MIME_EXTENSIONS:
+    if mime_type not in allowed:
+        if allowed is ALLOWED_AUDIO_EXTENSIONS:
+            hint = "Разрешены аудио M4A/MP4, AAC, OGG, WebM, WAV и MP3."
+        elif allowed is ALLOWED_DOCUMENT_EXTENSIONS:
+            hint = "Разрешены JPEG, PNG, WebP и PDF."
+        else:
+            hint = "Разрешены JPEG, PNG, WebP, PDF и аудио M4A/MP4/AAC/OGG/WebM/WAV/MP3."
         raise AppError(
             status.HTTP_400_BAD_REQUEST,
             "UNSUPPORTED_MEDIA_TYPE",
-            f"Неподдерживаемый формат файла: {mime_type or 'unknown'}. "
-            "Разрешены JPEG, PNG, WebP и PDF.",
+            f"Неподдерживаемый формат файла: {mime_type or 'unknown'}. {hint}",
         )
 
     chunks: list[bytes] = []

@@ -215,17 +215,33 @@ class MainAppViewModel @Inject constructor(
     fun savePet(
         draft: PetDraft,
         newPhotoUri: Uri?,
-        onSaved: (pet: Pet, isNew: Boolean) -> Unit
+        onSaved: (pet: Pet, isNew: Boolean, photoError: String?) -> Unit
     ) {
         viewModelScope.launch {
             val isNew = draft.existingPet == null
             val uuid = draft.existingPet?.uuid ?: UUID.randomUUID().toString()
             val existingPhotoPath = draft.existingPet?.photoPath
+            var photoError: String? = null
+            var oldPhotoToDelete: String? = null
 
             val resolvedPhotoPath = when {
-                newPhotoUri != null -> photoStorage.savePetPhoto(newPhotoUri, uuid) ?: existingPhotoPath
+                newPhotoUri != null -> {
+                    val result = photoStorage.savePetPhotoResult(newPhotoUri, uuid)
+                    result.fold(
+                        onSuccess = { newPath ->
+                            if (!existingPhotoPath.isNullOrBlank() && existingPhotoPath != newPath) {
+                                oldPhotoToDelete = existingPhotoPath
+                            }
+                            newPath
+                        },
+                        onFailure = { err ->
+                            photoError = err.message ?: "Не удалось сохранить фотографию"
+                            existingPhotoPath
+                        }
+                    )
+                }
                 draft.removeExistingPhoto -> {
-                    photoStorage.deletePetPhoto(existingPhotoPath)
+                    oldPhotoToDelete = existingPhotoPath
                     null
                 }
                 else -> existingPhotoPath
@@ -272,6 +288,7 @@ class MainAppViewModel @Inject constructor(
             )
 
             val saved = petRepository.savePet(petToSave)
+            oldPhotoToDelete?.let { photoStorage.deletePetPhoto(it) }
             if (isNew && initialWeightGrams != null) {
                 vitalsRepository.saveWeight(
                     WeightRecord(
@@ -284,7 +301,7 @@ class MainAppViewModel @Inject constructor(
                 )
             }
             preferencesRepository.setLastSelectedPetUuid(saved.uuid)
-            onSaved(saved, isNew)
+            onSaved(saved, isNew, photoError)
         }
     }
 

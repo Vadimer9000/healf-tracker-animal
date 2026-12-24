@@ -60,12 +60,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
@@ -110,9 +112,22 @@ fun PetAvatar(
     borderWidth: Dp = 2.dp
 ) {
     val colors = PetPulseTheme.colors
+    val context = LocalContext.current
     val accent = colors.accentAt(accentColorIndex)
-    val photoFile = remember(photoPath) {
-        photoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+    val photoRequest = remember(photoPath, context) {
+        val file = photoPath
+            ?.takeIf { it.isNotBlank() && !it.startsWith("petpulse-file://") }
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.length() > 0L }
+        file?.let {
+            val cacheKey = "${it.absolutePath}:${it.length()}:${it.lastModified()}"
+            ImageRequest.Builder(context)
+                .data(it)
+                .memoryCacheKey(cacheKey)
+                .diskCacheKey(cacheKey)
+                .crossfade(true)
+                .build()
+        }
     }
 
     Box(
@@ -123,9 +138,9 @@ fun PetAvatar(
             .border(borderWidth, accent.tint.copy(alpha = 0.55f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (photoFile != null) {
+        if (photoRequest != null) {
             AsyncImage(
-                model = photoFile,
+                model = photoRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

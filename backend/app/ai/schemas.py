@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -9,6 +9,25 @@ DEFAULT_DISCLAIMER = (
     "диагностику и назначения ветеринарного врача. Любые изменения дозировок или схемы лечения "
     "обязательно согласуйте со специалистом."
 )
+
+ChatActionOperation = Literal["CREATE", "UPDATE", "DELETE"]
+ChatEntityType = Literal[
+    "pets",
+    "weightRecords",
+    "temperatureRecords",
+    "breathingRecords",
+    "symptomLogs",
+    "treatmentEpisodes",
+    "medicationSchedules",
+    "preventativeRecords",
+    "foodProfiles",
+    "foodTransitions",
+    "taskActionLogs",
+    "vetClinics",
+    "vetDoctors",
+    "vetVisits",
+]
+PetResolutionConfidence = Literal["HIGH", "LOW", "AMBIGUOUS", "NEW_PET"]
 
 DocumentType = Literal[
     "LAB_RESULTS",
@@ -141,4 +160,46 @@ class AnamnesisResult(BaseModel):
 
 
 class AnamnesisResponse(AnamnesisResult):
+    quotaRemaining: int = Field(..., ge=0)
+
+
+class ChatActionWarning(BaseModel):
+    severity: RiskSeverity = "WARNING"
+    title: str
+    detail: str
+
+
+class ProposedChatAction(BaseModel):
+    actionId: str = Field(..., min_length=1, max_length=64)
+    operation: ChatActionOperation = "CREATE"
+    entityType: ChatEntityType
+    targetPetUuid: str | None = None
+    targetPetName: str | None = None
+    petResolutionConfidence: PetResolutionConfidence = "HIGH"
+    targetRecordUuid: str | None = None
+    title: str = Field(..., min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=2000)
+    data: dict[str, Any] = Field(default_factory=dict)
+    attachUploadedIndices: list[int] = Field(default_factory=list)
+    warnings: list[ChatActionWarning] = Field(default_factory=list)
+    missingFields: list[str] = Field(default_factory=list)
+
+
+class AiChatResult(BaseModel):
+    threadTitle: str | None = None
+    replyText: str
+    transcript: str | None = None
+    proposedActions: list[ProposedChatAction] = Field(default_factory=list)
+    warnings: list[ChatActionWarning] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)
+    disclaimer: str = DEFAULT_DISCLAIMER
+
+    @field_validator("disclaimer")
+    @classmethod
+    def ensure_chat_disclaimer(cls, v: str) -> str:
+        text = (v or "").strip()
+        return text if text else DEFAULT_DISCLAIMER
+
+
+class AiChatResponse(AiChatResult):
     quotaRemaining: int = Field(..., ge=0)

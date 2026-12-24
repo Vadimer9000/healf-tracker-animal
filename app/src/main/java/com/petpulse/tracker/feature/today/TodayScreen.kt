@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
@@ -105,6 +106,7 @@ fun TodayScreen(
     toastState: GlassToastState,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit = {},
+    onOpenAiChat: () -> Unit = {},
     isCloudActive: Boolean = false,
     onAddPetClick: () -> Unit,
     onPetCardClick: (Pet) -> Unit,
@@ -205,6 +207,23 @@ fun TodayScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    GlassSurface(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable(onClick = onOpenAiChat),
+                        shape = CircleShape,
+                        blurRadius = 20.dp
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "ИИ-чат",
+                                tint = colors.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     GlassSurface(
                         modifier = Modifier
                             .size(44.dp)

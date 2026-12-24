@@ -373,3 +373,41 @@ data class AnamnesisResponseDto(
     val disclaimer: String = "",
     val quotaRemaining: Int = 0
 )
+
+// --- AI Chat ---
+
+@Serializable
+data class ChatActionWarningDto(
+    val severity: String = "WARNING",
+    val title: String = "",
+    val detail: String = ""
+)
+
+@Serializable
+data class ProposedChatActionDto(
+    val actionId: String = "",
+    val operation: String = "CREATE",
+    val entityType: String = "",
+    val targetPetUuid: String? = null,
+    val targetPetName: String? = null,
+    val petResolutionConfidence: String = "HIGH",
+    val targetRecordUuid: String? = null,
+    val title: String = "",
+    val summary: String = "",
+    val data: JsonObject = JsonObject(emptyMap()),
+    val attachUploadedIndices: List<Int> = emptyList(),
+    val warnings: List<ChatActionWarningDto> = emptyList(),
+    val missingFields: List<String> = emptyList()
+)
+
+@Serializable
+data class AiChatResponseDto(
+    val threadTitle: String? = null,
+    val replyText: String = "",
+    val transcript: String? = null,
+    val proposedActions: List<ProposedChatActionDto> = emptyList(),
+    val warnings: List<ChatActionWarningDto> = emptyList(),
+    val questions: List<String> = emptyList(),
+    val disclaimer: String = "",
+    val quotaRemaining: Int = 0
+)

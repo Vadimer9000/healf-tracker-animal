@@ -7,3 +7,6 @@ data object MainShellRoute
 
 @Serializable
 data object ShowcaseRoute
+
+@Serializable
+data object AiChatRoute

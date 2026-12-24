@@ -16,7 +16,7 @@ import org.junit.Test
 class SyncPayloadHelperTest {
 
     @Test
-    fun `contains exactly 14 synced entity types matching backend config`() {
+    fun `contains exactly 17 synced entity types matching backend config`() {
         val expected = listOf(
             "pets",
             "weightRecords",
@@ -31,9 +31,12 @@ class SyncPayloadHelperTest {
             "taskActionLogs",
             "vetClinics",
             "vetDoctors",
-            "vetVisits"
+            "vetVisits",
+            "aiChatThreads",
+            "aiChatMessages",
+            "aiChangeLogs"
         )
-        assertEquals(14, SyncPayloadHelper.ALL_ENTITY_TYPES.size)
+        assertEquals(17, SyncPayloadHelper.ALL_ENTITY_TYPES.size)
         assertEquals(expected, SyncPayloadHelper.ALL_ENTITY_TYPES)
     }
 
@@ -96,5 +99,7 @@ class SyncPayloadHelperTest {
         assertEquals("image/png", SyncPayloadHelper.guessMimeType("/x/a.png"))
         assertEquals("image/webp", SyncPayloadHelper.guessMimeType("/x/a.webp"))
         assertEquals("image/jpeg", SyncPayloadHelper.guessMimeType("/x/a.jpg"))
+        assertEquals("audio/mp4", SyncPayloadHelper.guessMimeType("/x/voice.m4a"))
+        assertEquals("audio/ogg", SyncPayloadHelper.guessMimeType("/x/voice.ogg"))
     }
 }

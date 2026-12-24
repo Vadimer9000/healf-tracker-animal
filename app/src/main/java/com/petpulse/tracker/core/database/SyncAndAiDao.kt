@@ -36,7 +36,7 @@ interface SyncAndAiDao {
     @Query("DELETE FROM ai_analysis_records WHERE uuid = :uuid")
     suspend fun deleteAiRecord(uuid: String)
 
-    // --- Pending upload counter across all 14 synced tables ---
+    // --- Pending upload counter across all 17 synced tables ---
     @Query(
         "SELECT " +
             "(SELECT COUNT(*) FROM pets WHERE syncStatus = 'PENDING_UPLOAD') + " +
@@ -52,7 +52,10 @@ interface SyncAndAiDao {
             "(SELECT COUNT(*) FROM task_action_logs WHERE syncStatus = 'PENDING_UPLOAD') + " +
             "(SELECT COUNT(*) FROM vet_clinics WHERE syncStatus = 'PENDING_UPLOAD') + " +
             "(SELECT COUNT(*) FROM vet_doctors WHERE syncStatus = 'PENDING_UPLOAD') + " +
-            "(SELECT COUNT(*) FROM vet_visits WHERE syncStatus = 'PENDING_UPLOAD')"
+            "(SELECT COUNT(*) FROM vet_visits WHERE syncStatus = 'PENDING_UPLOAD') + " +
+            "(SELECT COUNT(*) FROM ai_chat_threads WHERE syncStatus = 'PENDING_UPLOAD') + " +
+            "(SELECT COUNT(*) FROM ai_chat_messages WHERE syncStatus = 'PENDING_UPLOAD') + " +
+            "(SELECT COUNT(*) FROM ai_change_logs WHERE syncStatus = 'PENDING_UPLOAD')"
     )
     fun observePendingUploadCount(): Flow<Int>
 }

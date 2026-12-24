@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object SyncPayloadHelper {
     const val FILE_REF_PREFIX = "petpulse-file://"
 
-    // Strict 14 entityType names matching backend/app/config.py and PetPulseBackupPayload
+    // Strict 17 entityType names matching backend/app/config.py
     const val ENTITY_PETS = "pets"
     const val ENTITY_WEIGHT_RECORDS = "weightRecords"
     const val ENTITY_TEMPERATURE_RECORDS = "temperatureRecords"
@@ -28,6 +28,9 @@ object SyncPayloadHelper {
     const val ENTITY_VET_CLINICS = "vetClinics"
     const val ENTITY_VET_DOCTORS = "vetDoctors"
     const val ENTITY_VET_VISITS = "vetVisits"
+    const val ENTITY_AI_CHAT_THREADS = "aiChatThreads"
+    const val ENTITY_AI_CHAT_MESSAGES = "aiChatMessages"
+    const val ENTITY_AI_CHANGE_LOGS = "aiChangeLogs"
 
     val ALL_ENTITY_TYPES: List<String> = listOf(
         ENTITY_PETS,
@@ -43,14 +46,18 @@ object SyncPayloadHelper {
         ENTITY_TASK_ACTION_LOGS,
         ENTITY_VET_CLINICS,
         ENTITY_VET_DOCTORS,
-        ENTITY_VET_VISITS
+        ENTITY_VET_VISITS,
+        ENTITY_AI_CHAT_THREADS,
+        ENTITY_AI_CHAT_MESSAGES,
+        ENTITY_AI_CHANGE_LOGS
     )
 
     private val FILE_FIELDS_BY_ENTITY: Map<String, List<String>> = mapOf(
         ENTITY_PETS to listOf("photoPath"),
         ENTITY_SYMPTOM_LOGS to listOf("photoPaths"),
         ENTITY_PREVENTATIVE_RECORDS to listOf("stickerPhotoPath"),
-        ENTITY_VET_VISITS to listOf("attachmentPaths")
+        ENTITY_VET_VISITS to listOf("attachmentPaths"),
+        ENTITY_AI_CHAT_MESSAGES to listOf("audioPath", "attachmentPaths")
     )
 
     fun fileFieldsFor(entityType: String): List<String> =
@@ -61,6 +68,7 @@ object SyncPayloadHelper {
         ENTITY_SYMPTOM_LOGS -> "symptom_photos"
         ENTITY_PREVENTATIVE_RECORDS -> "vaccine_stickers"
         ENTITY_VET_VISITS -> "visit_attachments"
+        ENTITY_AI_CHAT_MESSAGES -> "ai_chat_attachments"
         else -> "synced_files"
     }
 
@@ -77,6 +85,12 @@ object SyncPayloadHelper {
             lower.endsWith(".png") -> "image/png"
             lower.endsWith(".webp") -> "image/webp"
             lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".m4a") -> "audio/mp4"
+            lower.endsWith(".aac") -> "audio/aac"
+            lower.endsWith(".ogg") -> "audio/ogg"
+            lower.endsWith(".webm") -> "audio/webm"
+            lower.endsWith(".wav") -> "audio/wav"
+            lower.endsWith(".mp3") -> "audio/mpeg"
             else -> "image/jpeg"
         }
     }

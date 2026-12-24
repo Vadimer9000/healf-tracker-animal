@@ -13,6 +13,7 @@ from tests.conftest import MockAIProvider, auth_headers, register_user
 
 MINIMAL_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 MINIMAL_PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+MINIMAL_M4A = b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42"
 
 
 def test_extract_json_object_strips_markdown_fences():
@@ -282,3 +283,66 @@ async def test_gemini_provider_fallback_on_transient_errors(monkeypatch):
         await provider._generate_json("sys", [{"text": "hi"}])
     assert exc_400.value.status_code == 502
     assert len(called_urls) == 1
+
+
+@pytest.mark.asyncio
+async def test_ai_chat_audio_text_files_and_quota(
+    client: AsyncClient,
+    app_instance,
+    mock_ai: MockAIProvider,
+):
+    u = await register_user(client, "chat@example.com", display_name="Chat User")
+    await grant_premium_for_email(app_instance.state.db, "chat@example.com", days=30, ai_quota=3)
+    headers = auth_headers(u["accessToken"])
+
+    # Audio upload via /v1/files is supported
+    up_audio = await client.post(
+        "/v1/files",
+        files={"file": ("voice.m4a", MINIMAL_M4A, "audio/mp4")},
+        headers=headers,
+    )
+    assert up_audio.status_code == 201, up_audio.text
+
+    ctx_json = json.dumps({"pets": [{"uuid": "pet-1", "name": "Рекс", "species": "DOG"}]})
+
+    # Empty input rejected
+    empty_resp = await client.post(
+        "/v1/ai/chat",
+        data={"householdContextJson": ctx_json, "messageText": "   "},
+        headers=headers,
+    )
+    assert empty_resp.status_code == 400
+    assert empty_resp.json()["code"] == "EMPTY_CHAT_INPUT"
+
+    # Voice + photo chat succeeds and consumes 1 quota
+    chat_resp = await client.post(
+        "/v1/ai/chat",
+        data={
+            "householdContextJson": ctx_json,
+            "historyJson": "[]",
+            "pendingDraftsJson": "[]",
+            "messageText": "",
+        },
+        files=[
+            ("audio", ("voice.m4a", MINIMAL_M4A, "audio/mp4")),
+            ("files", ("scale.jpg", MINIMAL_JPEG, "image/jpeg")),
+        ],
+        headers=headers,
+    )
+    assert chat_resp.status_code == 200, chat_resp.text
+    body = chat_resp.json()
+    assert body["transcript"] == "Рекс весит 18.5 килограмм"
+    assert body["proposedActions"][0]["entityType"] == "weightRecords"
+    assert body["proposedActions"][0]["attachUploadedIndices"] == [0]
+    assert body["quotaRemaining"] == 2
+    assert mock_ai.chat_calls == 1
+
+    # Invalid audio magic rejected
+    bad_audio = await client.post(
+        "/v1/ai/chat",
+        data={"householdContextJson": ctx_json},
+        files=[("audio", ("fake.m4a", b"not-audio", "audio/mp4"))],
+        headers=headers,
+    )
+    assert bad_audio.status_code == 400
+    assert bad_audio.json()["code"] == "INVALID_FILE_SIGNATURE"

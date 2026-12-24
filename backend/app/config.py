@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Strict whitelist matching all 14 record lists in Android PetPulseBackupPayload
+# Strict whitelist matching all 17 record lists synced with Android PetPulse
 SYNC_ENTITY_TYPES: tuple[str, ...] = (
     "pets",
     "weightRecords",
@@ -23,14 +23,34 @@ SYNC_ENTITY_TYPES: tuple[str, ...] = (
     "vetClinics",
     "vetDoctors",
     "vetVisits",
+    "aiChatThreads",
+    "aiChatMessages",
+    "aiChangeLogs",
 )
 SYNC_ENTITY_TYPES_SET: frozenset[str] = frozenset(SYNC_ENTITY_TYPES)
 
-ALLOWED_MIME_EXTENSIONS: dict[str, str] = {
+ALLOWED_DOCUMENT_EXTENSIONS: dict[str, str] = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
     "image/webp": ".webp",
     "application/pdf": ".pdf",
+}
+
+ALLOWED_AUDIO_EXTENSIONS: dict[str, str] = {
+    "audio/mp4": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/aac": ".aac",
+    "audio/ogg": ".ogg",
+    "audio/webm": ".webm",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+}
+
+ALLOWED_MIME_EXTENSIONS: dict[str, str] = {
+    **ALLOWED_DOCUMENT_EXTENSIONS,
+    **ALLOWED_AUDIO_EXTENSIONS,
 }
 
 INVITE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

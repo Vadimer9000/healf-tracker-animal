@@ -14,16 +14,27 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
+import com.petpulse.tracker.core.navigation.AiChatRoute
 import com.petpulse.tracker.core.navigation.MainShellRoute
 import com.petpulse.tracker.core.navigation.ShowcaseRoute
+import com.petpulse.tracker.core.notifications.CareEntryPoint
 import com.petpulse.tracker.core.preferences.ThemeMode
+import com.petpulse.tracker.feature.aichat.AiChatScreen
 import com.petpulse.tracker.feature.main.MainAppShell
 import com.petpulse.tracker.feature.main.MainAppViewModel
 import com.petpulse.tracker.feature.showcase.DesignShowcaseScreen
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        EntryPointAccessors.fromApplication(applicationContext, CareEntryPoint::class.java)
+            .autoSyncScheduler()
+            .onAppForeground()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -59,7 +70,14 @@ class MainActivity : ComponentActivity() {
                     composable<MainShellRoute> {
                         MainAppShell(
                             viewModel = mainViewModel,
-                            onOpenShowcase = { navController.navigate(ShowcaseRoute) }
+                            onOpenShowcase = { navController.navigate(ShowcaseRoute) },
+                            onOpenAiChat = { navController.navigate(AiChatRoute) }
+                        )
+                    }
+                    composable<AiChatRoute> {
+                        AiChatScreen(
+                            onBack = { navController.popBackStack() },
+                            activePetUuid = state.activePet?.uuid
                         )
                     }
                     composable<ShowcaseRoute> {

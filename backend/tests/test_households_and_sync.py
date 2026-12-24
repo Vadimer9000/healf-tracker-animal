@@ -239,3 +239,43 @@ async def test_delta_sync_accepts_v6_food_and_portion_fields(client: AsyncClient
     )
     assert resp.status_code == 200, resp.text
     assert set(resp.json()["acceptedUuids"]) == {"food-temp-1", "log-portion-1"}
+
+
+@pytest.mark.asyncio
+async def test_delta_sync_accepts_ai_chat_and_change_logs(client: AsyncClient, app_instance):
+    user = await register_user(client, "aisync@example.com", display_name="AISync")
+    await grant_premium_for_email(app_instance.state.db, "aisync@example.com", days=30)
+    headers = auth_headers(user["accessToken"])
+
+    resp = await client.post(
+        "/v1/sync",
+        json={
+            "sinceServerTs": 0,
+            "changes": [
+                {
+                    "entityType": "aiChatThreads",
+                    "uuid": "thread-1",
+                    "updatedAt": 4000,
+                    "isDeleted": False,
+                    "payload": {"uuid": "thread-1", "title": "Вес Рекса", "isPinned": False, "updatedAt": 4000},
+                },
+                {
+                    "entityType": "aiChatMessages",
+                    "uuid": "msg-1",
+                    "updatedAt": 4001,
+                    "isDeleted": False,
+                    "payload": {"uuid": "msg-1", "threadUuid": "thread-1", "role": "USER", "text": "Привет", "updatedAt": 4001},
+                },
+                {
+                    "entityType": "aiChangeLogs",
+                    "uuid": "chg-1",
+                    "updatedAt": 4002,
+                    "isDeleted": False,
+                    "payload": {"uuid": "chg-1", "entityType": "weightRecords", "recordUuid": "w-1", "operation": "CREATE", "updatedAt": 4002},
+                },
+            ],
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert set(resp.json()["acceptedUuids"]) == {"thread-1", "msg-1", "chg-1"}

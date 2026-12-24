@@ -13,12 +13,20 @@ from fastapi import status
 from pydantic import BaseModel, ValidationError
 
 from app.ai.prompts import (
+    AI_CHAT_SYSTEM_PROMPT,
     ANALYZE_DOCUMENT_SYSTEM_PROMPT,
     ANAMNESIS_SYSTEM_PROMPT,
     build_analyze_user_text,
     build_anamnesis_user_text,
+    build_chat_user_text,
 )
-from app.ai.schemas import AnamnesisRequest, AnamnesisResult, AnalyzeDocumentResult, PetContext
+from app.ai.schemas import (
+    AiChatResult,
+    AnamnesisRequest,
+    AnamnesisResult,
+    AnalyzeDocumentResult,
+    PetContext,
+)
 from app.config import Settings, get_settings
 from app.errors import AppError
 
@@ -35,6 +43,25 @@ class DocumentAttachment:
     filename: str
     mime_type: str
     data: bytes
+
+
+@dataclass(frozen=True)
+class ChatProviderInput:
+    household_context_json: str
+    history_json: str
+    pending_drafts_json: str
+    message_text: str
+    audio: DocumentAttachment | None
+    files: list[DocumentAttachment]
+
+
+def _normalize_inline_mime(mime_type: str) -> str:
+    lower = (mime_type or "").split(";", 1)[0].strip().lower()
+    if lower in ("audio/m4a", "audio/x-m4a"):
+        return "audio/mp4"
+    if lower == "audio/x-wav":
+        return "audio/wav"
+    return lower
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -99,6 +126,10 @@ class AIProvider(ABC):
 
     @abstractmethod
     async def build_anamnesis(self, request: AnamnesisRequest) -> AnamnesisResult:
+        ...
+
+    @abstractmethod
+    async def chat(self, payload: ChatProviderInput) -> AiChatResult:
         ...
 
 
@@ -273,6 +304,37 @@ class GeminiProvider(_BaseHttpAIProvider):
         raw = await self._generate_json(ANAMNESIS_SYSTEM_PROMPT, parts)
         return _parse_model(raw, AnamnesisResult)
 
+    async def chat(self, payload: ChatProviderInput) -> AiChatResult:
+        user_text = build_chat_user_text(
+            household_context_json=payload.household_context_json,
+            history_json=payload.history_json,
+            pending_drafts_json=payload.pending_drafts_json,
+            message_text=payload.message_text,
+            uploaded_files_summary=[f"{f.filename} ({f.mime_type})" for f in payload.files],
+            has_audio=payload.audio is not None,
+        )
+        parts: list[dict[str, Any]] = [{"text": user_text}]
+        if payload.audio is not None:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": _normalize_inline_mime(payload.audio.mime_type),
+                        "data": base64.b64encode(payload.audio.data).decode("ascii"),
+                    }
+                }
+            )
+        for att in payload.files:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": _normalize_inline_mime(att.mime_type),
+                        "data": base64.b64encode(att.data).decode("ascii"),
+                    }
+                }
+            )
+        raw = await self._generate_json(AI_CHAT_SYSTEM_PROMPT, parts)
+        return _parse_model(raw, AiChatResult)
+
 
 class OpenAICompatibleProvider(_BaseHttpAIProvider):
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -363,6 +425,49 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
             build_anamnesis_user_text(request),
         )
         return _parse_model(raw, AnamnesisResult)
+
+    async def chat(self, payload: ChatProviderInput) -> AiChatResult:
+        user_text = build_chat_user_text(
+            household_context_json=payload.household_context_json,
+            history_json=payload.history_json,
+            pending_drafts_json=payload.pending_drafts_json,
+            message_text=payload.message_text,
+            uploaded_files_summary=[f"{f.filename} ({f.mime_type})" for f in payload.files],
+            has_audio=payload.audio is not None,
+        )
+        content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+        if payload.audio is not None:
+            fmt = _normalize_inline_mime(payload.audio.mime_type).split("/")[-1]
+            if fmt == "mpeg":
+                fmt = "mp3"
+            content.append(
+                {
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": base64.b64encode(payload.audio.data).decode("ascii"),
+                        "format": fmt,
+                    },
+                }
+            )
+        for att in payload.files:
+            b64 = base64.b64encode(att.data).decode("ascii")
+            data_url = f"data:{att.mime_type};base64,{b64}"
+            if att.mime_type == "application/pdf":
+                content.append(
+                    {
+                        "type": "file",
+                        "file": {"filename": att.filename, "file_data": data_url},
+                    }
+                )
+            else:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": data_url},
+                    }
+                )
+        raw = await self._generate_json(AI_CHAT_SYSTEM_PROMPT, content)
+        return _parse_model(raw, AiChatResult)
 
 
 def build_ai_provider(settings: Settings) -> AIProvider:

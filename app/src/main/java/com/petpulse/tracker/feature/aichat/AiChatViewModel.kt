@@ -1,0 +1,642 @@
+package com.petpulse.tracker.feature.aichat
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.petpulse.tracker.core.database.AiChatRepository
+import com.petpulse.tracker.core.database.PetPhotoStorage
+import com.petpulse.tracker.core.database.PetRepository
+import com.petpulse.tracker.core.model.AiChangeLogEntry
+import com.petpulse.tracker.core.model.AiChatMessage
+import com.petpulse.tracker.core.model.AiChatRole
+import com.petpulse.tracker.core.model.AiChatThread
+import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.network.api.AccountSession
+import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.network.api.AiUploadFile
+import com.petpulse.tracker.core.network.api.ApiJson
+import com.petpulse.tracker.core.network.api.ApiResult
+import com.petpulse.tracker.core.network.api.ChatActionWarningDto
+import com.petpulse.tracker.core.network.api.PetPulseApiClient
+import com.petpulse.tracker.core.network.api.ProposedChatActionDto
+import com.petpulse.tracker.core.sync.SyncPayloadHelper
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+
+@Immutable
+data class PendingChatAttachment(
+    val id: String,
+    val displayName: String,
+    val localPath: String,
+    val mimeType: String,
+    val isPdf: Boolean,
+    val sizeBytes: Long
+)
+
+@Immutable
+data class AiChatUiState(
+    val session: AccountSession = AccountSession(),
+    val pets: List<Pet> = emptyList(),
+    val threads: List<AiChatThread> = emptyList(),
+    val activeThreadUuid: String? = null,
+    val messages: List<AiChatMessage> = emptyList(),
+    val changeLogs: List<AiChangeLogEntry> = emptyList(),
+    val pendingAttachments: List<PendingChatAttachment> = emptyList(),
+    val isSending: Boolean = false,
+    val isApplying: Boolean = false,
+    val isRecording: Boolean = false,
+    val recordingElapsedMs: Long = 0L,
+    val playbackState: VoicePlaybackState = VoicePlaybackState(),
+    val errorMessage: String? = null,
+    val infoMessage: String? = null
+) {
+    val activeThread: AiChatThread?
+        get() = threads.firstOrNull { it.uuid == activeThreadUuid }
+}
+
+@HiltViewModel
+class AiChatViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val aiChatRepository: AiChatRepository,
+    private val petRepository: PetRepository,
+    private val photoStorage: PetPhotoStorage,
+    private val sessionStore: AccountSessionStore,
+    private val apiClient: PetPulseApiClient,
+    private val actionExecutor: AiChatActionExecutor,
+    val voicePlayer: VoicePlayerHelper
+) : ViewModel() {
+
+    private val activeThreadUuid = MutableStateFlow<String?>(null)
+    private val pendingAttachments = MutableStateFlow<List<PendingChatAttachment>>(emptyList())
+    private val isSending = MutableStateFlow(false)
+    private val isApplying = MutableStateFlow(false)
+    private val isRecording = MutableStateFlow(false)
+    private val recordingElapsedMs = MutableStateFlow(0L)
+    private val errorMessage = MutableStateFlow<String?>(null)
+    private val infoMessage = MutableStateFlow<String?>(null)
+
+    private val recorder = VoiceRecorderHelper(context)
+    private var recordingTimerJob: Job? = null
+    private var playbackPollJob: Job? = null
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val activeMessagesFlow = activeThreadUuid.flatMapLatest { threadId ->
+        if (threadId == null || threadId == CHANGE_LOG_THREAD_UUID) flowOf(emptyList())
+        else aiChatRepository.observeMessages(threadId)
+    }
+
+    private val statusBundle = combine(
+        isSending,
+        isApplying,
+        isRecording,
+        recordingElapsedMs,
+        combine(errorMessage, infoMessage) { e, i -> e to i }
+    ) { sending, applying, rec, elapsed, msgs ->
+        StatusBundle(sending, applying, rec, elapsed, msgs.first, msgs.second)
+    }
+
+    private data class StatusBundle(
+        val sending: Boolean,
+        val applying: Boolean,
+        val recording: Boolean,
+        val elapsedMs: Long,
+        val error: String?,
+        val info: String?
+    )
+
+    val uiState: StateFlow<AiChatUiState> = combine(
+        combine(sessionStore.session, petRepository.observeActivePets(), aiChatRepository.observeThreads()) { s, p, t ->
+            Triple(s, p, t)
+        },
+        combine(activeThreadUuid, activeMessagesFlow, aiChatRepository.observeChangeLogs()) { id, msgs, logs ->
+            Triple(id, msgs, logs)
+        },
+        pendingAttachments,
+        voicePlayer.state,
+        statusBundle
+    ) { core, threadData, attachments, playback, status ->
+        val (session, pets, dbThreads) = core
+        val (activeId, messages, changeLogs) = threadData
+        val pinnedChangeLogThread = AiChatThread(
+            uuid = CHANGE_LOG_THREAD_UUID,
+            title = "История изменений",
+            isPinned = true,
+            isChangeLog = true,
+            lastMessagePreview = changeLogs.firstOrNull()?.let { "${it.operation.labelRu}: ${it.title}" }
+                ?: "Подтверждённые действия из ИИ-чата",
+            updatedAt = changeLogs.firstOrNull()?.createdAt ?: 0L
+        )
+        val mergedThreads = buildList {
+            add(pinnedChangeLogThread)
+            addAll(dbThreads.filterNot { it.isChangeLog || it.uuid == CHANGE_LOG_THREAD_UUID })
+        }
+        AiChatUiState(
+            session = session,
+            pets = pets,
+            threads = mergedThreads,
+            activeThreadUuid = activeId,
+            messages = messages,
+            changeLogs = changeLogs,
+            pendingAttachments = attachments,
+            isSending = status.sending,
+            isApplying = status.applying,
+            isRecording = status.recording,
+            recordingElapsedMs = status.elapsedMs,
+            playbackState = playback,
+            errorMessage = status.error,
+            infoMessage = status.info
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AiChatUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            voicePlayer.state.collect { state ->
+                if (state.isPlaying && playbackPollJob == null) {
+                    playbackPollJob = viewModelScope.launch {
+                        while (voicePlayer.state.value.isPlaying) {
+                            delay(250L)
+                            voicePlayer.pollProgress()
+                        }
+                        playbackPollJob = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearMessages() {
+        errorMessage.value = null
+        infoMessage.value = null
+    }
+
+    fun openThread(threadUuid: String) {
+        activeThreadUuid.value = threadUuid
+        clearMessages()
+    }
+
+    fun closeActiveThread() {
+        cancelRecording()
+        activeThreadUuid.value = null
+        clearMessages()
+    }
+
+    fun startNewDialog() {
+        viewModelScope.launch {
+            val session = sessionStore.current()
+            val thread = aiChatRepository.saveThread(
+                AiChatThread(
+                    uuid = UUID.randomUUID().toString(),
+                    title = "Новый диалог",
+                    isPinned = false,
+                    isChangeLog = false,
+                    createdByUserId = session.userId,
+                    createdByName = session.displayName.ifBlank { session.email.substringBefore("@") }
+                )
+            )
+            activeThreadUuid.value = thread.uuid
+            clearMessages()
+        }
+    }
+
+    fun deleteThread(threadUuid: String) {
+        if (threadUuid == CHANGE_LOG_THREAD_UUID) return
+        viewModelScope.launch {
+            aiChatRepository.softDeleteThread(threadUuid)
+            if (activeThreadUuid.value == threadUuid) {
+                activeThreadUuid.value = null
+            }
+        }
+    }
+
+    fun addImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val room = MAX_FILES - pendingAttachments.value.size
+            if (room <= 0) {
+                errorMessage.value = "Можно прикрепить не более $MAX_FILES файлов"
+                return@launch
+            }
+            val added = withContext(Dispatchers.IO) {
+                uris.take(room).mapNotNull { uri ->
+                    val id = UUID.randomUUID().toString()
+                    val path = photoStorage.saveAiChatImage(uri, id) ?: return@mapNotNull null
+                    val f = File(path)
+                    PendingChatAttachment(
+                        id = id,
+                        displayName = queryDisplayName(uri) ?: "photo_${id.take(6)}.jpg",
+                        localPath = path,
+                        mimeType = "image/jpeg",
+                        isPdf = false,
+                        sizeBytes = f.length()
+                    )
+                }
+            }
+            if (added.isNotEmpty()) {
+                pendingAttachments.value = pendingAttachments.value + added
+            } else {
+                errorMessage.value = "Не удалось подготовить фото"
+            }
+        }
+    }
+
+    fun addPdfs(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val room = MAX_FILES - pendingAttachments.value.size
+            if (room <= 0) {
+                errorMessage.value = "Можно прикрепить не более $MAX_FILES файлов"
+                return@launch
+            }
+            var oversized = false
+            val added = withContext(Dispatchers.IO) {
+                uris.take(room).mapNotNull { uri ->
+                    val id = UUID.randomUUID().toString()
+                    val path = photoStorage.saveAiChatPdf(uri, id) ?: return@mapNotNull null
+                    val f = File(path)
+                    if (f.length() > MAX_FILE_BYTES) {
+                        f.delete()
+                        oversized = true
+                        null
+                    } else {
+                        PendingChatAttachment(
+                            id = id,
+                            displayName = queryDisplayName(uri) ?: "document_${id.take(6)}.pdf",
+                            localPath = path,
+                            mimeType = "application/pdf",
+                            isPdf = true,
+                            sizeBytes = f.length()
+                        )
+                    }
+                }
+            }
+            if (added.isNotEmpty()) {
+                pendingAttachments.value = pendingAttachments.value + added
+            }
+            if (oversized) {
+                errorMessage.value = "Файл превышает лимит 10 МБ"
+            }
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        val target = pendingAttachments.value.firstOrNull { it.id == id }
+        if (target != null) {
+            runCatching { File(target.localPath).delete() }
+        }
+        pendingAttachments.value = pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    fun startRecording() {
+        if (isRecording.value) return
+        val file = photoStorage.newAiChatAudioFile()
+        recorder.start(file)
+            .onSuccess {
+                isRecording.value = true
+                recordingElapsedMs.value = 0L
+                recordingTimerJob?.cancel()
+                recordingTimerJob = viewModelScope.launch {
+                    val startMs = System.currentTimeMillis()
+                    while (isRecording.value) {
+                        recordingElapsedMs.value = System.currentTimeMillis() - startMs
+                        delay(200L)
+                    }
+                }
+            }
+            .onFailure {
+                errorMessage.value = "Не удалось начать запись аудио"
+            }
+    }
+
+    fun cancelRecording() {
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        isRecording.value = false
+        recordingElapsedMs.value = 0L
+        recorder.stopAndDelete()
+    }
+
+    fun stopRecordingAndSend(activePetUuid: String?) {
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        isRecording.value = false
+        recordingElapsedMs.value = 0L
+        val recorded = recorder.stopAndGetFile() ?: return
+        val (file, durationMs) = recorded
+        if (durationMs < 400L) {
+            file.delete()
+            errorMessage.value = "Слишком короткая запись"
+            return
+        }
+        sendMessage(text = "", audioFile = file, audioDurationMs = durationMs, activePetUuid = activePetUuid)
+    }
+
+    fun sendMessage(
+        text: String,
+        audioFile: File? = null,
+        audioDurationMs: Long? = null,
+        activePetUuid: String? = null
+    ) {
+        val trimmed = text.trim()
+        val attachments = pendingAttachments.value
+        if (trimmed.isEmpty() && audioFile == null && attachments.isEmpty()) return
+        if (isSending.value) return
+
+        viewModelScope.launch {
+            val session = sessionStore.current()
+            if (!session.canUseCloudFeatures) {
+                errorMessage.value = "Для ИИ-чата требуется вход и активный Premium"
+                return@launch
+            }
+
+            isSending.value = true
+            clearMessages()
+
+            val authorName = session.displayName.ifBlank { session.email.substringBefore("@") }
+            val threadId = activeThreadUuid.value?.takeIf { it != CHANGE_LOG_THREAD_UUID }
+                ?: aiChatRepository.saveThread(
+                    AiChatThread(
+                        uuid = UUID.randomUUID().toString(),
+                        title = trimmed.take(36).ifBlank { if (audioFile != null) "Голосовое сообщение" else "Вложения" },
+                        createdByUserId = session.userId,
+                        createdByName = authorName
+                    )
+                ).uuid.also { activeThreadUuid.value = it }
+
+            val userMsg = aiChatRepository.saveMessage(
+                AiChatMessage(
+                    uuid = UUID.randomUUID().toString(),
+                    threadUuid = threadId,
+                    role = AiChatRole.USER,
+                    authorUserId = session.userId,
+                    authorName = authorName,
+                    text = trimmed,
+                    audioPath = audioFile?.absolutePath,
+                    audioDurationMs = audioDurationMs,
+                    attachmentPaths = attachments.map { it.localPath },
+                    attachmentNames = attachments.map { it.displayName }
+                )
+            )
+            pendingAttachments.value = emptyList()
+
+            val existingThread = aiChatRepository.getThreadById(threadId)
+            val allMsgs = aiChatRepository.getMessages(threadId)
+            val historyJson = buildHistoryJson(allMsgs.dropLast(1).takeLast(12))
+            val pendingDraftsJson = buildPendingDraftsJson(allMsgs.dropLast(1))
+            val contextJson = actionExecutor.buildHouseholdContextJson(activePetUuid)
+
+            val uploadAudio = audioFile?.let { AiUploadFile(it, "audio/mp4", it.name) }
+            val uploadFiles = attachments.map {
+                AiUploadFile(File(it.localPath), it.mimeType, it.displayName)
+            }
+
+            when (
+                val res = apiClient.sendAiChatMessage(
+                    householdContextJson = contextJson,
+                    historyJson = historyJson,
+                    pendingDraftsJson = pendingDraftsJson,
+                    messageText = trimmed,
+                    audio = uploadAudio,
+                    files = uploadFiles
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val dto = res.data
+                    if (!dto.transcript.isNullOrBlank()) {
+                        aiChatRepository.saveMessage(userMsg.copy(transcript = dto.transcript))
+                    }
+                    val assistantMsg = aiChatRepository.saveMessage(
+                        AiChatMessage(
+                            uuid = UUID.randomUUID().toString(),
+                            threadUuid = threadId,
+                            role = AiChatRole.ASSISTANT,
+                            authorName = "PetPulse ИИ",
+                            text = dto.replyText,
+                            proposedActionsJson = if (dto.proposedActions.isNotEmpty()) {
+                                ApiJson.instance.encodeToString(
+                                    ListSerializer(ProposedChatActionDto.serializer()),
+                                    dto.proposedActions
+                                )
+                            } else null,
+                            appliedActionIdsJson = "[]",
+                            warningsJson = if (dto.warnings.isNotEmpty()) {
+                                ApiJson.instance.encodeToString(
+                                    ListSerializer(ChatActionWarningDto.serializer()),
+                                    dto.warnings
+                                )
+                            } else null,
+                            questionsJson = if (dto.questions.isNotEmpty()) {
+                                ApiJson.instance.encodeToString(
+                                    ListSerializer(String.serializer()),
+                                    dto.questions
+                                )
+                            } else null,
+                            disclaimer = dto.disclaimer
+                        )
+                    )
+                    if (existingThread != null) {
+                        val updatedTitle = if (existingThread.title == "Новый диалог" && !dto.threadTitle.isNullOrBlank()) {
+                            dto.threadTitle.take(48)
+                        } else existingThread.title
+                        aiChatRepository.saveThread(
+                            existingThread.copy(
+                                title = updatedTitle,
+                                lastMessagePreview = dto.replyText.take(90),
+                                updatedAt = assistantMsg.createdAt
+                            )
+                        )
+                    }
+                }
+                is ApiResult.Error -> {
+                    errorMessage.value = res.message
+                }
+            }
+
+            isSending.value = false
+        }
+    }
+
+    fun updateProposedAction(message: AiChatMessage, updatedAction: ProposedChatActionDto) {
+        viewModelScope.launch {
+            val actions = decodeActions(message.proposedActionsJson).toMutableList()
+            val idx = actions.indexOfFirst { it.actionId == updatedAction.actionId }
+            if (idx >= 0) {
+                actions[idx] = updatedAction
+                aiChatRepository.saveMessage(
+                    message.copy(
+                        proposedActionsJson = ApiJson.instance.encodeToString(
+                            ListSerializer(ProposedChatActionDto.serializer()),
+                            actions
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun applySelectedActions(
+        assistantMessage: AiChatMessage,
+        selectedActions: List<ProposedChatActionDto>
+    ) {
+        if (selectedActions.isEmpty() || isApplying.value) return
+        viewModelScope.launch {
+            isApplying.value = true
+            clearMessages()
+            val session = sessionStore.current()
+            val authorName = session.displayName.ifBlank { session.email.substringBefore("@") }
+
+            // Find preceding user message's attachments so files link seamlessly
+            val threadMessages = aiChatRepository.getMessages(assistantMessage.threadUuid)
+            val msgIdx = threadMessages.indexOfFirst { it.uuid == assistantMessage.uuid }
+            val sourceAttachments = if (msgIdx > 0) {
+                threadMessages.subList(0, msgIdx).lastOrNull { it.role == AiChatRole.USER }?.attachmentPaths.orEmpty()
+            } else emptyList()
+
+            val appliedIds = decodeAppliedIds(assistantMessage.appliedActionIdsJson).toMutableSet()
+            var successCount = 0
+            val failures = mutableListOf<String>()
+
+            selectedActions.forEach { act ->
+                val result = actionExecutor.applyAction(
+                    action = act,
+                    threadUuid = assistantMessage.threadUuid,
+                    messageUuid = assistantMessage.uuid,
+                    sourceAttachmentPaths = sourceAttachments,
+                    authorUserId = session.userId,
+                    authorName = authorName
+                )
+                result.fold(
+                    onSuccess = {
+                        appliedIds.add(act.actionId)
+                        successCount++
+                    },
+                    onFailure = { err ->
+                        failures.add("${act.title}: ${err.message ?: "ошибка"}")
+                    }
+                )
+            }
+
+            aiChatRepository.saveMessage(
+                assistantMessage.copy(
+                    appliedActionIdsJson = ApiJson.instance.encodeToString(
+                        ListSerializer(String.serializer()),
+                        appliedIds.toList()
+                    )
+                )
+            )
+
+            if (successCount > 0) {
+                infoMessage.value = "Применено: $successCount (добавлено в «Историю изменений»)"
+            }
+            if (failures.isNotEmpty()) {
+                errorMessage.value = failures.joinToString("\n")
+            }
+            isApplying.value = false
+        }
+    }
+
+    fun revertChangeLog(entry: AiChangeLogEntry) {
+        viewModelScope.launch {
+            clearMessages()
+            actionExecutor.revertChangeLog(entry)
+                .onSuccess {
+                    infoMessage.value = "Откат выполнен: ${entry.title}"
+                }
+                .onFailure { err ->
+                    errorMessage.value = err.message ?: "Не удалось откатить изменение"
+                }
+        }
+    }
+
+    private fun buildHistoryJson(messages: List<AiChatMessage>): String {
+        val arr = buildJsonArray {
+            messages.forEach { m ->
+                add(buildJsonObject {
+                    put("role", m.role.name)
+                    put("text", m.transcript?.takeIf { it.isNotBlank() } ?: m.text)
+                })
+            }
+        }
+        return ApiJson.instance.encodeToString(JsonArray.serializer(), arr)
+    }
+
+    private fun buildPendingDraftsJson(messages: List<AiChatMessage>): String {
+        val lastAssistant = messages.lastOrNull { it.role == AiChatRole.ASSISTANT && !it.proposedActionsJson.isNullOrBlank() }
+            ?: return "[]"
+        val applied = decodeAppliedIds(lastAssistant.appliedActionIdsJson)
+        val pending = decodeActions(lastAssistant.proposedActionsJson).filterNot { it.actionId in applied }
+        if (pending.isEmpty()) return "[]"
+        return ApiJson.instance.encodeToString(ListSerializer(ProposedChatActionDto.serializer()), pending)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    override fun onCleared() {
+        recorder.stopAndDelete()
+        voicePlayer.stop()
+        super.onCleared()
+    }
+
+    companion object {
+        const val CHANGE_LOG_THREAD_UUID = "pinned_ai_change_log"
+        const val MAX_FILES = 5
+        const val MAX_FILE_BYTES = 10L * 1024L * 1024L
+
+        fun decodeActions(json: String?): List<ProposedChatActionDto> =
+            if (json.isNullOrBlank()) emptyList()
+            else runCatching {
+                ApiJson.instance.decodeFromString(ListSerializer(ProposedChatActionDto.serializer()), json)
+            }.getOrDefault(emptyList())
+
+        fun decodeAppliedIds(json: String?): Set<String> =
+            if (json.isNullOrBlank()) emptySet()
+            else runCatching {
+                ApiJson.instance.decodeFromString(ListSerializer(String.serializer()), json).toSet()
+            }.getOrDefault(emptySet())
+
+        fun decodeWarnings(json: String?): List<ChatActionWarningDto> =
+            if (json.isNullOrBlank()) emptyList()
+            else runCatching {
+                ApiJson.instance.decodeFromString(ListSerializer(ChatActionWarningDto.serializer()), json)
+            }.getOrDefault(emptyList())
+
+        fun decodeQuestions(json: String?): List<String> =
+            if (json.isNullOrBlank()) emptyList()
+            else runCatching {
+                ApiJson.instance.decodeFromString(ListSerializer(String.serializer()), json)
+            }.getOrDefault(emptyList())
+    }
+}

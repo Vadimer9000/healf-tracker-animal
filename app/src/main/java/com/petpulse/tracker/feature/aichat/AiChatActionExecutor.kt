@@ -1,0 +1,1004 @@
+package com.petpulse.tracker.feature.aichat
+
+import com.petpulse.tracker.core.database.AiChatRepository
+import com.petpulse.tracker.core.database.CareRepository
+import com.petpulse.tracker.core.database.ClinicRepository
+import com.petpulse.tracker.core.database.PetPhotoStorage
+import com.petpulse.tracker.core.database.PetRepository
+import com.petpulse.tracker.core.database.ReminderRescheduler
+import com.petpulse.tracker.core.database.VitalsRepository
+import com.petpulse.tracker.core.model.AiChangeLogEntry
+import com.petpulse.tracker.core.model.AiChangeOperation
+import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.ClinicSpecialization
+import com.petpulse.tracker.core.model.EpisodeStatus
+import com.petpulse.tracker.core.model.FoodAmountUnit
+import com.petpulse.tracker.core.model.FoodProfile
+import com.petpulse.tracker.core.model.FoodReaction
+import com.petpulse.tracker.core.model.FoodTransition
+import com.petpulse.tracker.core.model.MedicationRoute
+import com.petpulse.tracker.core.model.MedicationSchedule
+import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PetAgeFormatter
+import com.petpulse.tracker.core.model.PetSex
+import com.petpulse.tracker.core.model.PetSpecies
+import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.model.PreventativeType
+import com.petpulse.tracker.core.model.ReminderPriority
+import com.petpulse.tracker.core.model.SchedulePattern
+import com.petpulse.tracker.core.model.SkipReason
+import com.petpulse.tracker.core.model.SpeciesPresets
+import com.petpulse.tracker.core.model.SymptomLog
+import com.petpulse.tracker.core.model.SymptomSeverity
+import com.petpulse.tracker.core.model.SymptomTag
+import com.petpulse.tracker.core.model.TaskActionLog
+import com.petpulse.tracker.core.model.TaskActionStatus
+import com.petpulse.tracker.core.model.TaskSourceType
+import com.petpulse.tracker.core.model.TempMeasurementSite
+import com.petpulse.tracker.core.model.TemperatureRecord
+import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.model.VetDoctor
+import com.petpulse.tracker.core.model.VetVisit
+import com.petpulse.tracker.core.model.WeightRecord
+import com.petpulse.tracker.core.model.WeightUnit
+import com.petpulse.tracker.core.network.api.ApiJson
+import com.petpulse.tracker.core.network.api.ProposedChatActionDto
+import com.petpulse.tracker.core.sync.SyncPayloadHelper
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class AiChatActionExecutor @Inject constructor(
+    private val petRepository: PetRepository,
+    private val vitalsRepository: VitalsRepository,
+    private val careRepository: CareRepository,
+    private val clinicRepository: ClinicRepository,
+    private val aiChatRepository: AiChatRepository,
+    private val photoStorage: PetPhotoStorage,
+    private val rescheduler: ReminderRescheduler
+) {
+    suspend fun buildHouseholdContextJson(activePetUuid: String?): String {
+        val pets = petRepository.observeActivePets().first()
+        val weights = vitalsRepository.observeAllWeights().first().sortedByDescending { it.recordedAt }.take(40)
+        val temps = vitalsRepository.observeAllTemperatures().first().sortedByDescending { it.recordedAt }.take(25)
+        val breathings = vitalsRepository.observeAllBreathings().first().sortedByDescending { it.recordedAt }.take(20)
+        val symptoms = vitalsRepository.observeAllSymptoms().first().sortedByDescending { it.recordedAt }.take(25)
+        val episodes = careRepository.observeAllEpisodes().first().filter { !it.isDeleted }.take(25)
+        val schedules = careRepository.observeAllMedicationSchedules().first().filter { !it.isDeleted }.take(40)
+        val preventatives = careRepository.observeAllPreventatives().first().filter { !it.isDeleted }.take(30)
+        val foods = careRepository.observeAllFoodProfiles().first().filter { !it.isDeleted }.take(25)
+        val transitions = careRepository.observeAllFoodTransitions().first().filter { !it.isDeleted }.take(15)
+        val clinics = clinicRepository.observeClinics().first().filter { !it.isDeleted }.take(25)
+        val doctors = clinicRepository.observeDoctors().first().filter { !it.isDeleted }.take(25)
+        val visits = clinicRepository.observeAllVisits().first().sortedByDescending { it.visitedAt }.take(20)
+        val nowMs = System.currentTimeMillis()
+        val tzId = ZoneId.systemDefault().id
+
+        val json = buildJsonObject {
+            put("nowEpochMs", nowMs)
+            put("todayEpochDay", LocalDate.now().toEpochDay())
+            put("timezoneId", tzId)
+            if (activePetUuid != null) put("activePetUuid", activePetUuid)
+
+            put("pets", buildJsonArray {
+                pets.forEach { p ->
+                    add(buildJsonObject {
+                        put("uuid", p.uuid)
+                        put("name", p.name)
+                        put("species", p.species.name)
+                        p.customSpeciesName?.let { put("customSpeciesName", it) }
+                        p.breed?.let { put("breed", it) }
+                        put("sex", p.sex.name)
+                        put("isNeutered", p.isNeutered)
+                        put("ageText", PetAgeFormatter.format(p.birthDateEpochDay, p.isBirthDateApproximate))
+                        p.latestWeightGrams?.let { put("latestWeightGrams", it) }
+                        put("weightUnit", p.weightUnit.name)
+                        p.allergies?.let { put("allergies", it) }
+                        p.chronicConditions?.let { put("chronicConditions", it) }
+                        p.vetNotes?.let { put("vetNotes", it) }
+                    })
+                }
+            })
+
+            put("recentRecords", buildJsonObject {
+                put("weightRecords", buildJsonArray {
+                    weights.forEach { w ->
+                        add(buildJsonObject {
+                            put("uuid", w.uuid)
+                            put("petUuid", w.petUuid)
+                            put("weightGrams", w.weightGrams)
+                            put("recordedAt", w.recordedAt)
+                            w.note?.let { put("note", it) }
+                        })
+                    }
+                })
+                put("temperatureRecords", buildJsonArray {
+                    temps.forEach { t ->
+                        add(buildJsonObject {
+                            put("uuid", t.uuid)
+                            put("petUuid", t.petUuid)
+                            put("tempCelsius", t.tempCelsius)
+                            put("site", t.measurementSite.name)
+                            put("recordedAt", t.recordedAt)
+                        })
+                    }
+                })
+                put("breathingRecords", buildJsonArray {
+                    breathings.forEach { b ->
+                        add(buildJsonObject {
+                            put("uuid", b.uuid)
+                            put("petUuid", b.petUuid)
+                            put("bpm", b.breathsPerMinute)
+                            put("isSleeping", b.isSleeping)
+                            put("recordedAt", b.recordedAt)
+                        })
+                    }
+                })
+                put("symptomLogs", buildJsonArray {
+                    symptoms.forEach { s ->
+                        add(buildJsonObject {
+                            put("uuid", s.uuid)
+                            put("petUuid", s.petUuid)
+                            put("tags", buildJsonArray { s.tags.forEach { add(JsonPrimitive(it.name)) } })
+                            put("severity", s.severity.name)
+                            put("recordedAt", s.recordedAt)
+                        })
+                    }
+                })
+                put("treatmentEpisodes", buildJsonArray {
+                    episodes.forEach { e ->
+                        add(buildJsonObject {
+                            put("uuid", e.uuid)
+                            put("petUuid", e.petUuid)
+                            put("title", e.title)
+                            put("status", e.status.name)
+                        })
+                    }
+                })
+                put("medicationSchedules", buildJsonArray {
+                    schedules.forEach { m ->
+                        add(buildJsonObject {
+                            put("uuid", m.uuid)
+                            put("petUuid", m.petUuid)
+                            m.episodeUuid?.let { put("episodeUuid", it) }
+                            put("medicationName", m.medicationName)
+                            put("dosageDisplay", m.dosageDisplay)
+                            put("isActive", m.isActive)
+                            put("startDateEpochDay", m.startDateEpochDay)
+                            m.endDateEpochDay?.let { put("endDateEpochDay", it) }
+                        })
+                    }
+                })
+                put("preventativeRecords", buildJsonArray {
+                    preventatives.forEach { pr ->
+                        add(buildJsonObject {
+                            put("uuid", pr.uuid)
+                            put("petUuid", pr.petUuid)
+                            put("type", pr.type.name)
+                            put("title", pr.title)
+                            put("administeredAt", pr.administeredAt)
+                            pr.nextDueDateEpochDay?.let { put("nextDueDateEpochDay", it) }
+                        })
+                    }
+                })
+                put("foodProfiles", buildJsonArray {
+                    foods.forEach { f ->
+                        add(buildJsonObject {
+                            put("uuid", f.uuid)
+                            put("petUuid", f.petUuid)
+                            put("brandName", f.brandName)
+                            put("dailyAmount", f.dailyAmount)
+                            put("amountUnit", f.amountUnit.name)
+                            put("isCurrent", f.isCurrent)
+                            put("isTemporary", f.isTemporary)
+                        })
+                    }
+                })
+                put("foodTransitions", buildJsonArray {
+                    transitions.forEach { tr ->
+                        add(buildJsonObject {
+                            put("uuid", tr.uuid)
+                            put("petUuid", tr.petUuid)
+                            put("fromFoodName", tr.fromFoodName)
+                            put("toFoodName", tr.toFoodName)
+                            put("isActive", tr.isActive)
+                        })
+                    }
+                })
+                put("vetClinics", buildJsonArray {
+                    clinics.forEach { c ->
+                        add(buildJsonObject {
+                            put("uuid", c.uuid)
+                            put("name", c.name)
+                            put("city", c.city)
+                        })
+                    }
+                })
+                put("vetDoctors", buildJsonArray {
+                    doctors.forEach { d ->
+                        add(buildJsonObject {
+                            put("uuid", d.uuid)
+                            d.clinicUuid?.let { put("clinicUuid", it) }
+                            put("fullName", d.fullName)
+                            put("specialization", d.specialization)
+                        })
+                    }
+                })
+                put("vetVisits", buildJsonArray {
+                    visits.forEach { v ->
+                        add(buildJsonObject {
+                            put("uuid", v.uuid)
+                            put("petUuid", v.petUuid)
+                            put("visitedAt", v.visitedAt)
+                            put("reason", v.reason)
+                            v.diagnosis?.let { put("diagnosis", it) }
+                        })
+                    }
+                })
+            })
+        }
+        return ApiJson.instance.encodeToString(JsonObject.serializer(), json)
+    }
+
+    suspend fun applyAction(
+        action: ProposedChatActionDto,
+        threadUuid: String,
+        messageUuid: String,
+        sourceAttachmentPaths: List<String>,
+        authorUserId: String?,
+        authorName: String?
+    ): Result<AiChangeLogEntry> = runCatching {
+        val now = System.currentTimeMillis()
+        val op = runCatching { AiChangeOperation.valueOf(action.operation.uppercase()) }
+            .getOrDefault(AiChangeOperation.CREATE)
+        val data = action.data
+        val selectedFiles = action.attachUploadedIndices
+            .distinct()
+            .mapNotNull { idx -> sourceAttachmentPaths.getOrNull(idx) }
+            .filter { File(it).exists() }
+
+        val targetPetUuid = action.targetPetUuid?.takeIf { it.isNotBlank() }
+        val resolvedPetName = action.targetPetName
+            ?: targetPetUuid?.let { petRepository.getPetById(it)?.name }
+
+        val (recordUuid, prevJson, appliedJson) = when (action.entityType) {
+            SyncPayloadHelper.ENTITY_PETS -> applyPet(op, action, data, now)
+            SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> applyWeight(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> applyTemperature(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> applyBreathing(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> applySymptom(op, action, data, targetPetUuid, selectedFiles, now)
+            SyncPayloadHelper.ENTITY_TREATMENT_EPISODES -> applyEpisode(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES -> applyMedication(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> applyPreventative(op, action, data, targetPetUuid, selectedFiles, now)
+            SyncPayloadHelper.ENTITY_FOOD_PROFILES -> applyFoodProfile(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> applyFoodTransition(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> applyTaskActionLog(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_VET_CLINICS -> applyClinic(op, action, data, now)
+            SyncPayloadHelper.ENTITY_VET_DOCTORS -> applyDoctor(op, action, data, now)
+            SyncPayloadHelper.ENTITY_VET_VISITS -> applyVisit(op, action, data, targetPetUuid, selectedFiles, now)
+            else -> throw IllegalArgumentException("Неподдерживаемый тип сущности: ${action.entityType}")
+        }
+
+        if (action.entityType in CARE_TYPES) {
+            rescheduler.rescheduleAll()
+        }
+
+        val entry = AiChangeLogEntry(
+            uuid = UUID.randomUUID().toString(),
+            threadUuid = threadUuid,
+            messageUuid = messageUuid,
+            petUuid = if (action.entityType == SyncPayloadHelper.ENTITY_PETS && op == AiChangeOperation.CREATE) recordUuid else targetPetUuid,
+            petName = resolvedPetName ?: data.str("name"),
+            entityType = action.entityType,
+            recordUuid = recordUuid,
+            operation = op,
+            title = action.title.ifBlank { "${op.labelRu}: ${action.entityType}" },
+            summary = action.summary,
+            previousPayloadJson = prevJson,
+            appliedPayloadJson = appliedJson,
+            authorUserId = authorUserId,
+            authorName = authorName,
+            isReverted = false,
+            createdAt = now,
+            updatedAt = now
+        )
+        aiChatRepository.saveChangeLog(entry)
+    }
+
+    suspend fun revertChangeLog(entry: AiChangeLogEntry): Result<AiChangeLogEntry> = runCatching {
+        if (entry.isReverted) return@runCatching entry
+        val now = System.currentTimeMillis()
+        when (entry.operation) {
+            AiChangeOperation.CREATE -> {
+                softDeleteByType(entry.entityType, entry.recordUuid)
+            }
+            AiChangeOperation.UPDATE, AiChangeOperation.DELETE -> {
+                val prev = entry.previousPayloadJson
+                    ?: throw IllegalStateException("Нет снимка предыдущего состояния для отката")
+                restoreByType(entry.entityType, prev)
+            }
+        }
+        if (entry.entityType in CARE_TYPES) {
+            rescheduler.rescheduleAll()
+        }
+        val updated = entry.copy(isReverted = true, revertedAt = now, updatedAt = now)
+        aiChatRepository.saveChangeLog(updated)
+    }
+
+    private suspend fun softDeleteByType(entityType: String, uuid: String) {
+        when (entityType) {
+            SyncPayloadHelper.ENTITY_PETS -> petRepository.softDeletePet(uuid)
+            SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> vitalsRepository.softDeleteWeight(uuid)
+            SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> vitalsRepository.softDeleteTemperature(uuid)
+            SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> vitalsRepository.softDeleteBreathing(uuid)
+            SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> vitalsRepository.softDeleteSymptom(uuid)
+            SyncPayloadHelper.ENTITY_TREATMENT_EPISODES -> careRepository.softDeleteEpisode(uuid)
+            SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES -> careRepository.softDeleteMedicationSchedule(uuid)
+            SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> careRepository.softDeletePreventative(uuid)
+            SyncPayloadHelper.ENTITY_FOOD_PROFILES -> careRepository.softDeleteFoodProfile(uuid)
+            SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> careRepository.softDeleteFoodTransition(uuid)
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> {
+                careRepository.observeAllTaskActionLogs().first().firstOrNull { it.uuid == uuid }?.let {
+                    careRepository.saveTaskActionLog(it.copy(isDeleted = true))
+                }
+            }
+            SyncPayloadHelper.ENTITY_VET_CLINICS -> clinicRepository.softDeleteClinic(uuid)
+            SyncPayloadHelper.ENTITY_VET_DOCTORS -> clinicRepository.softDeleteDoctor(uuid)
+            SyncPayloadHelper.ENTITY_VET_VISITS -> clinicRepository.softDeleteVisit(uuid)
+        }
+    }
+
+    private suspend fun restoreByType(entityType: String, jsonStr: String) {
+        when (entityType) {
+            SyncPayloadHelper.ENTITY_PETS -> petRepository.savePet(ApiJson.instance.decodeFromString(Pet.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> vitalsRepository.saveWeight(ApiJson.instance.decodeFromString(WeightRecord.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> vitalsRepository.saveTemperature(ApiJson.instance.decodeFromString(TemperatureRecord.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> vitalsRepository.saveBreathing(ApiJson.instance.decodeFromString(BreathingRecord.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> vitalsRepository.saveSymptom(ApiJson.instance.decodeFromString(SymptomLog.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_TREATMENT_EPISODES -> careRepository.saveEpisode(ApiJson.instance.decodeFromString(TreatmentEpisode.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES -> careRepository.saveMedicationSchedule(ApiJson.instance.decodeFromString(MedicationSchedule.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> careRepository.savePreventative(ApiJson.instance.decodeFromString(PreventativeRecord.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_FOOD_PROFILES -> careRepository.saveFoodProfile(ApiJson.instance.decodeFromString(FoodProfile.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> careRepository.saveFoodTransition(ApiJson.instance.decodeFromString(FoodTransition.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> careRepository.saveTaskActionLog(ApiJson.instance.decodeFromString(TaskActionLog.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_VET_CLINICS -> clinicRepository.saveClinic(ApiJson.instance.decodeFromString(VetClinic.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_VET_DOCTORS -> clinicRepository.saveDoctor(ApiJson.instance.decodeFromString(VetDoctor.serializer(), jsonStr))
+            SyncPayloadHelper.ENTITY_VET_VISITS -> clinicRepository.saveVisit(ApiJson.instance.decodeFromString(VetVisit.serializer(), jsonStr))
+        }
+    }
+
+    private suspend fun applyPet(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val id = action.targetRecordUuid ?: action.targetPetUuid
+        if (op == AiChangeOperation.DELETE) {
+            val existing = petRepository.getPetById(requireNotNull(id) { "Не указан питомец для удаления" })
+                ?: throw IllegalStateException("Питомец не найден")
+            val prev = ApiJson.instance.encodeToString(Pet.serializer(), existing)
+            petRepository.softDeletePet(existing.uuid)
+            return Triple(existing.uuid, prev, null)
+        }
+        val existing = id?.let { petRepository.getPetById(it) }
+        val prev = existing?.let { ApiJson.instance.encodeToString(Pet.serializer(), it) }
+        val species = data.str("species")?.let { raw -> runCatching { PetSpecies.valueOf(raw) }.getOrNull() }
+            ?: existing?.species ?: PetSpecies.DOG
+        val preset = SpeciesPresets.forSpecies(species)
+        val unit = data.str("weightUnit")?.let { raw -> runCatching { WeightUnit.valueOf(raw) }.getOrNull() }
+            ?: existing?.weightUnit ?: preset.defaultWeightUnit
+        val model = Pet(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            name = data.str("name")?.takeIf { it.isNotBlank() } ?: existing?.name ?: throw IllegalArgumentException("Не указана кличка питомца"),
+            species = species,
+            customSpeciesName = data.str("customSpeciesName") ?: existing?.customSpeciesName,
+            breed = data.str("breed") ?: existing?.breed,
+            sex = data.str("sex")?.let { raw -> runCatching { PetSex.valueOf(raw) }.getOrNull() } ?: existing?.sex ?: PetSex.UNKNOWN,
+            isNeutered = data.bool("isNeutered") ?: existing?.isNeutered ?: false,
+            birthDateEpochDay = data.long("birthDateEpochDay") ?: existing?.birthDateEpochDay,
+            isBirthDateApproximate = data.bool("isBirthDateApproximate") ?: existing?.isBirthDateApproximate ?: false,
+            photoPath = existing?.photoPath,
+            accentColorIndex = existing?.accentColorIndex ?: (petRepository.observeActivePets().first().size % 6),
+            microchipNumber = data.str("microchipNumber") ?: existing?.microchipNumber,
+            bloodType = data.str("bloodType") ?: existing?.bloodType,
+            allergies = data.str("allergies") ?: existing?.allergies,
+            chronicConditions = data.str("chronicConditions") ?: existing?.chronicConditions,
+            vetNotes = data.str("vetNotes") ?: existing?.vetNotes,
+            weightUnit = unit,
+            customTempMin = data.float("customTempMin") ?: existing?.customTempMin,
+            customTempMax = data.float("customTempMax") ?: existing?.customTempMax,
+            customWeightDropPercent = data.float("customWeightDropPercent") ?: existing?.customWeightDropPercent,
+            enabledModules = existing?.enabledModules ?: preset.defaultModules,
+            latestWeightGrams = existing?.latestWeightGrams,
+            latestTempCelsius = existing?.latestTempCelsius,
+            isArchived = existing?.isArchived ?: false,
+            sortOrder = existing?.sortOrder ?: 0
+        )
+        val saved = petRepository.savePet(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(Pet.serializer(), saved))
+    }
+
+    private suspend fun applyWeight(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            vitalsRepository.observeAllWeights().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(WeightRecord.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Запись веса не найдена")
+            vitalsRepository.softDeleteWeight(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец для веса")
+        val grams = data.float("weightGrams") ?: existing?.weightGrams ?: throw IllegalArgumentException("Не указан вес")
+        val model = WeightRecord(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            weightGrams = grams,
+            recordedAt = data.long("recordedAt") ?: existing?.recordedAt ?: now,
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = vitalsRepository.saveWeight(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(WeightRecord.serializer(), saved))
+    }
+
+    private suspend fun applyTemperature(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            vitalsRepository.observeAllTemperatures().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(TemperatureRecord.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Запись температуры не найдена")
+            vitalsRepository.softDeleteTemperature(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val temp = data.float("tempCelsius") ?: existing?.tempCelsius ?: throw IllegalArgumentException("Не указана температура")
+        val site = data.str("measurementSite")?.let { raw -> runCatching { TempMeasurementSite.valueOf(raw) }.getOrNull() }
+            ?: existing?.measurementSite ?: TempMeasurementSite.RECTAL
+        val model = TemperatureRecord(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            tempCelsius = temp,
+            measurementSite = site,
+            recordedAt = data.long("recordedAt") ?: existing?.recordedAt ?: now,
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = vitalsRepository.saveTemperature(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(TemperatureRecord.serializer(), saved))
+    }
+
+    private suspend fun applyBreathing(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            vitalsRepository.observeAllBreathings().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(BreathingRecord.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Запись ЧДД не найдена")
+            vitalsRepository.softDeleteBreathing(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val bpm = data.int("breathsPerMinute") ?: existing?.breathsPerMinute ?: throw IllegalArgumentException("Не указано значение ЧДД")
+        val model = BreathingRecord(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            breathsPerMinute = bpm,
+            durationSeconds = data.int("durationSeconds") ?: existing?.durationSeconds ?: 60,
+            tapCount = data.int("tapCount") ?: existing?.tapCount ?: bpm,
+            isSleeping = data.bool("isSleeping") ?: existing?.isSleeping ?: true,
+            recordedAt = data.long("recordedAt") ?: existing?.recordedAt ?: now,
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = vitalsRepository.saveBreathing(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(BreathingRecord.serializer(), saved))
+    }
+
+    private suspend fun applySymptom(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        selectedFiles: List<String>,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            vitalsRepository.observeAllSymptoms().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(SymptomLog.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Запись симптома не найдена")
+            vitalsRepository.softDeleteSymptom(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val logUuid = existing?.uuid ?: UUID.randomUUID().toString()
+        val copiedPhotos = selectedFiles.filterNot { it.lowercase().endsWith(".pdf") }.mapIndexedNotNull { idx, src ->
+            photoStorage.copyExistingFileToDir(src, "symptom_photos", "${logUuid}_${idx}_${UUID.randomUUID().toString().take(6)}.jpg")
+        }
+        val tags = data.strList("tags")
+            .mapNotNull { raw -> runCatching { SymptomTag.valueOf(raw) }.getOrNull() }
+            .toSet()
+            .ifEmpty { existing?.tags ?: setOf(SymptomTag.OTHER) }
+        val severity = data.str("severity")?.let { raw -> runCatching { SymptomSeverity.valueOf(raw) }.getOrNull() }
+            ?: existing?.severity ?: SymptomSeverity.MILD
+        val model = SymptomLog(
+            uuid = logUuid,
+            petUuid = resolvedPet,
+            tags = tags,
+            severity = severity,
+            description = data.str("description") ?: existing?.description,
+            photoPaths = (existing?.photoPaths.orEmpty() + copiedPhotos).distinct(),
+            recordedAt = data.long("recordedAt") ?: existing?.recordedAt ?: now,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = vitalsRepository.saveSymptom(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(SymptomLog.serializer(), saved))
+    }
+
+    private suspend fun applyEpisode(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            careRepository.observeAllEpisodes().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(TreatmentEpisode.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Курс лечения не найден")
+            careRepository.softDeleteEpisode(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val model = TreatmentEpisode(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            title = data.str("title") ?: existing?.title ?: "Курс лечения",
+            diagnosisNote = data.str("diagnosisNote") ?: existing?.diagnosisNote,
+            status = data.str("status")?.let { raw -> runCatching { EpisodeStatus.valueOf(raw) }.getOrNull() }
+                ?: existing?.status ?: EpisodeStatus.ACTIVE,
+            startedAt = data.long("startedAt") ?: existing?.startedAt ?: now,
+            endedAt = data.long("endedAt") ?: existing?.endedAt,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = careRepository.saveEpisode(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(TreatmentEpisode.serializer(), saved))
+    }
+
+    private suspend fun applyMedication(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            careRepository.observeAllMedicationSchedules().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(MedicationSchedule.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Назначение не найдено")
+            careRepository.softDeleteMedicationSchedule(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val unitName = data.str("dosageUnitName")?.uppercase()?.let {
+            when (it) {
+                "DROPS" -> "DROP"
+                "GRAMS" -> "GRAM"
+                "ML", "TABLET", "DROP", "GRAM" -> it
+                else -> "ML"
+            }
+        } ?: existing?.dosageUnitName ?: "ML"
+        val value = (data.float("dosageValue") ?: existing?.dosageValue ?: 1f).coerceAtLeast(0.01f)
+        val model = MedicationSchedule(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            episodeUuid = data.str("episodeUuid") ?: existing?.episodeUuid,
+            medicationName = data.str("medicationName") ?: existing?.medicationName ?: throw IllegalArgumentException("Не указано название лекарства"),
+            dosageDisplay = data.str("dosageDisplay") ?: existing?.dosageDisplay ?: "$value $unitName",
+            dosageValue = value,
+            dosageUnitName = unitName,
+            route = data.str("route")?.let { raw -> runCatching { MedicationRoute.valueOf(raw) }.getOrNull() }
+                ?: existing?.route ?: MedicationRoute.ORAL,
+            pattern = data.str("pattern")?.let { raw -> runCatching { SchedulePattern.valueOf(raw) }.getOrNull() }
+                ?: existing?.pattern ?: SchedulePattern.DAILY_FIXED_TIMES,
+            timesOfDayMinutes = data.intList("timesOfDayMinutes").ifEmpty { existing?.timesOfDayMinutes ?: listOf(540) },
+            intervalHours = data.int("intervalHours") ?: existing?.intervalHours,
+            intervalDays = data.int("intervalDays") ?: existing?.intervalDays,
+            startDateEpochDay = data.long("startDateEpochDay") ?: existing?.startDateEpochDay ?: LocalDate.now().toEpochDay(),
+            endDateEpochDay = data.long("endDateEpochDay") ?: existing?.endDateEpochDay,
+            priority = data.str("priority")?.let { raw -> runCatching { ReminderPriority.valueOf(raw) }.getOrNull() }
+                ?: existing?.priority ?: ReminderPriority.REGULAR,
+            instructions = data.str("instructions") ?: existing?.instructions,
+            isActive = data.bool("isActive") ?: existing?.isActive ?: true,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = careRepository.saveMedicationSchedule(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(MedicationSchedule.serializer(), saved))
+    }
+
+    private suspend fun applyPreventative(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        selectedFiles: List<String>,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            careRepository.observeAllPreventatives().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(PreventativeRecord.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Запись профилактики не найдена")
+            careRepository.softDeletePreventative(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val recUuid = existing?.uuid ?: UUID.randomUUID().toString()
+        val sticker = selectedFiles.firstOrNull { !it.lowercase().endsWith(".pdf") }?.let { src ->
+            photoStorage.copyExistingFileToDir(src, "vaccine_stickers", "${recUuid}_${now}.jpg")
+        }
+        val model = PreventativeRecord(
+            uuid = recUuid,
+            petUuid = resolvedPet,
+            type = data.str("type")?.let { raw -> runCatching { PreventativeType.valueOf(raw) }.getOrNull() }
+                ?: existing?.type ?: PreventativeType.OTHER,
+            title = data.str("title") ?: existing?.title ?: "Профилактика",
+            brandOrVaccine = data.str("brandOrVaccine") ?: existing?.brandOrVaccine,
+            batchNumber = data.str("batchNumber") ?: existing?.batchNumber,
+            isRabies = data.bool("isRabies") ?: existing?.isRabies ?: false,
+            administeredAt = data.long("administeredAt") ?: existing?.administeredAt ?: now,
+            nextDueDateEpochDay = data.long("nextDueDateEpochDay") ?: existing?.nextDueDateEpochDay,
+            autoDewormingDaysBefore = data.int("autoDewormingDaysBefore") ?: existing?.autoDewormingDaysBefore,
+            stickerPhotoPath = sticker ?: existing?.stickerPhotoPath,
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = careRepository.savePreventative(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(PreventativeRecord.serializer(), saved))
+    }
+
+    private suspend fun applyFoodProfile(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            careRepository.observeAllFoodProfiles().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(FoodProfile.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Корм не найден")
+            careRepository.softDeleteFoodProfile(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val model = FoodProfile(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            brandName = data.str("brandName") ?: existing?.brandName ?: "Корм",
+            flavorOrType = data.str("flavorOrType") ?: existing?.flavorOrType,
+            dailyAmount = data.float("dailyAmount") ?: existing?.dailyAmount ?: 100f,
+            amountUnit = data.str("amountUnit")?.let { raw -> runCatching { FoodAmountUnit.valueOf(raw) }.getOrNull() }
+                ?: existing?.amountUnit ?: FoodAmountUnit.GRAMS,
+            feedingsPerDay = (data.int("feedingsPerDay") ?: existing?.feedingsPerDay ?: 2).coerceIn(1, 12),
+            feedingTimesMinutes = data.intList("feedingTimesMinutes").ifEmpty { existing?.feedingTimesMinutes ?: listOf(540, 1140) },
+            isCurrent = data.bool("isCurrent") ?: existing?.isCurrent ?: true,
+            packWeightGrams = data.float("packWeightGrams") ?: existing?.packWeightGrams,
+            remainingGrams = data.float("remainingGrams") ?: existing?.remainingGrams,
+            lowStockAlertDays = data.int("lowStockAlertDays") ?: existing?.lowStockAlertDays ?: 5,
+            reaction = data.str("reaction")?.let { raw -> runCatching { FoodReaction.valueOf(raw) }.getOrNull() }
+                ?: existing?.reaction ?: FoodReaction.GOOD,
+            forbiddenFoodsNote = data.str("forbiddenFoodsNote") ?: existing?.forbiddenFoodsNote,
+            note = data.str("note") ?: existing?.note,
+            isTemporary = data.bool("isTemporary") ?: existing?.isTemporary ?: false,
+            overridesFoodUuid = data.str("overridesFoodUuid") ?: existing?.overridesFoodUuid,
+            endDateEpochDay = data.long("endDateEpochDay") ?: existing?.endDateEpochDay,
+            episodeUuid = data.str("episodeUuid") ?: existing?.episodeUuid,
+            autoDeductEnabled = data.bool("autoDeductEnabled") ?: existing?.autoDeductEnabled ?: true,
+            autoDeductBufferMinutes = data.int("autoDeductBufferMinutes") ?: existing?.autoDeductBufferMinutes ?: 60,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = careRepository.saveFoodProfile(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(FoodProfile.serializer(), saved))
+    }
+
+    private suspend fun applyFoodTransition(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            careRepository.observeAllFoodTransitions().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(FoodTransition.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Переход корма не найден")
+            careRepository.softDeleteFoodTransition(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val model = FoodTransition(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            fromFoodName = data.str("fromFoodName") ?: existing?.fromFoodName ?: "Текущий корм",
+            toFoodName = data.str("toFoodName") ?: existing?.toFoodName ?: "Новый корм",
+            startDateEpochDay = data.long("startDateEpochDay") ?: existing?.startDateEpochDay ?: LocalDate.now().toEpochDay(),
+            durationDays = (data.int("durationDays") ?: existing?.durationDays ?: 7).coerceIn(1, 60),
+            dailyTotalGrams = data.float("dailyTotalGrams") ?: existing?.dailyTotalGrams,
+            isActive = data.bool("isActive") ?: existing?.isActive ?: true,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = careRepository.saveFoodTransition(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(FoodTransition.serializer(), saved))
+    }
+
+    private suspend fun applyTaskActionLog(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            careRepository.observeAllTaskActionLogs().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(TaskActionLog.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Отметка не найдена")
+            careRepository.saveTaskActionLog(target.copy(isDeleted = true))
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val sourceType = data.str("sourceType")?.let { raw -> runCatching { TaskSourceType.valueOf(raw) }.getOrNull() }
+            ?: existing?.sourceType ?: TaskSourceType.FOOD_FEEDING
+        val sourceUuid = data.str("sourceUuid") ?: existing?.sourceUuid ?: "ai_chat"
+        val actedAt = data.long("actedAt") ?: existing?.actedAt ?: now
+        val model = TaskActionLog(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            petUuid = resolvedPet,
+            occurrenceKey = data.str("occurrenceKey") ?: existing?.occurrenceKey ?: "ai:${sourceType.name}:$sourceUuid:$actedAt",
+            sourceType = sourceType,
+            sourceUuid = sourceUuid,
+            scheduledAt = data.long("scheduledAt") ?: existing?.scheduledAt ?: actedAt,
+            status = data.str("status")?.let { raw -> runCatching { TaskActionStatus.valueOf(raw) }.getOrNull() }
+                ?: existing?.status ?: TaskActionStatus.COMPLETED,
+            actedAt = actedAt,
+            snoozedUntil = data.long("snoozedUntil") ?: existing?.snoozedUntil,
+            skipReason = data.str("skipReason")?.let { raw -> runCatching { SkipReason.valueOf(raw) }.getOrNull() }
+                ?: existing?.skipReason,
+            note = data.str("note") ?: existing?.note,
+            actualAmountGrams = data.float("actualAmountGrams") ?: existing?.actualAmountGrams,
+            portionFraction = data.float("portionFraction") ?: existing?.portionFraction,
+            isAutoLogged = false,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = careRepository.saveTaskActionLog(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(TaskActionLog.serializer(), saved))
+    }
+
+    private suspend fun applyClinic(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            clinicRepository.observeClinics().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(VetClinic.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Клиника не найдена")
+            clinicRepository.softDeleteClinic(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val specs = data.strList("specializations")
+            .mapNotNull { raw -> runCatching { ClinicSpecialization.valueOf(raw) }.getOrNull() }
+            .toSet()
+            .ifEmpty { existing?.specializations.orEmpty() }
+        val model = VetClinic(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            name = data.str("name") ?: existing?.name ?: throw IllegalArgumentException("Не указано название клиники"),
+            city = data.str("city") ?: existing?.city ?: "",
+            address = data.str("address") ?: existing?.address,
+            phone = data.str("phone") ?: existing?.phone,
+            workingHours = data.str("workingHours") ?: existing?.workingHours,
+            is24Hours = data.bool("is24Hours") ?: existing?.is24Hours ?: false,
+            specializations = specs,
+            isFavorite = data.bool("isFavorite") ?: existing?.isFavorite ?: false,
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = clinicRepository.saveClinic(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(VetClinic.serializer(), saved))
+    }
+
+    private suspend fun applyDoctor(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            clinicRepository.observeDoctors().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(VetDoctor.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Врач не найден")
+            clinicRepository.softDeleteDoctor(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val model = VetDoctor(
+            uuid = existing?.uuid ?: UUID.randomUUID().toString(),
+            clinicUuid = data.str("clinicUuid") ?: existing?.clinicUuid,
+            fullName = data.str("fullName") ?: existing?.fullName ?: throw IllegalArgumentException("Не указано ФИО врача"),
+            specialization = data.str("specialization") ?: existing?.specialization ?: "Терапевт",
+            phone = data.str("phone") ?: existing?.phone,
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = clinicRepository.saveDoctor(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(VetDoctor.serializer(), saved))
+    }
+
+    private suspend fun applyVisit(
+        op: AiChangeOperation,
+        action: ProposedChatActionDto,
+        data: JsonObject,
+        petUuid: String?,
+        selectedFiles: List<String>,
+        now: Long
+    ): Triple<String, String?, String?> {
+        val existing = action.targetRecordUuid?.let { id ->
+            clinicRepository.observeAllVisits().first().firstOrNull { it.uuid == id }
+        }
+        val prev = existing?.let { ApiJson.instance.encodeToString(VetVisit.serializer(), it) }
+        if (op == AiChangeOperation.DELETE) {
+            val target = existing ?: throw IllegalStateException("Визит не найден")
+            clinicRepository.softDeleteVisit(target.uuid)
+            return Triple(target.uuid, prev, null)
+        }
+        val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
+        val visitUuid = existing?.uuid ?: UUID.randomUUID().toString()
+        val copied = selectedFiles.mapIndexedNotNull { idx, src ->
+            val ext = if (src.lowercase().endsWith(".pdf")) "pdf" else "jpg"
+            photoStorage.copyExistingFileToDir(src, "visit_attachments", "${visitUuid}_${idx}_${UUID.randomUUID().toString().take(6)}.$ext")
+        }
+        val model = VetVisit(
+            uuid = visitUuid,
+            petUuid = resolvedPet,
+            episodeUuid = data.str("episodeUuid") ?: existing?.episodeUuid,
+            clinicUuid = data.str("clinicUuid") ?: existing?.clinicUuid,
+            doctorUuid = data.str("doctorUuid") ?: existing?.doctorUuid,
+            visitedAt = data.long("visitedAt") ?: existing?.visitedAt ?: now,
+            reason = data.str("reason") ?: existing?.reason ?: "Осмотр",
+            diagnosis = data.str("diagnosis") ?: existing?.diagnosis,
+            prescriptionSummary = data.str("prescriptionSummary") ?: existing?.prescriptionSummary,
+            weightGramsAtVisit = data.float("weightGramsAtVisit") ?: existing?.weightGramsAtVisit,
+            tempCelsiusAtVisit = data.float("tempCelsiusAtVisit") ?: existing?.tempCelsiusAtVisit,
+            costAmount = data.float("costAmount") ?: existing?.costAmount,
+            attachmentPaths = (existing?.attachmentPaths.orEmpty() + copied).distinct(),
+            note = data.str("note") ?: existing?.note,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        val saved = clinicRepository.saveVisit(model)
+        return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(VetVisit.serializer(), saved))
+    }
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+
+    private fun JsonObject.float(key: String): Float? =
+        (this[key] as? JsonPrimitive)?.let { it.floatOrNull ?: it.contentOrNull?.replace(',', '.')?.toFloatOrNull() }
+
+    private fun JsonObject.int(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
+
+    private fun JsonObject.long(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() }
+
+    private fun JsonObject.bool(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonObject.strList(key: String): List<String> =
+        (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+
+    private fun JsonObject.intList(key: String): List<Int> =
+        (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull } ?: emptyList()
+
+    companion object {
+        private val CARE_TYPES = setOf(
+            SyncPayloadHelper.ENTITY_TREATMENT_EPISODES,
+            SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES,
+            SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS,
+            SyncPayloadHelper.ENTITY_FOOD_PROFILES,
+            SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS,
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS
+        )
+
+        fun entityLabelRu(entityType: String): String = when (entityType) {
+            SyncPayloadHelper.ENTITY_PETS -> "Питомец"
+            SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> "Вес"
+            SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> "Температура"
+            SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> "ЧДД"
+            SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> "Симптомы"
+            SyncPayloadHelper.ENTITY_TREATMENT_EPISODES -> "Курс лечения"
+            SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES -> "Лекарство"
+            SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> "Профилактика"
+            SyncPayloadHelper.ENTITY_FOOD_PROFILES -> "Корм"
+            SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> "Смена корма"
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> "Отметка"
+            SyncPayloadHelper.ENTITY_VET_CLINICS -> "Клиника"
+            SyncPayloadHelper.ENTITY_VET_DOCTORS -> "Врач"
+            SyncPayloadHelper.ENTITY_VET_VISITS -> "Визит"
+            else -> entityType
+        }
+    }
+}

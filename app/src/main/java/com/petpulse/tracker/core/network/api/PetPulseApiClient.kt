@@ -326,6 +326,54 @@ class PetPulseApiClient @Inject constructor(
         result
     }
 
+    suspend fun sendAiChatMessage(
+        householdContextJson: String,
+        historyJson: String,
+        pendingDraftsJson: String,
+        messageText: String,
+        audio: AiUploadFile? = null,
+        files: List<AiUploadFile> = emptyList()
+    ): ApiResult<AiChatResponseDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = aiClient,
+            path = "/v1/ai/chat",
+            serializer = AiChatResponseDto.serializer(),
+            requestBuilder = { url ->
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("householdContextJson", householdContextJson)
+                    .addFormDataPart("historyJson", historyJson)
+                    .addFormDataPart("pendingDraftsJson", pendingDraftsJson)
+                    .addFormDataPart("messageText", messageText)
+                if (audio != null && audio.file.exists()) {
+                    multipart.addFormDataPart(
+                        "audio",
+                        audio.fileName,
+                        audio.file.asRequestBody(audio.mimeType.toMediaType())
+                    )
+                }
+                files.forEach { upload ->
+                    if (upload.file.exists()) {
+                        multipart.addFormDataPart(
+                            "files",
+                            upload.fileName,
+                            upload.file.asRequestBody(upload.mimeType.toMediaType())
+                        )
+                    }
+                }
+                Request.Builder().url(url).post(multipart.build())
+            }
+        )
+        when (result) {
+            is ApiResult.Success -> sessionStore.updateAiQuotaRemaining(result.data.quotaRemaining)
+            is ApiResult.Error -> {
+                if (result.isPremiumRequired) sessionStore.setPremiumDenied()
+                if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
+            }
+        }
+        result
+    }
+
     private suspend fun <T> executeAuthorizedJson(
         client: OkHttpClient,
         path: String,

@@ -3,9 +3,11 @@ package com.petpulse.tracker.core.database
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,18 +42,62 @@ class PetPhotoStorage @Inject constructor(
             if (!exists()) mkdirs()
         }
 
-    suspend fun savePetPhoto(sourceUri: Uri, petUuid: String): String? = withContext(Dispatchers.IO) {
-        saveCompressedImage(
-            sourceUri = sourceUri,
-            targetFile = File(photosDir, "$petUuid.jpg"),
-            maxDimensionPx = MAX_DIMENSION_PX
-        )
-    }
+    private val aiChatAttachmentsDir: File
+        get() = File(context.filesDir, AI_CHAT_ATTACHMENTS_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+        }
+
+    private val aiChatAudioDir: File
+        get() = File(context.filesDir, AI_CHAT_AUDIO_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+        }
+
+    suspend fun savePetPhoto(sourceUri: Uri, petUuid: String): String? =
+        savePetPhotoResult(sourceUri, petUuid).getOrNull()
+
+    suspend fun savePetPhotoResult(sourceUri: Uri, petUuid: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val fileName = "${petUuid}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg"
+            saveCompressedImageResult(
+                sourceUri = sourceUri,
+                targetFile = File(photosDir, fileName),
+                maxDimensionPx = MAX_DIMENSION_PX
+            )
+        }
+
+    suspend fun saveAiChatImage(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
+        withContext(Dispatchers.IO) {
+            saveCompressedImage(
+                sourceUri = sourceUri,
+                targetFile = File(aiChatAttachmentsDir, "$fileUuid.jpg"),
+                maxDimensionPx = VISIT_PHOTO_MAX_DIMENSION_PX
+            )
+        }
+
+    suspend fun saveAiChatPdf(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
+        withContext(Dispatchers.IO) {
+            copyUriToFile(sourceUri, File(aiChatAttachmentsDir, "$fileUuid.pdf"))
+        }
+
+    fun newAiChatAudioFile(fileUuid: String = UUID.randomUUID().toString()): File =
+        File(aiChatAudioDir, "$fileUuid.m4a")
+
+    suspend fun copyExistingFileToDir(sourcePath: String, targetFolder: String, targetName: String): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val src = File(sourcePath)
+                if (!src.exists() || !src.isFile || src.length() <= 0L) return@runCatching null
+                val dir = File(context.filesDir, targetFolder).apply { if (!exists()) mkdirs() }
+                val dst = File(dir, targetName)
+                src.copyTo(dst, overwrite = true)
+                dst.absolutePath
+            }.getOrNull()
+        }
 
     suspend fun saveSymptomPhoto(sourceUri: Uri, logUuid: String, index: Int): String? = withContext(Dispatchers.IO) {
         saveCompressedImage(
             sourceUri = sourceUri,
-            targetFile = File(symptomPhotosDir, "${logUuid}_$index.jpg"),
+            targetFile = File(symptomPhotosDir, "${logUuid}_${index}_${UUID.randomUUID().toString().take(6)}.jpg"),
             maxDimensionPx = SYMPTOM_MAX_DIMENSION_PX
         )
     }
@@ -59,7 +105,7 @@ class PetPhotoStorage @Inject constructor(
     suspend fun saveVaccineStickerPhoto(sourceUri: Uri, recordUuid: String): String? = withContext(Dispatchers.IO) {
         saveCompressedImage(
             sourceUri = sourceUri,
-            targetFile = File(vaccineStickersDir, "$recordUuid.jpg"),
+            targetFile = File(vaccineStickersDir, "${recordUuid}_${System.currentTimeMillis()}.jpg"),
             maxDimensionPx = STICKER_MAX_DIMENSION_PX
         )
     }
@@ -74,23 +120,25 @@ class PetPhotoStorage @Inject constructor(
 
     suspend fun saveVisitPdf(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val targetFile = File(visitAttachmentsDir, "$fileUuid.pdf")
-                val input = context.contentResolver.openInputStream(sourceUri) ?: return@runCatching null
-                input.use { src ->
-                    FileOutputStream(targetFile).use { dst ->
-                        src.copyTo(dst)
-                        dst.flush()
-                    }
-                }
-                if (targetFile.length() <= 0L) {
-                    targetFile.delete()
-                    null
-                } else {
-                    targetFile.absolutePath
-                }
-            }.getOrNull()
+            copyUriToFile(sourceUri, File(visitAttachmentsDir, "$fileUuid.pdf"))
         }
+
+    private fun copyUriToFile(sourceUri: Uri, targetFile: File): String? =
+        runCatching {
+            val input = context.contentResolver.openInputStream(sourceUri) ?: return@runCatching null
+            input.use { src ->
+                FileOutputStream(targetFile).use { dst ->
+                    src.copyTo(dst)
+                    dst.flush()
+                }
+            }
+            if (targetFile.length() <= 0L) {
+                targetFile.delete()
+                null
+            } else {
+                targetFile.absolutePath
+            }
+        }.getOrNull()
 
     suspend fun deleteVisitAttachment(path: String?) = withContext(Dispatchers.IO) {
         deleteFileSafely(path, visitAttachmentsDir)
@@ -112,7 +160,78 @@ class PetPhotoStorage @Inject constructor(
         sourceUri: Uri,
         targetFile: File,
         maxDimensionPx: Int
-    ): String? = runCatching {
+    ): String? = saveCompressedImageResult(sourceUri, targetFile, maxDimensionPx).getOrNull()
+
+    private fun saveCompressedImageResult(
+        sourceUri: Uri,
+        targetFile: File,
+        maxDimensionPx: Int
+    ): Result<String> = runCatching {
+        val decoded: Bitmap = decodeBitmapWithFallback(sourceUri, maxDimensionPx)
+            ?: throw IllegalStateException("Не удалось декодировать изображение")
+
+        val scaled = scaleDownIfNeeded(decoded, maxDimensionPx)
+        if (scaled !== decoded) {
+            decoded.recycle()
+        }
+
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                val ok = scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                out.flush()
+                if (!ok) {
+                    throw IllegalStateException("Ошибка сжатия изображения в JPEG")
+                }
+            }
+            if (tmpFile.length() <= 0L) {
+                throw IllegalStateException("Сохраняемый файл изображения пуст")
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (e: Exception) {
+            tmpFile.delete()
+            throw e
+        } finally {
+            scaled.recycle()
+        }
+
+        targetFile.absolutePath
+    }
+
+    private fun decodeBitmapWithFallback(sourceUri: Uri, maxDimensionPx: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val viaImageDecoder = runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, sourceUri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = false
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = max(w, h)
+                    if (longest > maxDimensionPx && w > 0 && h > 0) {
+                        val ratio = maxDimensionPx.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * ratio).toInt().coerceAtLeast(1),
+                            (h * ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (viaImageDecoder != null) {
+                return if (viaImageDecoder.config == Bitmap.Config.HARDWARE) {
+                    val soft = viaImageDecoder.copy(Bitmap.Config.ARGB_8888, false)
+                    viaImageDecoder.recycle()
+                    soft
+                } else {
+                    viaImageDecoder
+                }
+            }
+        }
+
         val orientation = readExifOrientation(sourceUri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(sourceUri)?.use { stream ->
@@ -133,23 +252,8 @@ class PetPhotoStorage @Inject constructor(
         if (rotated !== rawBitmap) {
             rawBitmap.recycle()
         }
-
-        val scaled = scaleDownIfNeeded(rotated, maxDimensionPx)
-        if (scaled !== rotated) {
-            rotated.recycle()
-        }
-
-        try {
-            FileOutputStream(targetFile).use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                out.flush()
-            }
-        } finally {
-            scaled.recycle()
-        }
-
-        targetFile.absolutePath
-    }.getOrNull()
+        return rotated
+    }
 
     private fun deleteFileSafely(photoPath: String?, baseDir: File) {
         if (photoPath.isNullOrBlank()) return
@@ -216,6 +320,8 @@ class PetPhotoStorage @Inject constructor(
         private const val SYMPTOM_PHOTOS_DIR_NAME = "symptom_photos"
         private const val VACCINE_STICKERS_DIR_NAME = "vaccine_stickers"
         private const val VISIT_ATTACHMENTS_DIR_NAME = "visit_attachments"
+        const val AI_CHAT_ATTACHMENTS_DIR_NAME = "ai_chat_attachments"
+        const val AI_CHAT_AUDIO_DIR_NAME = "ai_chat_audio"
         private const val MAX_DIMENSION_PX = 1024
         private const val SYMPTOM_MAX_DIMENSION_PX = 1280
         private const val STICKER_MAX_DIMENSION_PX = 1280
