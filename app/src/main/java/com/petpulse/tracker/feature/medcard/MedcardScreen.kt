@@ -115,6 +115,8 @@ fun MedcardScreen(
     onOpenAddVisit: (Pet, VetVisit?) -> Unit = { _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
     onOpenAiAnalysis: (Pet) -> Unit = {},
+    onOpenPetPicker: () -> Unit = {},
+    onRequestEntryAction: (TimelineEntry) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: MedcardViewModel = hiltViewModel()
 ) {
@@ -122,9 +124,6 @@ fun MedcardScreen(
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
-
-    var showPetPicker by remember { mutableStateOf(false) }
-    var entryPendingAction by remember { mutableStateOf<TimelineEntry?>(null) }
 
     val activePet = state.activePet
 
@@ -271,60 +270,104 @@ fun MedcardScreen(
                             }
 
                             if (state.pets.isNotEmpty()) {
-                            var totalDrag by remember { mutableFloatStateOf(0f) }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                    .background(colors.glassSurfaceFallback)
-                                    .border(1.dp, accent.tint.copy(alpha = 0.55f), RoundedCornerShape(PetPulseRadii.Pill))
-                                    .pointerInput(state.pets.size) {
-                                        if (state.pets.size > 1) {
-                                            detectHorizontalDragGestures(
-                                                onDragStart = { totalDrag = 0f },
-                                                onHorizontalDrag = { _, dragAmount ->
-                                                    totalDrag += dragAmount
-                                                },
-                                                onDragEnd = {
-                                                    if (totalDrag < -40f) {
-                                                        haptics.tick()
-                                                        viewModel.cyclePet(forward = true)
-                                                    } else if (totalDrag > 40f) {
-                                                        haptics.tick()
-                                                        viewModel.cyclePet(forward = false)
+                                var totalDrag by remember { mutableFloatStateOf(0f) }
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .pointerInput(state.pets.size) {
+                                            if (state.pets.size > 1) {
+                                                detectHorizontalDragGestures(
+                                                    onDragStart = { totalDrag = 0f },
+                                                    onHorizontalDrag = { _, dragAmount ->
+                                                        totalDrag += dragAmount
+                                                    },
+                                                    onDragEnd = {
+                                                        if (totalDrag < -40f) {
+                                                            haptics.tick()
+                                                            viewModel.cyclePet(forward = true)
+                                                        } else if (totalDrag > 40f) {
+                                                            haptics.tick()
+                                                            viewModel.cyclePet(forward = false)
+                                                        }
+                                                        totalDrag = 0f
                                                     }
-                                                    totalDrag = 0f
-                                                }
+                                                )
+                                            }
+                                        }
+                                        .clickable {
+                                            if (state.pets.size > 1) {
+                                                haptics.tick()
+                                                onOpenPetPicker()
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    PetAvatar(pet = activePet, size = 40.dp, borderWidth = 2.dp)
+                                    if (state.pets.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.glassSurfaceFallback)
+                                                .border(1.dp, accent.tint.copy(alpha = 0.7f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.UnfoldMore,
+                                                contentDescription = "Сменить питомца",
+                                                tint = colors.textPrimary,
+                                                modifier = Modifier.size(11.dp)
                                             )
                                         }
                                     }
-                                    .clickable {
-                                        if (state.pets.size > 1) {
-                                            haptics.tick()
-                                            showPetPicker = true
-                                        }
-                                    }
-                                    .padding(start = 5.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                PetAvatar(pet = activePet, size = 28.dp, borderWidth = 1.5.dp)
-                                Text(
-                                    text = activePet.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (state.pets.size > 1) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.UnfoldMore,
-                                        contentDescription = "Сменить питомца",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
                                 }
                             }
                         }
+                    }
+                }
+
+                // 1-tap horizontal pet switcher chips so every full name fits cleanly
+                if (state.pets.size > 1) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            state.pets.forEach { pet ->
+                                val isSelected = pet.uuid == activePet.uuid
+                                val pAccent = colors.accentAt(pet.accentColorIndex)
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                        .background(if (isSelected) pAccent.badgeBg else colors.secondarySurface)
+                                        .border(
+                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                            color = if (isSelected) pAccent.tint else colors.glassBorder,
+                                            shape = RoundedCornerShape(PetPulseRadii.Pill)
+                                        )
+                                        .clickable {
+                                            haptics.tick()
+                                            viewModel.selectPet(pet.uuid)
+                                        }
+                                        .padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    PetAvatar(pet = pet, size = 24.dp, borderWidth = 1.dp)
+                                    Text(
+                                        text = pet.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) pAccent.badgeText else colors.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -658,7 +701,7 @@ fun MedcardScreen(
                                     onEditVisit = { visit -> onOpenAddVisit(activePet, visit) },
                                     onLongPress = {
                                         haptics.heavyAction()
-                                        entryPendingAction = entry
+                                        onRequestEntryAction(entry)
                                     }
                                 )
                             }
@@ -746,132 +789,11 @@ fun MedcardScreen(
                                 onEditVisit = { onOpenAddVisit(activePet, visit) },
                                 onLongPress = {
                                     haptics.heavyAction()
-                                    entryPendingAction = visitEntry
+                                    onRequestEntryAction(visitEntry)
                                 }
                             )
                         }
                     }
-                }
-            }
-        }
-
-        // Pet Switcher Glass Sheet
-        GlassBottomSheet(
-            visible = showPetPicker,
-            onDismiss = { showPetPicker = false }
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Выберите питомца",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                state.pets.forEach { pet ->
-                    val isCurrent = pet.uuid == activePet?.uuid
-                    val pAccent = colors.accentAt(pet.accentColorIndex)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                            .background(if (isCurrent) pAccent.badgeBg else colors.secondarySurface)
-                            .border(
-                                width = 1.dp,
-                                color = if (isCurrent) pAccent.tint else colors.glassBorder,
-                                shape = RoundedCornerShape(PetPulseRadii.Medium)
-                            )
-                            .clickable {
-                                haptics.tick()
-                                viewModel.selectPet(pet.uuid)
-                                showPetPicker = false
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        PetAvatar(pet = pet, size = 38.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pet.name,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = pet.displaySpecies,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                        if (isCurrent) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = pAccent.tint,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Long-press entry action sheet (soft-delete + Undo toast)
-        GlassBottomSheet(
-            visible = entryPendingAction != null,
-            onDismiss = { entryPendingAction = null }
-        ) {
-            val target = entryPendingAction ?: return@GlassBottomSheet
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Действие с записью",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = when (target) {
-                        is TimelineEntry.Weight -> "Замер веса (${activePet?.let { WeightFormatter.formatFromGrams(target.record.weightGrams, it.weightUnit) } ?: ""})"
-                        is TimelineEntry.Temperature -> "Температура ${String.format(Locale.US, "%.1f °C", target.record.tempCelsius)}"
-                        is TimelineEntry.Breathing -> "ЧДД ${target.record.breathsPerMinute}/мин"
-                        is TimelineEntry.Symptom -> "Запись симптома"
-                        is TimelineEntry.Visit -> "Приём: ${target.visit.reason}"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    GlassSecondaryButton(
-                        text = "Отмена",
-                        onClick = { entryPendingAction = null },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassPrimaryButton(
-                        text = "Удалить",
-                        leadingIcon = Icons.Rounded.Delete,
-                        containerColor = colors.terracotta,
-                        contentColor = colors.onTerracotta,
-                        onClick = {
-                            haptics.warning()
-                            entryPendingAction = null
-                            viewModel.softDeleteEntry(target) {
-                                toastState.show(
-                                    text = "Запись удалена",
-                                    actionLabel = "Отменить",
-                                    durationMillis = 5000L,
-                                    onAction = { viewModel.restoreEntry(target) }
-                                )
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
         }

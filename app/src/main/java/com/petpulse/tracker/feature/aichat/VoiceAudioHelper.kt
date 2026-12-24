@@ -85,6 +85,13 @@ class VoiceRecorderHelper(private val context: Context) {
 
     fun isRecording(): Boolean = recorder != null
 
+    fun getNormalizedAmplitude(): Float {
+        val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+        // Map raw 0..32767 PCM amplitude to visually expressive 0..1 curve
+        val linear = (amp.toFloat() / 16_000f).coerceIn(0f, 1f)
+        return kotlin.math.sqrt(linear.toDouble()).toFloat().coerceIn(0f, 1f)
+    }
+
     companion object {
         const val MAX_AUDIO_BYTES: Long = 10L * 1024L * 1024L
     }

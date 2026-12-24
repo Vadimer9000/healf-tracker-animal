@@ -17,15 +17,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.Medication
@@ -72,11 +76,13 @@ import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
+import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastHost
+import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.core.ui.components.RadialQuickAction
 import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
@@ -102,6 +108,8 @@ import com.petpulse.tracker.feature.clinics.sheets.AddEditVisitSheet
 import com.petpulse.tracker.feature.clinics.sheets.CityPickerSheet
 import com.petpulse.tracker.feature.clinics.sheets.PdfExportSheet
 import com.petpulse.tracker.feature.medcard.MedcardScreen
+import com.petpulse.tracker.feature.medcard.MedcardViewModel
+import com.petpulse.tracker.feature.medcard.TimelineEntry
 import com.petpulse.tracker.feature.pet.PetProfileScreen
 import com.petpulse.tracker.feature.pet.VetEmergencyCardSheet
 import com.petpulse.tracker.feature.pet.wizard.AddEditPetSheet
@@ -136,6 +144,7 @@ fun MainAppShell(
     val accountViewModel: AccountViewModel = hiltViewModel()
     val accountState by accountViewModel.uiState.collectAsStateWithLifecycle()
     val aiViewModel: AiAssistantViewModel = hiltViewModel()
+    val medcardViewModel: MedcardViewModel = hiltViewModel()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
@@ -177,6 +186,8 @@ fun MainAppShell(
     var showAiSheet by remember { mutableStateOf(false) }
     var aiInitialSegment by remember { mutableStateOf(AiSegment.DOCUMENT) }
     var aiTargetPet by remember { mutableStateOf<Pet?>(null) }
+    var showMedcardPetPicker by remember { mutableStateOf(false) }
+    var medcardEntryPendingAction by remember { mutableStateOf<TimelineEntry?>(null) }
     var lastBackPressAt by remember { mutableLongStateOf(0L) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -217,7 +228,9 @@ fun MainAppShell(
         pendingBackupPayload != null ||
         showAccountSheet ||
         showHouseholdSheet ||
-        showAiSheet
+        showAiSheet ||
+        showMedcardPetPicker ||
+        medcardEntryPendingAction != null
 
     BackHandler(enabled = !hasActiveOverlay) {
         if (state.selectedTab != DockTab.TODAY) {
@@ -373,7 +386,10 @@ fun MainAppShell(
                             aiTargetPet = pet
                             aiInitialSegment = AiSegment.DOCUMENT
                             showAiSheet = true
-                        }
+                        },
+                        onOpenPetPicker = { showMedcardPetPicker = true },
+                        onRequestEntryAction = { entry -> medcardEntryPendingAction = entry },
+                        viewModel = medcardViewModel
                     )
 
                     DockTab.CARE -> CareScreen(
@@ -571,6 +587,132 @@ fun MainAppShell(
                     }
                 }
             )
+
+            // Medcard Pet Switcher Sheet (rendered above SymmetricBottomDock so all pets are tappable)
+            GlassBottomSheet(
+                visible = showMedcardPetPicker,
+                onDismiss = { showMedcardPetPicker = false }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Выберите питомца",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val currentPetUuid = state.activePet?.uuid
+                    state.pets.forEach { pet ->
+                        val isCurrent = pet.uuid == currentPetUuid
+                        val pAccent = colors.accentAt(pet.accentColorIndex)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(if (isCurrent) pAccent.badgeBg else colors.secondarySurface)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isCurrent) pAccent.tint else colors.glassBorder,
+                                    shape = RoundedCornerShape(PetPulseRadii.Medium)
+                                )
+                                .clickable {
+                                    haptics.tick()
+                                    medcardViewModel.selectPet(pet.uuid)
+                                    viewModel.selectPet(pet.uuid)
+                                    showMedcardPetPicker = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PetAvatar(pet = pet, size = 38.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pet.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = pet.displaySpecies,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            if (isCurrent) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = pAccent.tint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Medcard long-press entry action sheet (rendered above dock)
+            GlassBottomSheet(
+                visible = medcardEntryPendingAction != null,
+                onDismiss = { medcardEntryPendingAction = null }
+            ) {
+                val target = medcardEntryPendingAction ?: return@GlassBottomSheet
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Действие с записью",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = when (target) {
+                            is TimelineEntry.Weight -> "Замер веса (${state.activePet?.let { WeightFormatter.formatFromGrams(target.record.weightGrams, it.weightUnit) } ?: ""})"
+                            is TimelineEntry.Temperature -> "Температура ${String.format(Locale.US, "%.1f °C", target.record.tempCelsius)}"
+                            is TimelineEntry.Breathing -> "ЧДД ${target.record.breathsPerMinute}/мин"
+                            is TimelineEntry.Symptom -> "Запись симптома"
+                            is TimelineEntry.Visit -> "Приём: ${target.visit.reason}"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassSecondaryButton(
+                            text = "Отмена",
+                            onClick = { medcardEntryPendingAction = null },
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassPrimaryButton(
+                            text = "Удалить",
+                            leadingIcon = Icons.Rounded.Delete,
+                            containerColor = colors.terracotta,
+                            contentColor = colors.onTerracotta,
+                            onClick = {
+                                haptics.warning()
+                                medcardEntryPendingAction = null
+                                medcardViewModel.softDeleteEntry(target) {
+                                    toastState.show(
+                                        text = "Запись удалена",
+                                        actionLabel = "Отменить",
+                                        durationMillis = 5000L,
+                                        onAction = { medcardViewModel.restoreEntry(target) }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
 
             // Archive confirmation sheet (no system AlertDialog)
             GlassBottomSheet(

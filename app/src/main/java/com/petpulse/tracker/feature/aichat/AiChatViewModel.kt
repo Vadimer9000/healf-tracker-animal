@@ -71,7 +71,11 @@ data class AiChatUiState(
     val isSending: Boolean = false,
     val isApplying: Boolean = false,
     val isRecording: Boolean = false,
+    val isRecordingLocked: Boolean = false,
     val recordingElapsedMs: Long = 0L,
+    val recordingAmplitude: Float = 0f,
+    val recordingLevels: List<Float> = emptyList(),
+    val sendingStageLabel: String = "Проверяю данные...",
     val playbackState: VoicePlaybackState = VoicePlaybackState(),
     val errorMessage: String? = null,
     val infoMessage: String? = null
@@ -97,12 +101,17 @@ class AiChatViewModel @Inject constructor(
     private val isSending = MutableStateFlow(false)
     private val isApplying = MutableStateFlow(false)
     private val isRecording = MutableStateFlow(false)
+    private val isRecordingLocked = MutableStateFlow(false)
     private val recordingElapsedMs = MutableStateFlow(0L)
+    private val recordingAmplitude = MutableStateFlow(0f)
+    private val recordingLevels = MutableStateFlow<List<Float>>(emptyList())
+    private val sendingStageLabel = MutableStateFlow("Проверяю данные...")
     private val errorMessage = MutableStateFlow<String?>(null)
     private val infoMessage = MutableStateFlow<String?>(null)
 
     private val recorder = VoiceRecorderHelper(context)
     private var recordingTimerJob: Job? = null
+    private var sendingStageJob: Job? = null
     private var playbackPollJob: Job? = null
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -111,21 +120,39 @@ class AiChatViewModel @Inject constructor(
         else aiChatRepository.observeMessages(threadId)
     }
 
+    private val recordingBundle = combine(
+        isRecording,
+        isRecordingLocked,
+        recordingElapsedMs,
+        recordingAmplitude,
+        recordingLevels
+    ) { rec, locked, elapsed, amp, levels ->
+        RecordingBundle(rec, locked, elapsed, amp, levels)
+    }
+
+    private data class RecordingBundle(
+        val isRecording: Boolean,
+        val isLocked: Boolean,
+        val elapsedMs: Long,
+        val amplitude: Float,
+        val levels: List<Float>
+    )
+
     private val statusBundle = combine(
         isSending,
         isApplying,
-        isRecording,
-        recordingElapsedMs,
+        sendingStageLabel,
+        recordingBundle,
         combine(errorMessage, infoMessage) { e, i -> e to i }
-    ) { sending, applying, rec, elapsed, msgs ->
-        StatusBundle(sending, applying, rec, elapsed, msgs.first, msgs.second)
+    ) { sending, applying, stage, rec, msgs ->
+        StatusBundle(sending, applying, stage, rec, msgs.first, msgs.second)
     }
 
     private data class StatusBundle(
         val sending: Boolean,
         val applying: Boolean,
-        val recording: Boolean,
-        val elapsedMs: Long,
+        val stageLabel: String,
+        val recording: RecordingBundle,
         val error: String?,
         val info: String?
     )
@@ -166,8 +193,12 @@ class AiChatViewModel @Inject constructor(
             pendingAttachments = attachments,
             isSending = status.sending,
             isApplying = status.applying,
-            isRecording = status.recording,
-            recordingElapsedMs = status.elapsedMs,
+            isRecording = status.recording.isRecording,
+            isRecordingLocked = status.recording.isLocked,
+            recordingElapsedMs = status.recording.elapsedMs,
+            recordingAmplitude = status.recording.amplitude,
+            recordingLevels = status.recording.levels,
+            sendingStageLabel = status.stageLabel,
             playbackState = playback,
             errorMessage = status.error,
             infoMessage = status.info
@@ -316,19 +347,29 @@ class AiChatViewModel @Inject constructor(
         pendingAttachments.value = pendingAttachments.value.filterNot { it.id == id }
     }
 
-    fun startRecording() {
-        if (isRecording.value) return
+    fun startRecording(locked: Boolean = false) {
+        if (isRecording.value) {
+            if (locked) isRecordingLocked.value = true
+            return
+        }
         val file = photoStorage.newAiChatAudioFile()
         recorder.start(file)
             .onSuccess {
                 isRecording.value = true
+                isRecordingLocked.value = locked
                 recordingElapsedMs.value = 0L
+                recordingAmplitude.value = 0f
+                recordingLevels.value = List(24) { 0.08f }
                 recordingTimerJob?.cancel()
                 recordingTimerJob = viewModelScope.launch {
                     val startMs = System.currentTimeMillis()
                     while (isRecording.value) {
                         recordingElapsedMs.value = System.currentTimeMillis() - startMs
-                        delay(200L)
+                        val raw = recorder.getNormalizedAmplitude()
+                        val smoothed = (recordingAmplitude.value * 0.35f + raw * 0.65f).coerceIn(0f, 1f)
+                        recordingAmplitude.value = smoothed
+                        recordingLevels.value = (recordingLevels.value.drop(1) + smoothed.coerceAtLeast(0.06f))
+                        delay(75L)
                     }
                 }
             }
@@ -337,11 +378,20 @@ class AiChatViewModel @Inject constructor(
             }
     }
 
+    fun lockRecording() {
+        if (isRecording.value) {
+            isRecordingLocked.value = true
+        }
+    }
+
     fun cancelRecording() {
         recordingTimerJob?.cancel()
         recordingTimerJob = null
         isRecording.value = false
+        isRecordingLocked.value = false
         recordingElapsedMs.value = 0L
+        recordingAmplitude.value = 0f
+        recordingLevels.value = emptyList()
         recorder.stopAndDelete()
     }
 
@@ -349,7 +399,10 @@ class AiChatViewModel @Inject constructor(
         recordingTimerJob?.cancel()
         recordingTimerJob = null
         isRecording.value = false
+        isRecordingLocked.value = false
         recordingElapsedMs.value = 0L
+        recordingAmplitude.value = 0f
+        recordingLevels.value = emptyList()
         val recorded = recorder.stopAndGetFile() ?: return
         val (file, durationMs) = recorded
         if (durationMs < 400L) {
@@ -380,6 +433,22 @@ class AiChatViewModel @Inject constructor(
 
             isSending.value = true
             clearMessages()
+            val stages = buildList {
+                if (audioFile != null) add("Слушаю голосовое...")
+                if (attachments.isNotEmpty()) add("Анализирую вложения...")
+                add("Проверяю данные и дозировки...")
+                add("Формирую карточки...")
+            }
+            sendingStageLabel.value = stages.first()
+            sendingStageJob?.cancel()
+            sendingStageJob = viewModelScope.launch {
+                var idx = 0
+                while (isSending.value) {
+                    delay(1_800L)
+                    idx = (idx + 1) % stages.size
+                    sendingStageLabel.value = stages[idx]
+                }
+            }
 
             val authorName = session.displayName.ifBlank { session.email.substringBefore("@") }
             val threadId = activeThreadUuid.value?.takeIf { it != CHANGE_LOG_THREAD_UUID }
@@ -481,6 +550,8 @@ class AiChatViewModel @Inject constructor(
                 }
             }
 
+            sendingStageJob?.cancel()
+            sendingStageJob = null
             isSending.value = false
         }
     }
@@ -605,6 +676,7 @@ class AiChatViewModel @Inject constructor(
     }.getOrNull()
 
     override fun onCleared() {
+        sendingStageJob?.cancel()
         recorder.stopAndDelete()
         voicePlayer.stop()
         super.onCleared()
