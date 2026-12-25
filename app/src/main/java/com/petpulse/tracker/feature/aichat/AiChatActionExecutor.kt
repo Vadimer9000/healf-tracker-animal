@@ -68,6 +68,9 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -94,15 +97,35 @@ class AiChatActionExecutor @Inject constructor(
         val preventatives = careRepository.observeAllPreventatives().first().filter { !it.isDeleted }.take(30)
         val foods = careRepository.observeAllFoodProfiles().first().filter { !it.isDeleted }.take(25)
         val transitions = careRepository.observeAllFoodTransitions().first().filter { !it.isDeleted }.take(15)
+        val taskLogs = careRepository.observeAllTaskActionLogs().first()
+            .filter { !it.isDeleted }
+            .sortedByDescending { it.actedAt }
+            .take(40)
         val clinics = clinicRepository.observeClinics().first().filter { !it.isDeleted }.take(25)
         val doctors = clinicRepository.observeDoctors().first().filter { !it.isDeleted }.take(25)
         val visits = clinicRepository.observeAllVisits().first().sortedByDescending { it.visitedAt }.take(20)
         val nowMs = System.currentTimeMillis()
-        val tzId = ZoneId.systemDefault().id
+        val zoneId = ZoneId.systemDefault()
+        val tzId = zoneId.id
+        val nowLocal = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zoneId)
+        val todayLocal = nowLocal.toLocalDate()
+        val isoDateTimeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+        val ruDayFmt = DateTimeFormatter.ofPattern("EEEE", Locale.forLanguageTag("ru"))
+        val fmtMillisIso: (Long) -> String = { ms ->
+            Instant.ofEpochMilli(ms).atZone(zoneId).format(isoDateTimeFmt)
+        }
+        val fmtEpochDayIso: (Long) -> String = { day -> LocalDate.ofEpochDay(day).toString() }
+        val fmtMinutesList: (List<Int>) -> List<String> = { list ->
+            list.sorted().map { "%02d:%02d".format(it / 60, it % 60) }
+        }
 
         val json = buildJsonObject {
             put("nowEpochMs", nowMs)
-            put("todayEpochDay", LocalDate.now().toEpochDay())
+            put("nowLocalDateTime", nowLocal.format(isoDateTimeFmt))
+            put("todayEpochDay", todayLocal.toEpochDay())
+            put("todayDateIso", todayLocal.toString())
+            put("yesterdayDateIso", todayLocal.minusDays(1).toString())
+            put("dayOfWeekRu", todayLocal.format(ruDayFmt))
             put("timezoneId", tzId)
             if (activePetUuid != null) put("activePetUuid", activePetUuid)
 
@@ -116,9 +139,18 @@ class AiChatActionExecutor @Inject constructor(
                         p.breed?.let { put("breed", it) }
                         put("sex", p.sex.name)
                         put("isNeutered", p.isNeutered)
+                        p.birthDateEpochDay?.let {
+                            put("birthDateEpochDay", it)
+                            put("birthDateIso", fmtEpochDayIso(it))
+                        }
                         put("ageText", PetAgeFormatter.format(p.birthDateEpochDay, p.isBirthDateApproximate))
                         p.latestWeightGrams?.let { put("latestWeightGrams", it) }
                         put("weightUnit", p.weightUnit.name)
+                        p.customTempMin?.let { put("customTempMin", it) }
+                        p.customTempMax?.let { put("customTempMax", it) }
+                        p.customWeightDropPercent?.let { put("customWeightDropPercent", it) }
+                        p.microchipNumber?.let { put("microchipNumber", it) }
+                        p.bloodType?.let { put("bloodType", it) }
                         p.allergies?.let { put("allergies", it) }
                         p.chronicConditions?.let { put("chronicConditions", it) }
                         p.vetNotes?.let { put("vetNotes", it) }
@@ -134,6 +166,7 @@ class AiChatActionExecutor @Inject constructor(
                             put("petUuid", w.petUuid)
                             put("weightGrams", w.weightGrams)
                             put("recordedAt", w.recordedAt)
+                            put("recordedAtIso", fmtMillisIso(w.recordedAt))
                             w.note?.let { put("note", it) }
                         })
                     }
@@ -146,6 +179,8 @@ class AiChatActionExecutor @Inject constructor(
                             put("tempCelsius", t.tempCelsius)
                             put("site", t.measurementSite.name)
                             put("recordedAt", t.recordedAt)
+                            put("recordedAtIso", fmtMillisIso(t.recordedAt))
+                            t.note?.let { put("note", it) }
                         })
                     }
                 })
@@ -155,8 +190,11 @@ class AiChatActionExecutor @Inject constructor(
                             put("uuid", b.uuid)
                             put("petUuid", b.petUuid)
                             put("bpm", b.breathsPerMinute)
+                            put("durationSeconds", b.durationSeconds)
                             put("isSleeping", b.isSleeping)
                             put("recordedAt", b.recordedAt)
+                            put("recordedAtIso", fmtMillisIso(b.recordedAt))
+                            b.note?.let { put("note", it) }
                         })
                     }
                 })
@@ -167,7 +205,9 @@ class AiChatActionExecutor @Inject constructor(
                             put("petUuid", s.petUuid)
                             put("tags", buildJsonArray { s.tags.forEach { add(JsonPrimitive(it.name)) } })
                             put("severity", s.severity.name)
+                            s.description?.let { put("description", it) }
                             put("recordedAt", s.recordedAt)
+                            put("recordedAtIso", fmtMillisIso(s.recordedAt))
                         })
                     }
                 })
@@ -177,7 +217,10 @@ class AiChatActionExecutor @Inject constructor(
                             put("uuid", e.uuid)
                             put("petUuid", e.petUuid)
                             put("title", e.title)
+                            e.diagnosisNote?.let { put("diagnosisNote", it) }
                             put("status", e.status.name)
+                            put("startedAtIso", fmtMillisIso(e.startedAt))
+                            e.endedAt?.let { put("endedAtIso", fmtMillisIso(it)) }
                         })
                     }
                 })
@@ -189,9 +232,23 @@ class AiChatActionExecutor @Inject constructor(
                             m.episodeUuid?.let { put("episodeUuid", it) }
                             put("medicationName", m.medicationName)
                             put("dosageDisplay", m.dosageDisplay)
+                            put("dosageValue", m.dosageValue)
+                            put("dosageUnitName", m.dosageUnitName)
+                            put("route", m.route.name)
+                            put("pattern", m.pattern.name)
+                            put("timesOfDayMinutes", buildJsonArray { m.timesOfDayMinutes.sorted().forEach { add(JsonPrimitive(it)) } })
+                            put("timesOfDayFormatted", buildJsonArray { fmtMinutesList(m.timesOfDayMinutes).forEach { add(JsonPrimitive(it)) } })
+                            m.intervalHours?.let { put("intervalHours", it) }
+                            m.intervalDays?.let { put("intervalDays", it) }
+                            put("priority", m.priority.name)
+                            m.instructions?.let { put("instructions", it) }
                             put("isActive", m.isActive)
                             put("startDateEpochDay", m.startDateEpochDay)
-                            m.endDateEpochDay?.let { put("endDateEpochDay", it) }
+                            put("startDateIso", fmtEpochDayIso(m.startDateEpochDay))
+                            m.endDateEpochDay?.let {
+                                put("endDateEpochDay", it)
+                                put("endDateIso", fmtEpochDayIso(it))
+                            }
                         })
                     }
                 })
@@ -202,8 +259,17 @@ class AiChatActionExecutor @Inject constructor(
                             put("petUuid", pr.petUuid)
                             put("type", pr.type.name)
                             put("title", pr.title)
+                            pr.brandOrVaccine?.let { put("brandOrVaccine", it) }
+                            pr.batchNumber?.let { put("batchNumber", it) }
+                            put("isRabies", pr.isRabies)
                             put("administeredAt", pr.administeredAt)
-                            pr.nextDueDateEpochDay?.let { put("nextDueDateEpochDay", it) }
+                            put("administeredAtIso", fmtMillisIso(pr.administeredAt))
+                            pr.nextDueDateEpochDay?.let {
+                                put("nextDueDateEpochDay", it)
+                                put("nextDueDateIso", fmtEpochDayIso(it))
+                            }
+                            pr.autoDewormingDaysBefore?.let { put("autoDewormingDaysBefore", it) }
+                            pr.note?.let { put("note", it) }
                         })
                     }
                 })
@@ -213,10 +279,19 @@ class AiChatActionExecutor @Inject constructor(
                             put("uuid", f.uuid)
                             put("petUuid", f.petUuid)
                             put("brandName", f.brandName)
+                            f.flavorOrType?.let { put("flavorOrType", it) }
                             put("dailyAmount", f.dailyAmount)
                             put("amountUnit", f.amountUnit.name)
+                            put("feedingsPerDay", f.feedingsPerDay)
+                            put("feedingTimesFormatted", buildJsonArray { fmtMinutesList(f.feedingTimesMinutes).forEach { add(JsonPrimitive(it)) } })
+                            f.packWeightGrams?.let { put("packWeightGrams", it) }
+                            f.remainingGrams?.let { put("remainingGrams", it) }
+                            put("reaction", f.reaction.name)
+                            f.forbiddenFoodsNote?.let { put("forbiddenFoodsNote", it) }
                             put("isCurrent", f.isCurrent)
                             put("isTemporary", f.isTemporary)
+                            f.endDateEpochDay?.let { put("endDateIso", fmtEpochDayIso(it)) }
+                            f.note?.let { put("note", it) }
                         })
                     }
                 })
@@ -227,7 +302,29 @@ class AiChatActionExecutor @Inject constructor(
                             put("petUuid", tr.petUuid)
                             put("fromFoodName", tr.fromFoodName)
                             put("toFoodName", tr.toFoodName)
+                            put("startDateIso", fmtEpochDayIso(tr.startDateEpochDay))
+                            put("durationDays", tr.durationDays)
+                            tr.dailyTotalGrams?.let { put("dailyTotalGrams", it) }
                             put("isActive", tr.isActive)
+                        })
+                    }
+                })
+                put("taskActionLogs", buildJsonArray {
+                    taskLogs.forEach { log ->
+                        add(buildJsonObject {
+                            put("uuid", log.uuid)
+                            put("petUuid", log.petUuid)
+                            put("sourceType", log.sourceType.name)
+                            put("sourceUuid", log.sourceUuid)
+                            put("status", log.status.name)
+                            put("actedAt", log.actedAt)
+                            put("actedAtIso", fmtMillisIso(log.actedAt))
+                            put("scheduledAtIso", fmtMillisIso(log.scheduledAt))
+                            log.skipReason?.let { put("skipReason", it.name) }
+                            log.actualAmountGrams?.let { put("actualAmountGrams", it) }
+                            log.portionFraction?.let { put("portionFraction", it) }
+                            put("isAutoLogged", log.isAutoLogged)
+                            log.note?.let { put("note", it) }
                         })
                     }
                 })
@@ -237,6 +334,8 @@ class AiChatActionExecutor @Inject constructor(
                             put("uuid", c.uuid)
                             put("name", c.name)
                             put("city", c.city)
+                            c.phone?.let { put("phone", it) }
+                            c.address?.let { put("address", it) }
                         })
                     }
                 })
@@ -247,6 +346,7 @@ class AiChatActionExecutor @Inject constructor(
                             d.clinicUuid?.let { put("clinicUuid", it) }
                             put("fullName", d.fullName)
                             put("specialization", d.specialization)
+                            d.phone?.let { put("phone", it) }
                         })
                     }
                 })
@@ -256,8 +356,14 @@ class AiChatActionExecutor @Inject constructor(
                             put("uuid", v.uuid)
                             put("petUuid", v.petUuid)
                             put("visitedAt", v.visitedAt)
+                            put("visitedAtIso", fmtMillisIso(v.visitedAt))
                             put("reason", v.reason)
                             v.diagnosis?.let { put("diagnosis", it) }
+                            v.prescriptionSummary?.let { put("prescriptionSummary", it) }
+                            v.weightGramsAtVisit?.let { put("weightGramsAtVisit", it) }
+                            v.tempCelsiusAtVisit?.let { put("tempCelsiusAtVisit", it) }
+                            v.costAmount?.let { put("costAmount", it) }
+                            v.note?.let { put("note", it) }
                         })
                     }
                 })

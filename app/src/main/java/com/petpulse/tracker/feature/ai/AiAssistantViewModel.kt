@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.AiAnalysisRecordEntity
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.ClinicRepository
+import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.SyncAndAiDao
 import com.petpulse.tracker.core.database.VitalsRepository
@@ -94,6 +95,7 @@ class AiAssistantViewModel @Inject constructor(
     private val careRepository: CareRepository,
     private val clinicRepository: ClinicRepository,
     private val syncAndAiDao: SyncAndAiDao,
+    private val photoStorage: PetPhotoStorage,
     private val rescheduler: ReminderRescheduler
 ) : ViewModel() {
 
@@ -202,7 +204,19 @@ class AiAssistantViewModel @Inject constructor(
                 return@launch
             }
             val added = withContext(Dispatchers.IO) {
-                uris.take(remaining).mapNotNull { uri -> copyAndCompressImage(uri) }
+                uris.take(remaining).mapNotNull { uri ->
+                    val id = UUID.randomUUID().toString().take(8)
+                    val path = photoStorage.saveAiDocumentScanToCache(uri, id) ?: return@mapNotNull null
+                    val f = File(path)
+                    AttachedAiFile(
+                        id = id,
+                        displayName = queryDisplayName(uri) ?: "photo_$id.jpg",
+                        file = f,
+                        mimeType = "image/jpeg",
+                        isPdf = false,
+                        sizeBytes = f.length()
+                    )
+                }
             }
             if (added.isNotEmpty()) {
                 attachedFiles.value = attachedFiles.value + added

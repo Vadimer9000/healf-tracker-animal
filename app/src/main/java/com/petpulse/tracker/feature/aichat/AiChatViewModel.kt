@@ -658,11 +658,22 @@ class AiChatViewModel @Inject constructor(
     }
 
     private fun buildHistoryJson(messages: List<AiChatMessage>): String {
+        val zoneId = java.time.ZoneId.systemDefault()
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.US)
         val arr = buildJsonArray {
             messages.forEach { m ->
                 add(buildJsonObject {
                     put("role", m.role.name)
+                    put("createdAtIso", java.time.Instant.ofEpochMilli(m.createdAt).atZone(zoneId).format(fmt))
                     put("text", m.transcript?.takeIf { it.isNotBlank() } ?: m.text)
+                    if (!m.audioPath.isNullOrBlank()) put("hadAudio", true)
+                    if (m.attachmentPaths.isNotEmpty()) put("attachmentsCount", m.attachmentPaths.size)
+                    val actionsCount = decodeActions(m.proposedActionsJson).size
+                    if (actionsCount > 0) put("proposedActionsCount", actionsCount)
+                    val questions = decodeQuestions(m.questionsJson)
+                    if (questions.isNotEmpty()) {
+                        put("questions", buildJsonArray { questions.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                    }
                 })
             }
         }

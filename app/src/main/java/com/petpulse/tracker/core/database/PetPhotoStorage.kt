@@ -70,9 +70,27 @@ class PetPhotoStorage @Inject constructor(
             saveCompressedImage(
                 sourceUri = sourceUri,
                 targetFile = File(aiChatAttachmentsDir, "$fileUuid.jpg"),
-                maxDimensionPx = VISIT_PHOTO_MAX_DIMENSION_PX
+                maxDimensionPx = AI_SCAN_MAX_DIMENSION_PX,
+                jpegQuality = AI_SCAN_JPEG_QUALITY
             )
         }
+
+    /**
+     * High-resolution EXIF-safe image encoder for AI document/OCR scanning (2560px, JPEG Q92)
+     * stored in cacheDir so cache cleanup clears temporary scan copies automatically.
+     */
+    suspend fun saveAiDocumentScanToCache(
+        sourceUri: Uri,
+        fileUuid: String = UUID.randomUUID().toString().take(8)
+    ): String? = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "ai_uploads").apply { if (!exists()) mkdirs() }
+        saveCompressedImage(
+            sourceUri = sourceUri,
+            targetFile = File(dir, "ai_img_$fileUuid.jpg"),
+            maxDimensionPx = AI_SCAN_MAX_DIMENSION_PX,
+            jpegQuality = AI_SCAN_JPEG_QUALITY
+        )
+    }
 
     suspend fun saveAiChatPdf(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
         withContext(Dispatchers.IO) {
@@ -172,13 +190,15 @@ class PetPhotoStorage @Inject constructor(
     private fun saveCompressedImage(
         sourceUri: Uri,
         targetFile: File,
-        maxDimensionPx: Int
-    ): String? = saveCompressedImageResult(sourceUri, targetFile, maxDimensionPx).getOrNull()
+        maxDimensionPx: Int,
+        jpegQuality: Int = JPEG_QUALITY
+    ): String? = saveCompressedImageResult(sourceUri, targetFile, maxDimensionPx, jpegQuality).getOrNull()
 
     private fun saveCompressedImageResult(
         sourceUri: Uri,
         targetFile: File,
-        maxDimensionPx: Int
+        maxDimensionPx: Int,
+        jpegQuality: Int = JPEG_QUALITY
     ): Result<String> = runCatching {
         val decoded: Bitmap = decodeBitmapWithFallback(sourceUri, maxDimensionPx)
             ?: throw IllegalStateException("Не удалось декодировать изображение")
@@ -191,7 +211,7 @@ class PetPhotoStorage @Inject constructor(
         val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
         try {
             FileOutputStream(tmpFile).use { out ->
-                val ok = scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                val ok = scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
                 out.flush()
                 if (!ok) {
                     throw IllegalStateException("Ошибка сжатия изображения в JPEG")
@@ -337,8 +357,10 @@ class PetPhotoStorage @Inject constructor(
         const val AI_CHAT_AUDIO_DIR_NAME = "ai_chat_audio"
         private const val MAX_DIMENSION_PX = 1024
         private const val SYMPTOM_MAX_DIMENSION_PX = 1280
-        private const val STICKER_MAX_DIMENSION_PX = 1280
-        private const val VISIT_PHOTO_MAX_DIMENSION_PX = 1600
+        private const val STICKER_MAX_DIMENSION_PX = 1600
+        private const val VISIT_PHOTO_MAX_DIMENSION_PX = 2048
+        private const val AI_SCAN_MAX_DIMENSION_PX = 2560
         private const val JPEG_QUALITY = 85
+        private const val AI_SCAN_JPEG_QUALITY = 92
     }
 }

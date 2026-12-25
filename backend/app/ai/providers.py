@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 503})
+_REPAIRABLE_ERROR_CODES = frozenset({"AI_INVALID_RESPONSE", "AI_SCHEMA_MISMATCH"})
+
+# Task-specific temperatures: lower for OCR & structured actions to cut hallucinations
+TEMP_DOCUMENT_OCR = 0.1
+TEMP_CHAT = 0.15
+TEMP_ANAMNESIS = 0.2
 
 
 @dataclass(frozen=True)
@@ -62,6 +68,21 @@ def _normalize_inline_mime(mime_type: str) -> str:
     if lower == "audio/x-wav":
         return "audio/wav"
     return lower
+
+
+def _has_visual_parts(attachments: list[DocumentAttachment]) -> bool:
+    return any(
+        _normalize_inline_mime(a.mime_type).startswith("image/")
+        or _normalize_inline_mime(a.mime_type) == "application/pdf"
+        for a in attachments
+    )
+
+
+def _is_media_resolution_error(resp: httpx.Response) -> bool:
+    if resp.status_code != 400:
+        return False
+    text = (resp.text or "").lower()
+    return "mediaresolution" in text or "media_resolution" in text
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -108,6 +129,17 @@ def _parse_model(raw_text: str, model_cls: type[T]) -> T:
             "AI_SCHEMA_MISMATCH",
             f"Ответ ИИ не соответствует ожидаемой схеме: {exc.errors()[0].get('loc', ())}",
         ) from exc
+
+
+def _build_repair_prompt(raw_text: str, error_message: str) -> str:
+    clipped = (raw_text or "")[:16_000]
+    return (
+        "Твой предыдущий ответ не прошёл строгую проверку JSON-схемы.\n"
+        f"Ошибка: {error_message}\n\n"
+        "Исправь ТОЛЬКО структуру JSON, имена ключей и enum-значения, НЕ теряя факты, "
+        "цифры, расшифровку и клинические детали. Верни СТРОГО валидный JSON без markdown.\n\n"
+        f"Исходный ответ:\n{clipped}"
+    )
 
 
 class AIProvider(ABC):
@@ -173,15 +205,26 @@ class GeminiProvider(_BaseHttpAIProvider):
         base = (self._settings.ai_base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
         return f"{base}/v1beta/models/{model}:generateContent"
 
-    async def _generate_json(self, system_prompt: str, parts: list[dict[str, Any]]) -> str:
+    async def _generate_json(
+        self,
+        system_prompt: str,
+        parts: list[dict[str, Any]],
+        *,
+        temperature: float = 0.2,
+        high_media_resolution: bool = False,
+    ) -> str:
         self._ensure_configured()
+        generation_config: dict[str, Any] = {
+            "responseMimeType": "application/json",
+            "temperature": temperature,
+        }
+        if high_media_resolution:
+            generation_config["mediaResolution"] = "MEDIA_RESOLUTION_HIGH"
+
         body = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "temperature": 0.2,
-            },
+            "generationConfig": generation_config,
         }
         headers = {
             "Content-Type": "application/json",
@@ -197,6 +240,14 @@ class GeminiProvider(_BaseHttpAIProvider):
                 has_next = idx < len(models) - 1
                 try:
                     resp = await client.post(self._endpoint_url(model), json=body, headers=headers)
+                    # Graceful retry without mediaResolution if an older/lite model rejects the field
+                    if "mediaResolution" in generation_config and _is_media_resolution_error(resp):
+                        logger.warning(
+                            "Gemini model %s rejected mediaResolution; retrying without it",
+                            model,
+                        )
+                        generation_config.pop("mediaResolution", None)
+                        resp = await client.post(self._endpoint_url(model), json=body, headers=headers)
                 except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
                     last_was_timeout = True
                     last_transient_status = None
@@ -272,14 +323,52 @@ class GeminiProvider(_BaseHttpAIProvider):
 
         payload = resp.json()
         try:
-            text_parts = payload["candidates"][0]["content"]["parts"]
-            return "".join(str(p.get("text", "")) for p in text_parts)
+            candidate = payload["candidates"][0]
+            finish_reason = str(candidate.get("finishReason") or "")
+            if finish_reason == "MAX_TOKENS":
+                logger.warning("Gemini response truncated with finishReason=MAX_TOKENS")
+            text_parts = candidate["content"]["parts"]
+            # Skip internal reasoning parts emitted by Gemini 2.5 thinking models
+            return "".join(
+                str(p.get("text", ""))
+                for p in text_parts
+                if isinstance(p, dict) and not p.get("thought")
+            )
         except (KeyError, IndexError, TypeError) as exc:
             raise AppError(
                 status.HTTP_502_BAD_GATEWAY,
                 "AI_INVALID_RESPONSE",
                 "Неожиданный формат ответа Gemini",
             ) from exc
+
+    async def _generate_and_parse(
+        self,
+        system_prompt: str,
+        parts: list[dict[str, Any]],
+        model_cls: type[T],
+        *,
+        temperature: float,
+        high_media_resolution: bool = False,
+    ) -> T:
+        raw = await self._generate_json(
+            system_prompt,
+            parts,
+            temperature=temperature,
+            high_media_resolution=high_media_resolution,
+        )
+        try:
+            return _parse_model(raw, model_cls)
+        except AppError as exc:
+            if exc.code not in _REPAIRABLE_ERROR_CODES:
+                raise
+            logger.warning("Gemini output failed validation (%s); attempting 1-shot repair", exc.code)
+            repaired_raw = await self._generate_json(
+                system_prompt,
+                [{"text": _build_repair_prompt(raw, exc.message)}],
+                temperature=0.0,
+                high_media_resolution=False,
+            )
+            return _parse_model(repaired_raw, model_cls)
 
     async def analyze_document(
         self,
@@ -291,18 +380,28 @@ class GeminiProvider(_BaseHttpAIProvider):
             parts.append(
                 {
                     "inline_data": {
-                        "mime_type": att.mime_type,
+                        "mime_type": _normalize_inline_mime(att.mime_type),
                         "data": base64.b64encode(att.data).decode("ascii"),
                     }
                 }
             )
-        raw = await self._generate_json(ANALYZE_DOCUMENT_SYSTEM_PROMPT, parts)
-        return _parse_model(raw, AnalyzeDocumentResult)
+        return await self._generate_and_parse(
+            ANALYZE_DOCUMENT_SYSTEM_PROMPT,
+            parts,
+            AnalyzeDocumentResult,
+            temperature=TEMP_DOCUMENT_OCR,
+            high_media_resolution=_has_visual_parts(attachments),
+        )
 
     async def build_anamnesis(self, request: AnamnesisRequest) -> AnamnesisResult:
         parts = [{"text": build_anamnesis_user_text(request)}]
-        raw = await self._generate_json(ANAMNESIS_SYSTEM_PROMPT, parts)
-        return _parse_model(raw, AnamnesisResult)
+        return await self._generate_and_parse(
+            ANAMNESIS_SYSTEM_PROMPT,
+            parts,
+            AnamnesisResult,
+            temperature=TEMP_ANAMNESIS,
+            high_media_resolution=False,
+        )
 
     async def chat(self, payload: ChatProviderInput) -> AiChatResult:
         user_text = build_chat_user_text(
@@ -332,8 +431,13 @@ class GeminiProvider(_BaseHttpAIProvider):
                     }
                 }
             )
-        raw = await self._generate_json(AI_CHAT_SYSTEM_PROMPT, parts)
-        return _parse_model(raw, AiChatResult)
+        return await self._generate_and_parse(
+            AI_CHAT_SYSTEM_PROMPT,
+            parts,
+            AiChatResult,
+            temperature=TEMP_CHAT,
+            high_media_resolution=_has_visual_parts(payload.files),
+        )
 
 
 class OpenAICompatibleProvider(_BaseHttpAIProvider):
@@ -343,11 +447,17 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
         base = (self._settings.ai_base_url.strip() or self.DEFAULT_BASE_URL).rstrip("/")
         return f"{base}/chat/completions"
 
-    async def _generate_json(self, system_prompt: str, user_content: Any) -> str:
+    async def _generate_json(
+        self,
+        system_prompt: str,
+        user_content: Any,
+        *,
+        temperature: float = 0.2,
+    ) -> str:
         self._ensure_configured()
         body = {
             "model": self._settings.ai_model.strip() or "gpt-4o-mini",
-            "temperature": 0.2,
+            "temperature": temperature,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -391,6 +501,28 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
                 "Неожиданный формат ответа OpenAI-совместимого провайдера",
             ) from exc
 
+    async def _generate_and_parse(
+        self,
+        system_prompt: str,
+        user_content: Any,
+        model_cls: type[T],
+        *,
+        temperature: float,
+    ) -> T:
+        raw = await self._generate_json(system_prompt, user_content, temperature=temperature)
+        try:
+            return _parse_model(raw, model_cls)
+        except AppError as exc:
+            if exc.code not in _REPAIRABLE_ERROR_CODES:
+                raise
+            logger.warning("OpenAI-compat output failed validation (%s); attempting 1-shot repair", exc.code)
+            repaired_raw = await self._generate_json(
+                system_prompt,
+                _build_repair_prompt(raw, exc.message),
+                temperature=0.0,
+            )
+            return _parse_model(repaired_raw, model_cls)
+
     async def analyze_document(
         self,
         pet_context: PetContext,
@@ -413,18 +545,23 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
                 content.append(
                     {
                         "type": "image_url",
-                        "image_url": {"url": data_url},
+                        "image_url": {"url": data_url, "detail": "high"},
                     }
                 )
-        raw = await self._generate_json(ANALYZE_DOCUMENT_SYSTEM_PROMPT, content)
-        return _parse_model(raw, AnalyzeDocumentResult)
+        return await self._generate_and_parse(
+            ANALYZE_DOCUMENT_SYSTEM_PROMPT,
+            content,
+            AnalyzeDocumentResult,
+            temperature=TEMP_DOCUMENT_OCR,
+        )
 
     async def build_anamnesis(self, request: AnamnesisRequest) -> AnamnesisResult:
-        raw = await self._generate_json(
+        return await self._generate_and_parse(
             ANAMNESIS_SYSTEM_PROMPT,
             build_anamnesis_user_text(request),
+            AnamnesisResult,
+            temperature=TEMP_ANAMNESIS,
         )
-        return _parse_model(raw, AnamnesisResult)
 
     async def chat(self, payload: ChatProviderInput) -> AiChatResult:
         user_text = build_chat_user_text(
@@ -463,11 +600,15 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
                 content.append(
                     {
                         "type": "image_url",
-                        "image_url": {"url": data_url},
+                        "image_url": {"url": data_url, "detail": "high"},
                     }
                 )
-        raw = await self._generate_json(AI_CHAT_SYSTEM_PROMPT, content)
-        return _parse_model(raw, AiChatResult)
+        return await self._generate_and_parse(
+            AI_CHAT_SYSTEM_PROMPT,
+            content,
+            AiChatResult,
+            temperature=TEMP_CHAT,
+        )
 
 
 def build_ai_provider(settings: Settings) -> AIProvider:

@@ -346,3 +346,162 @@ async def test_ai_chat_audio_text_files_and_quota(
     )
     assert bad_audio.status_code == 400
     assert bad_audio.json()["code"] == "INVALID_FILE_SIGNATURE"
+
+
+@pytest.mark.asyncio
+async def test_gemini_media_resolution_thought_filter_and_repair(monkeypatch):
+    import httpx
+    from app.ai.providers import DocumentAttachment, GeminiProvider
+    from app.ai.schemas import AnalyzeDocumentResult, PetContext
+    from app.config import Settings
+
+    settings = Settings(
+        ai_provider="gemini",
+        ai_api_key="dummy-test-key",
+        ai_model="gemini-2.5-flash",
+        ai_fallback_models="gemini-fb-1",
+    )
+    provider = GeminiProvider(settings)
+
+    captured_bodies: list[dict] = []
+
+    class FakeClient:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            import copy
+            captured_bodies.append(copy.deepcopy(json))
+            return self._responses.pop(0)
+
+    # 1. Strips mediaResolution automatically if model returns HTTP 400 complaining about it,
+    #    and ignores internal "thought": True parts when concatenating text.
+    client_seq = FakeClient([
+        httpx.Response(400, json={"error": {"message": "Unknown name mediaResolution"}}),
+        httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "internal reasoning", "thought": True},
+                                {"text": '{"documentType":"LAB_RESULTS","summary":"ok","labParameters":[],"proposedMedications":[],"speciesRisks":[],"watchFor48h":[],"questionsForVet":[]}'},
+                            ]
+                        }
+                    }
+                ]
+            },
+        ),
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: client_seq)
+    result = await provider.analyze_document(
+        PetContext(name="Буся", species="RAT"),
+        [DocumentAttachment(filename="lab.jpg", mime_type="image/jpeg", data=MINIMAL_JPEG)],
+    )
+    assert result.documentType == "LAB_RESULTS"
+    assert result.summary == "ok"
+    assert len(captured_bodies) == 2
+    assert captured_bodies[0]["generationConfig"]["mediaResolution"] == "MEDIA_RESOLUTION_HIGH"
+    assert "mediaResolution" not in captured_bodies[1]["generationConfig"]
+
+    # 2. One-shot self-repair pass when first response fails schema validation
+    captured_bodies.clear()
+    repair_seq = FakeClient([
+        httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '{"documentType":"INVALID_TYPE","summary":"bad"}'}
+                            ]
+                        }
+                    }
+                ]
+            },
+        ),
+        httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '{"documentType":"PRESCRIPTION","summary":"fixed","labParameters":[],"proposedMedications":[],"speciesRisks":[],"watchFor48h":[],"questionsForVet":[]}'}
+                            ]
+                        }
+                    }
+                ]
+            },
+        ),
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: repair_seq)
+    repaired = await provider._generate_and_parse(
+        "sys",
+        [{"text": "analyze"}],
+        AnalyzeDocumentResult,
+        temperature=0.1,
+    )
+    assert repaired.documentType == "PRESCRIPTION"
+    assert repaired.summary == "fixed"
+    assert len(captured_bodies) == 2
+    assert captured_bodies[1]["generationConfig"]["temperature"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_uses_high_image_detail(monkeypatch):
+    import httpx
+    from app.ai.providers import DocumentAttachment, OpenAICompatibleProvider
+    from app.ai.schemas import PetContext
+    from app.config import Settings
+
+    settings = Settings(
+        ai_provider="openai_compatible",
+        ai_api_key="dummy-key",
+        ai_model="gpt-4o-mini",
+    )
+    provider = OpenAICompatibleProvider(settings)
+    captured: list[dict] = []
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            captured.append(json)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"documentType":"PRESCRIPTION","summary":"ok"}'
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr(provider, "_make_client", lambda: FakeClient())
+    res = await provider.analyze_document(
+        PetContext(name="Мурзик", species="CAT"),
+        [DocumentAttachment(filename="rx.jpg", mime_type="image/jpeg", data=MINIMAL_JPEG)],
+    )
+    assert res.documentType == "PRESCRIPTION"
+    image_blocks = [
+        part for part in captured[0]["messages"][1]["content"] if part.get("type") == "image_url"
+    ]
+    assert len(image_blocks) == 1
+    assert image_blocks[0]["image_url"]["detail"] == "high"
+    assert captured[0]["temperature"] == 0.1
