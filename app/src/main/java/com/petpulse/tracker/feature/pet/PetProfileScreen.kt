@@ -70,11 +70,7 @@ import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.Pet
-import com.petpulse.tracker.core.model.CustomMetricDefinition
-import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.PetAgeFormatter
-import com.petpulse.tracker.core.model.CustomMetricDefinition
-import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.WeightFormatter
