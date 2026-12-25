@@ -183,6 +183,7 @@ fun MainAppShell(
     var doctorPendingDelete by remember { mutableStateOf<VetDoctor?>(null) }
     var showPreventativeSheet by remember { mutableStateOf(false) }
     var initialPreventativeType by remember { mutableStateOf<PreventativeType?>(null) }
+    var editingPreventative by remember { mutableStateOf<PreventativeRecord?>(null) }
     var showFoodSheet by remember { mutableStateOf(false) }
     var editingFoodProfile by remember { mutableStateOf<FoodProfile?>(null) }
     var showTransitionSheet by remember { mutableStateOf(false) }
@@ -452,7 +453,13 @@ fun MainAppShell(
                             doctorPendingDelete = doctor
                         },
                         onOpenAddPreventative = { prevType ->
+                            editingPreventative = null
                             initialPreventativeType = prevType
+                            showPreventativeSheet = true
+                        },
+                        onEditPreventative = { record ->
+                            initialPreventativeType = record.type
+                            editingPreventative = record
                             showPreventativeSheet = true
                         },
                         onOpenAddFood = { profile ->
@@ -1163,23 +1170,6 @@ fun MainAppShell(
             )
 
             ConfirmActionSheet(
-                visible = preventativePendingDelete != null,
-                title = "Удалить запись ухода?",
-                message = preventativePendingDelete?.let {
-                    "«${it.title}» (${it.type.labelRu}) будет удалено из журнала ухода и напоминаний. Точно удалить?"
-                }.orEmpty(),
-                confirmText = "Удалить",
-                onDismiss = { preventativePendingDelete = null },
-                onConfirm = {
-                    val target = preventativePendingDelete ?: return@ConfirmActionSheet
-                    preventativePendingDelete = null
-                    careViewModel.deletePreventative(target) {
-                        toastState.show("Запись удалена")
-                    }
-                }
-            )
-
-            ConfirmActionSheet(
                 visible = foodPendingDelete != null,
                 title = "Удалить корм?",
                 message = foodPendingDelete?.let {
@@ -1234,13 +1224,46 @@ fun MainAppShell(
                 visible = showPreventativeSheet,
                 pet = careTargetPet,
                 initialType = initialPreventativeType,
-                onDismiss = { showPreventativeSheet = false },
+                editingRecord = editingPreventative,
+                onDismiss = {
+                    showPreventativeSheet = false
+                    editingPreventative = null
+                    initialPreventativeType = null
+                },
                 onSave = { req ->
                     val target = careTargetPet ?: return@AddPreventativeSheet
+                    val wasEditing = req.editingUuid != null
                     careViewModel.savePreventative(target.uuid, req) {
                         showPreventativeSheet = false
+                        editingPreventative = null
                         initialPreventativeType = null
-                        toastState.show("Запись сохранена")
+                        toastState.show(if (wasEditing) "Запись обновлена" else "Запись сохранена")
+                    }
+                },
+                onDeleteClick = { record ->
+                    preventativePendingDelete = record
+                }
+            )
+
+            // Rendered after AddPreventativeSheet so it always appears on top of the edit sheet
+            ConfirmActionSheet(
+                visible = preventativePendingDelete != null,
+                title = "Удалить запись ухода?",
+                message = preventativePendingDelete?.let {
+                    "«${it.title}» (${it.type.labelRu}) будет удалено из журнала ухода и напоминаний. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { preventativePendingDelete = null },
+                onConfirm = {
+                    val target = preventativePendingDelete ?: return@ConfirmActionSheet
+                    preventativePendingDelete = null
+                    if (editingPreventative?.uuid == target.uuid) {
+                        showPreventativeSheet = false
+                        editingPreventative = null
+                        initialPreventativeType = null
+                    }
+                    careViewModel.deletePreventative(target) {
+                        toastState.show("Запись удалена")
                     }
                 }
             )

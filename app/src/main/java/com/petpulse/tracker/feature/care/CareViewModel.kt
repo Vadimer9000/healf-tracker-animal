@@ -371,14 +371,20 @@ class CareViewModel @Inject constructor(
 
     fun savePreventative(petUuid: String, request: PreventativeSaveRequest, onSaved: () -> Unit) {
         viewModelScope.launch {
-            val uuid = UUID.randomUUID().toString()
-            val photoPath = request.stickerPhotoUri?.let { uri ->
-                photoStorage.saveVaccineStickerPhoto(uri, uuid)
+            val editingUuid = request.editingUuid
+            val existing = editingUuid?.let { id ->
+                uiState.value.preventatives.firstOrNull { it.uuid == id }
+            }
+            val uuid = editingUuid ?: UUID.randomUUID().toString()
+            val photoPath = when {
+                request.stickerPhotoUri != null -> photoStorage.saveVaccineStickerPhoto(request.stickerPhotoUri, uuid)
+                request.removeExistingStickerPhoto -> null
+                else -> existing?.stickerPhotoPath
             }
             careRepository.savePreventative(
                 PreventativeRecord(
                     uuid = uuid,
-                    petUuid = petUuid,
+                    petUuid = existing?.petUuid ?: petUuid,
                     type = request.type,
                     title = request.title,
                     brandOrVaccine = request.brandOrVaccine,
@@ -388,7 +394,8 @@ class CareViewModel @Inject constructor(
                     nextDueDateEpochDay = request.nextDueDateEpochDay,
                     autoDewormingDaysBefore = request.autoDewormingDaysBefore,
                     stickerPhotoPath = photoPath,
-                    note = request.note
+                    note = request.note,
+                    createdAt = existing?.createdAt ?: request.administeredAtMillis
                 )
             )
             onSaved()

@@ -119,6 +119,7 @@ fun CareScreen(
     onRequestDeleteClinic: (VetClinic) -> Unit = {},
     onRequestDeleteDoctor: (VetDoctor) -> Unit = {},
     onOpenAddPreventative: (initialType: PreventativeType?) -> Unit,
+    onEditPreventative: (PreventativeRecord) -> Unit = {},
     onOpenAddFood: (editingProfile: FoodProfile?) -> Unit,
     onOpenStartTransition: () -> Unit,
     onRequestAdjustDayPortion: (profile: FoodProfile, epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _, _ -> },
@@ -419,6 +420,7 @@ fun CareScreen(
                             items(state.preventatives, key = { it.uuid }) { record ->
                                 PreventativeCard(
                                     record = record,
+                                    onEdit = { onEditPreventative(record) },
                                     onViewSticker = { path -> onViewPhoto(path) },
                                     onDelete = { onRequestDeletePreventative(record) }
                                 )
@@ -854,10 +856,12 @@ private fun MedicationScheduleRow(
 @Composable
 private fun PreventativeCard(
     record: PreventativeRecord,
+    onEdit: () -> Unit,
     onViewSticker: (String) -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
     val adminDate = remember(record.administeredAt) {
         Instant.ofEpochMilli(record.administeredAt).atZone(ZoneId.systemDefault()).toLocalDate()
     }
@@ -869,7 +873,15 @@ private fun PreventativeCard(
         record.stickerPhotoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
     }
 
-    GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = PetPulseRadii.Card) {
+    GlassSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                haptics.tick()
+                onEdit()
+            },
+        cornerRadius = PetPulseRadii.Card
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -895,14 +907,25 @@ private fun PreventativeCard(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = record.title,
+                        text = CareFormatting.withNbspUnits(record.title),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Редактировать",
+                        tint = colors.textSecondary,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .clickable {
+                                haptics.tick()
+                                onEdit()
+                            }
                     )
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
@@ -919,7 +942,15 @@ private fun PreventativeCard(
                     record.brandOrVaccine,
                     record.batchNumber?.let { "Серия: $it" }
                 ).joinToString(" · ")
-                Text(text = meta, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                Text(text = CareFormatting.withNbspUnits(meta), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+
+                if (!record.note.isNullOrBlank()) {
+                    Text(
+                        text = CareFormatting.withNbspUnits(record.note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

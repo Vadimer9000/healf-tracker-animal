@@ -45,17 +45,22 @@ import coil.compose.AsyncImage
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.CareFormatting
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PreventativeRecord
 import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
+import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSwitchRow
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.StickySheetFooter
+import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -72,7 +77,9 @@ data class PreventativeSaveRequest(
     val nextDueDateEpochDay: Long?,
     val autoDewormingDaysBefore: Int?,
     val stickerPhotoUri: Uri?,
-    val note: String?
+    val note: String?,
+    val editingUuid: String? = null,
+    val removeExistingStickerPhoto: Boolean = false
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -81,43 +88,87 @@ fun AddPreventativeSheet(
     visible: Boolean,
     pet: Pet?,
     initialType: PreventativeType? = null,
+    editingRecord: PreventativeRecord? = null,
     onDismiss: () -> Unit,
-    onSave: (PreventativeSaveRequest) -> Unit
+    onSave: (PreventativeSaveRequest) -> Unit,
+    onDeleteClick: ((PreventativeRecord) -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
 
     if (pet == null) return
 
+    val isEditing = editingRecord != null
     val orderedTypes = remember(pet.species) { PreventativeType.orderedForSpecies(pet.species) }
-    val sessionKey = "${pet.uuid}_${initialType}_$visible"
+    val sessionKey = "${pet.uuid}_${initialType}_${editingRecord?.uuid}_$visible"
     val today = remember { LocalDate.now() }
 
-    var type by remember(visible, sessionKey) {
-        mutableStateOf(initialType ?: orderedTypes.first())
+    val initialAdminDate = remember(visible, sessionKey) {
+        editingRecord?.let {
+            Instant.ofEpochMilli(it.administeredAt).atZone(ZoneId.systemDefault()).toLocalDate()
+        } ?: today
     }
-    var title by remember(visible, sessionKey) { mutableStateOf("") }
-    var brandOrVaccine by remember(visible, sessionKey) { mutableStateOf("") }
-    var batchNumber by remember(visible, sessionKey) { mutableStateOf("") }
-    var isRabies by remember(visible, sessionKey) { mutableStateOf(false) }
-    var administeredDate by remember(visible, sessionKey) { mutableStateOf(today) }
-    var hasNextDue by remember(visible, sessionKey) { mutableStateOf(true) }
+    val initialResolvedType = remember(visible, sessionKey) {
+        editingRecord?.type ?: initialType ?: orderedTypes.first()
+    }
+    val initialCustomTitle = remember(visible, sessionKey) {
+        editingRecord?.let { rec ->
+            val t = rec.title.trim()
+            if (t.isNotEmpty() && t != rec.brandOrVaccine?.trim() && t != rec.type.labelRu) t else ""
+        }.orEmpty()
+    }
+    val initialExistingStickerPath = remember(visible, sessionKey) {
+        editingRecord?.stickerPhotoPath
+            ?.takeIf { it.isNotBlank() && !it.startsWith("petpulse-file://") }
+            ?.takeIf { File(it).exists() }
+    }
+
+    var type by remember(visible, sessionKey) { mutableStateOf(initialResolvedType) }
+    var title by remember(visible, sessionKey) { mutableStateOf(initialCustomTitle) }
+    var brandOrVaccine by remember(visible, sessionKey) { mutableStateOf(editingRecord?.brandOrVaccine.orEmpty()) }
+    var batchNumber by remember(visible, sessionKey) { mutableStateOf(editingRecord?.batchNumber.orEmpty()) }
+    var isRabies by remember(visible, sessionKey) { mutableStateOf(editingRecord?.isRabies == true) }
+    var administeredDate by remember(visible, sessionKey) { mutableStateOf(initialAdminDate) }
+    var hasNextDue by remember(visible, sessionKey) {
+        mutableStateOf(if (editingRecord != null) editingRecord.nextDueDateEpochDay != null else true)
+    }
     var nextDueDate by remember(visible, sessionKey) {
-        mutableStateOf(defaultNextDueForType(type, today))
+        mutableStateOf(
+            editingRecord?.nextDueDateEpochDay?.let { LocalDate.ofEpochDay(it) }
+                ?: defaultNextDueForType(initialResolvedType, initialAdminDate)
+        )
     }
     var autoDeworming by remember(visible, sessionKey) {
-        mutableStateOf(type == PreventativeType.VACCINATION)
+        mutableStateOf(
+            if (editingRecord != null) editingRecord.autoDewormingDaysBefore != null
+            else initialResolvedType == PreventativeType.VACCINATION
+        )
     }
-    var dewormingDaysBefore by remember(visible, sessionKey) { mutableIntStateOf(14) }
+    var dewormingDaysBefore by remember(visible, sessionKey) {
+        mutableIntStateOf(editingRecord?.autoDewormingDaysBefore ?: 14)
+    }
     var stickerUri by remember(visible, sessionKey) { mutableStateOf<Uri?>(null) }
-    var note by remember(visible, sessionKey) { mutableStateOf("") }
-    var extraExpanded by remember(visible, sessionKey) { mutableStateOf(false) }
+    var existingStickerPath by remember(visible, sessionKey) { mutableStateOf(initialExistingStickerPath) }
+    var removeExistingSticker by remember(visible, sessionKey) { mutableStateOf(false) }
+    var note by remember(visible, sessionKey) { mutableStateOf(editingRecord?.note.orEmpty()) }
+    var extraExpanded by remember(visible, sessionKey) {
+        mutableStateOf(
+            editingRecord != null && (
+                initialCustomTitle.isNotBlank() ||
+                    !editingRecord.batchNumber.isNullOrBlank() ||
+                    initialExistingStickerPath != null ||
+                    !editingRecord.note.isNullOrBlank()
+                )
+        )
+    }
     var dateTarget by remember(visible, sessionKey) { mutableStateOf<PrevDateTarget?>(null) }
 
-    val extraBadgeCount = remember(batchNumber, stickerUri, note, type, hasNextDue, autoDeworming) {
+    val hasStickerPreview = stickerUri != null || existingStickerPath != null
+    val extraBadgeCount = remember(title, batchNumber, hasStickerPreview, note, type, hasNextDue, autoDeworming) {
         var count = 0
+        if (title.isNotBlank()) count += 1
         if (batchNumber.isNotBlank()) count += 1
-        if (stickerUri != null) count += 1
+        if (hasStickerPreview) count += 1
         if (note.isNotBlank()) count += 1
         if (type == PreventativeType.VACCINATION && hasNextDue && autoDeworming) count += 1
         count
@@ -129,6 +180,7 @@ fun AddPreventativeSheet(
         if (uri != null) {
             haptics.confirm()
             stickerUri = uri
+            removeExistingSticker = false
         }
     }
 
@@ -144,9 +196,9 @@ fun AddPreventativeSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Прививка или уход",
+                            text = if (isEditing) "Редактировать запись" else "Прививка или уход",
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary
                         )
@@ -184,9 +236,14 @@ fun AddPreventativeSheet(
                             selected = type == candidate,
                             onClick = {
                                 haptics.tick()
+                                val typeChanged = type != candidate
                                 type = candidate
-                                nextDueDate = defaultNextDueForType(candidate, administeredDate)
-                                autoDeworming = candidate == PreventativeType.VACCINATION
+                                if (typeChanged && !isEditing) {
+                                    nextDueDate = defaultNextDueForType(candidate, administeredDate)
+                                }
+                                if (typeChanged) {
+                                    autoDeworming = candidate == PreventativeType.VACCINATION
+                                }
                             }
                         )
                     }
@@ -274,7 +331,7 @@ fun AddPreventativeSheet(
                     if (type == PreventativeType.VACCINATION && hasNextDue) {
                         GlassSwitchRow(
                             title = "Авто-напоминание о глистогонке",
-                            subtitle = "За $dewormingDaysBefore дн., клиника за 7 дн.",
+                            subtitle = "За ${CareFormatting.durationDays(dewormingDaysBefore.toLong())}, клиника за 7\u00A0дн.",
                             checked = autoDeworming,
                             onCheckedChange = { autoDeworming = it }
                         )
@@ -282,7 +339,7 @@ fun AddPreventativeSheet(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(10, 14).forEach { days ->
                                     SelectablePillChip(
-                                        label = "За $days дней",
+                                        label = "За $days\u00A0дней",
                                         selected = dewormingDaysBefore == days,
                                         onClick = {
                                             haptics.tick()
@@ -325,15 +382,16 @@ fun AddPreventativeSheet(
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = if (stickerUri != null) "Нажмите, чтобы заменить" else "Необязательно · JPG, PNG, HEIC",
+                                    text = if (hasStickerPreview) "Нажмите, чтобы заменить" else "Необязательно · JPG, PNG, HEIC",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary
                                 )
                             }
-                            if (stickerUri != null) {
+                            val previewModel: Any? = stickerUri ?: existingStickerPath?.let(::File)
+                            if (previewModel != null) {
                                 Box(modifier = Modifier.size(48.dp)) {
                                     AsyncImage(
-                                        model = stickerUri,
+                                        model = previewModel,
                                         contentDescription = "Фото наклейки",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -347,7 +405,13 @@ fun AddPreventativeSheet(
                                             .size(18.dp)
                                             .clip(CircleShape)
                                             .background(colors.textPrimary.copy(alpha = 0.85f))
-                                            .clickable { stickerUri = null },
+                                            .clickable {
+                                                stickerUri = null
+                                                if (existingStickerPath != null) {
+                                                    existingStickerPath = null
+                                                    removeExistingSticker = true
+                                                }
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
@@ -374,37 +438,53 @@ fun AddPreventativeSheet(
                 }
 
                 StickySheetFooter {
-                GlassPrimaryButton(
-                    text = "Сохранить запись",
-                    onClick = {
-                        haptics.confirm()
-                        val administeredMillis = administeredDate
-                            .atTime(LocalTime.NOON)
-                            .atZone(ZoneId.systemDefault())
-                            .toInstant()
-                            .toEpochMilli()
-                        val resolvedBrand = brandOrVaccine.trim().takeIf { it.isNotEmpty() }
-                        val resolvedTitle = title.trim().ifBlank { resolvedBrand ?: type.labelRu }
-                        onSave(
-                            PreventativeSaveRequest(
-                                type = type,
-                                title = resolvedTitle,
-                                brandOrVaccine = resolvedBrand,
-                                batchNumber = batchNumber.trim().takeIf { it.isNotEmpty() },
-                                isRabies = type == PreventativeType.VACCINATION && isRabies,
-                                administeredAtMillis = administeredMillis,
-                                nextDueDateEpochDay = if (hasNextDue) nextDueDate.toEpochDay() else null,
-                                autoDewormingDaysBefore = if (type == PreventativeType.VACCINATION && hasNextDue && autoDeworming) {
-                                    dewormingDaysBefore
-                                } else {
-                                    null
-                                },
-                                stickerPhotoUri = stickerUri,
-                                note = note.trim().takeIf { it.isNotEmpty() }
+                    GlassPrimaryButton(
+                        text = if (isEditing) "Сохранить изменения" else "Сохранить запись",
+                        onClick = {
+                            haptics.confirm()
+                            val administeredMillis = administeredDate
+                                .atTime(LocalTime.NOON)
+                                .atZone(ZoneId.systemDefault())
+                                .toInstant()
+                                .toEpochMilli()
+                            val resolvedBrand = brandOrVaccine.trim().takeIf { it.isNotEmpty() }
+                            val resolvedTitle = title.trim().ifBlank { resolvedBrand ?: type.labelRu }
+                            onSave(
+                                PreventativeSaveRequest(
+                                    type = type,
+                                    title = resolvedTitle,
+                                    brandOrVaccine = resolvedBrand,
+                                    batchNumber = batchNumber.trim().takeIf { it.isNotEmpty() },
+                                    isRabies = type == PreventativeType.VACCINATION && isRabies,
+                                    administeredAtMillis = administeredMillis,
+                                    nextDueDateEpochDay = if (hasNextDue) nextDueDate.toEpochDay() else null,
+                                    autoDewormingDaysBefore = if (type == PreventativeType.VACCINATION && hasNextDue && autoDeworming) {
+                                        dewormingDaysBefore
+                                    } else {
+                                        null
+                                    },
+                                    stickerPhotoUri = stickerUri,
+                                    note = note.trim().takeIf { it.isNotEmpty() },
+                                    editingUuid = editingRecord?.uuid,
+                                    removeExistingStickerPhoto = removeExistingSticker && stickerUri == null
+                                )
                             )
-                        )
+                        }
+                    )
+                    if (isEditing && editingRecord != null && onDeleteClick != null) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GlassDestructiveTextButton(
+                                text = "Удалить запись",
+                                onClick = {
+                                    haptics.warning()
+                                    onDeleteClick(editingRecord)
+                                }
+                            )
+                        }
                     }
-                )
                 }
             }
         }
