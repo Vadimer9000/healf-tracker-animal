@@ -77,7 +77,7 @@ fun preventativeCategoryIcon(type: PreventativeType): ImageVector = when (type) 
  */
 fun splitPreventativeSourceAndNote(rawNote: String?): Pair<String?, String?> {
     val text = rawNote?.trim()?.takeIf { it.isNotEmpty() } ?: return null to null
-    val passportRegex = Regex("(?i)внесено из ветпаспорта[\\s.,;:-]*")
+    val passportRegex = Regex("внесено из ветпаспорта[\\s.,;:-]*", RegexOption.IGNORE_CASE)
     return if (passportRegex.containsMatchIn(text)) {
         val cleaned = passportRegex.replace(text, "").trim().takeIf { it.isNotEmpty() }
         "Внесено из ветпаспорта" to cleaned
