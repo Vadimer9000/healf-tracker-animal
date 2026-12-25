@@ -78,6 +78,8 @@ fun InteractiveVitalsChart(
     valueFormatter: (Float) -> String,
     normalRange: ClosedFloatingPointRange<Float>? = null,
     treatmentStartEvents: List<Pair<Long, String>> = emptyList(),
+    preferredSingleStep: Float = 0.5f,
+    integerOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
@@ -92,8 +94,21 @@ fun InteractiveVitalsChart(
     val activeDate = remember(activePoint.timestampMillis) {
         epochMillisToLocalDateTime(activePoint.timestampMillis).toLocalDate()
     }
-    val matchingTreatments = remember(treatmentStartEvents, activeDate) {
+    val minT = remember(points) { points.first().timestampMillis }
+    val maxT = remember(points) { points.last().timestampMillis }
+    val minDate = remember(minT) { epochMillisToLocalDateTime(minT).toLocalDate() }
+
+    val visibleTreatmentEvents = remember(treatmentStartEvents, minT, maxT, minDate) {
         treatmentStartEvents.filter { (ts, _) ->
+            if (maxT == minT) {
+                epochMillisToLocalDateTime(ts).toLocalDate() == minDate
+            } else {
+                ts in minT..maxT
+            }
+        }
+    }
+    val matchingTreatments = remember(visibleTreatmentEvents, activeDate) {
+        visibleTreatmentEvents.filter { (ts, _) ->
             epochMillisToLocalDateTime(ts).toLocalDate() == activeDate
         }
     }
@@ -327,27 +342,32 @@ fun InteractiveVitalsChart(
                 val dataMax = points.maxOf { it.value }
                 val rawMin = if (normalRange != null) min(dataMin, normalRange.start) else dataMin
                 val rawMax = if (normalRange != null) max(dataMax, normalRange.endInclusive) else dataMax
-                val span = (rawMax - rawMin).let { if (it < 1e-3f) max(1f, rawMax * 0.1f) else it }
-                val yMin = rawMin - span * 0.14f
-                val yMax = rawMax + span * 0.14f
+                val axisScale = ChartAxisMath.computeScale(
+                    dataMin = rawMin,
+                    dataMax = rawMax,
+                    preferredSingleStep = preferredSingleStep,
+                    integerOnly = integerOnly
+                )
+                val yMin = axisScale.min
+                val yMax = axisScale.max
                 val ySpan = (yMax - yMin).coerceAtLeast(1e-3f)
 
                 fun valueToY(v: Float): Float = topPad + chartH * (1f - (v - yMin) / ySpan)
 
-                val minT = points.first().timestampMillis
-                val maxT = points.last().timestampMillis
-                val spanT = (maxT - minT).coerceAtLeast(1L)
+                val minTime = points.first().timestampMillis
+                val maxTime = points.last().timestampMillis
+                val spanT = (maxTime - minTime).coerceAtLeast(1L)
 
                 val coords = points.mapIndexed { idx, pt ->
                     val x = when {
                         points.size == 1 -> leftPad + chartW / 2f
-                        maxT == minT -> leftPad + chartW * (idx.toFloat() / (points.size - 1))
-                        else -> leftPad + chartW * ((pt.timestampMillis - minT).toFloat() / spanT)
+                        maxTime == minTime -> leftPad + chartW * (idx.toFloat() / (points.size - 1))
+                        else -> leftPad + chartW * ((pt.timestampMillis - minTime).toFloat() / spanT)
                     }
                     Offset(x, valueToY(pt.value))
                 }
 
-                // Species normal range green band (for temperature and breathing)
+                // Species normal range band (for temperature, breathing, custom metrics with norms)
                 if (normalRange != null) {
                     val bandTop = valueToY(normalRange.endInclusive).coerceIn(topPad, topPad + chartH)
                     val bandBottom = valueToY(normalRange.start).coerceIn(topPad, topPad + chartH)
@@ -360,9 +380,8 @@ fun InteractiveVitalsChart(
                     }
                 }
 
-                // Horizontal grid lines & Y axis labels (3 levels)
-                val gridValues = listOf(yMax, (yMin + yMax) / 2f, yMin)
-                gridValues.forEach { gVal ->
+                // Horizontal grid lines & Y axis labels (3 nice rounded levels)
+                axisScale.ticks.forEach { gVal ->
                     val y = valueToY(gVal)
                     drawLine(
                         color = gridLineColor,
@@ -438,40 +457,35 @@ fun InteractiveVitalsChart(
                     )
                 }
 
-                // Treatment episode start markers (sage vertical dashed line + top badge dot)
-                if (treatmentStartEvents.isNotEmpty()) {
-                    val treatmentDash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
-                    treatmentStartEvents.forEach { (eventTs, _) ->
-                        val inRange = if (maxT == minT) {
-                            epochMillisToLocalDateTime(eventTs).toLocalDate() ==
-                                epochMillisToLocalDateTime(minT).toLocalDate()
+                // Treatment episode start markers (only events actually in visible range)
+                if (visibleTreatmentEvents.isNotEmpty()) {
+                    val treatmentDash = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+                    visibleTreatmentEvents.forEach { (eventTs, _) ->
+                        val rawX = if (maxTime == minTime) {
+                            leftPad + chartW / 2f - 12.dp.toPx()
                         } else {
-                            eventTs in minT..maxT
+                            leftPad + chartW * ((eventTs - minTime).toFloat() / spanT)
                         }
-                        if (inRange) {
-                            val markerX = if (maxT == minT) {
-                                leftPad + chartW / 2f
-                            } else {
-                                leftPad + chartW * ((eventTs - minT).toFloat() / spanT)
-                            }
-                            drawLine(
-                                color = treatmentMarkerColor.copy(alpha = 0.62f),
-                                start = Offset(markerX, topPad + 6.dp.toPx()),
-                                end = Offset(markerX, topPad + chartH),
-                                strokeWidth = 1.4.dp.toPx(),
-                                pathEffect = treatmentDash
-                            )
-                            drawCircle(
-                                color = pointBorderColor,
-                                radius = 5.dp.toPx(),
-                                center = Offset(markerX, topPad + 4.dp.toPx())
-                            )
-                            drawCircle(
-                                color = treatmentMarkerColor,
-                                radius = 3.6.dp.toPx(),
-                                center = Offset(markerX, topPad + 4.dp.toPx())
-                            )
+                        val markerX = rawX.coerceIn(leftPad + 6.dp.toPx(), leftPad + chartW - 6.dp.toPx())
+                        drawLine(
+                            color = treatmentMarkerColor.copy(alpha = 0.72f),
+                            start = Offset(markerX, topPad + 6.dp.toPx()),
+                            end = Offset(markerX, topPad + chartH),
+                            strokeWidth = 1.6.dp.toPx(),
+                            pathEffect = treatmentDash
+                        )
+                        // Small top marker badge above chart line so it is never hidden by a point
+                        val diamondR = 4.5.dp.toPx()
+                        val cy = topPad + 4.dp.toPx()
+                        val diamond = Path().apply {
+                            moveTo(markerX, cy - diamondR)
+                            lineTo(markerX + diamondR, cy)
+                            lineTo(markerX, cy + diamondR)
+                            lineTo(markerX - diamondR, cy)
+                            close()
                         }
+                        drawPath(path = diamond, color = pointBorderColor, style = Stroke(width = 2.dp.toPx()))
+                        drawPath(path = diamond, color = treatmentMarkerColor)
                     }
                 }
 
@@ -519,7 +533,7 @@ fun InteractiveVitalsChart(
             }
         }
 
-        if (normalRange != null || treatmentStartEvents.isNotEmpty()) {
+        if (normalRange != null || visibleTreatmentEvents.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -537,13 +551,13 @@ fun InteractiveVitalsChart(
                                 .border(0.8.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
                         )
                         Text(
-                            text = "Норма вида: ${valueFormatter(normalRange.start)}–${valueFormatter(normalRange.endInclusive)} $unitSuffix",
+                            text = "Норма вида: ${valueFormatter(normalRange.start)}–${valueFormatter(normalRange.endInclusive)} $unitSuffix".trim(),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
                     }
                 }
-                if (treatmentStartEvents.isNotEmpty()) {
+                if (visibleTreatmentEvents.isNotEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -551,7 +565,7 @@ fun InteractiveVitalsChart(
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(1.5.dp))
                                 .background(colors.primary)
                         )
                         Text(

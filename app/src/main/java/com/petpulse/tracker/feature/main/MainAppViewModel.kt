@@ -355,12 +355,13 @@ class MainAppViewModel @Inject constructor(
         weightGrams: Float,
         recordedAt: Long,
         note: String?,
+        existingUuid: String? = null,
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
             vitalsRepository.saveWeight(
                 WeightRecord(
-                    uuid = UUID.randomUUID().toString(),
+                    uuid = existingUuid ?: UUID.randomUUID().toString(),
                     petUuid = petUuid,
                     weightGrams = RulerPickerLogic.roundToDecimals(weightGrams, 1),
                     recordedAt = recordedAt,
@@ -377,12 +378,13 @@ class MainAppViewModel @Inject constructor(
         site: TempMeasurementSite,
         recordedAt: Long,
         note: String?,
+        existingUuid: String? = null,
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
             vitalsRepository.saveTemperature(
                 TemperatureRecord(
-                    uuid = UUID.randomUUID().toString(),
+                    uuid = existingUuid ?: UUID.randomUUID().toString(),
                     petUuid = petUuid,
                     tempCelsius = RulerPickerLogic.roundToDecimals(tempCelsius, 1),
                     measurementSite = site,

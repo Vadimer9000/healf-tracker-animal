@@ -16,6 +16,7 @@ interface CustomMetricRepository {
     fun observeRecordsForPet(petUuid: String): Flow<List<CustomMetricRecord>>
 
     suspend fun saveMetric(metric: CustomMetricDefinition): CustomMetricDefinition
+    suspend fun setMetricEnabled(uuid: String, isEnabled: Boolean)
     suspend fun softDeleteMetric(uuid: String)
 
     suspend fun saveRecord(record: CustomMetricRecord): CustomMetricRecord
@@ -57,6 +58,15 @@ class CustomMetricRepositoryImpl @Inject constructor(
         ).toEntity()
         dao.upsertMetric(entity)
         return entity.toDomain()
+    }
+
+    override suspend fun setMetricEnabled(uuid: String, isEnabled: Boolean) {
+        dao.setMetricEnabled(
+            uuid = uuid,
+            isEnabled = isEnabled,
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.PENDING_UPLOAD
+        )
     }
 
     override suspend fun softDeleteMetric(uuid: String) {

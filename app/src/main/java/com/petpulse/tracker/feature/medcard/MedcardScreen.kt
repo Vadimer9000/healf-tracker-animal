@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,13 +16,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,31 +34,31 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Air
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.MedicalInformation
+import androidx.compose.material.icons.rounded.Medication
 import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReportProblem
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -76,21 +77,25 @@ import com.petpulse.tracker.core.domain.vitals.TemperatureAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PetModule
+import com.petpulse.tracker.core.model.SpeciesPreset
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
-import com.petpulse.tracker.core.model.SymptomSeverity
 import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
-import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassIconButton
+import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastState
 import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
+import com.petpulse.tracker.core.ui.components.formatThousandsRu
+import com.petpulse.tracker.core.ui.components.moduleIcon
 import com.petpulse.tracker.feature.vitals.VitalSheetType
 import com.petpulse.tracker.feature.vitals.breathingStatusBg
 import com.petpulse.tracker.feature.vitals.breathingStatusText
@@ -118,7 +123,7 @@ fun MedcardScreen(
     onOpenAddVisit: (Pet, VetVisit?) -> Unit = { _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
     onOpenAiAnalysis: (Pet) -> Unit = {},
-    onOpenPetPicker: () -> Unit = {},
+    onOpenManageModules: (Pet) -> Unit = {},
     onRequestEntryAction: (TimelineEntry) -> Unit = {},
     onOpenAddCustomMetric: (Pet, CustomMetricDefinition?) -> Unit = { _, _ -> },
     onOpenAddCustomMetricRecord: (Pet, CustomMetricDefinition, Float?) -> Unit = { _, _, _ -> },
@@ -129,6 +134,8 @@ fun MedcardScreen(
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val dockClearance = navBarBottom + 132.dp
 
     val activePet = state.activePet
 
@@ -139,7 +146,7 @@ fun MedcardScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 112.dp),
+                    .padding(bottom = dockClearance),
                 contentAlignment = Alignment.Center
             ) {
                 GlassSurface(
@@ -189,8 +196,14 @@ fun MedcardScreen(
             }
         } else {
             val preset = remember(activePet.species) { SpeciesPresets.forSpecies(activePet.species) }
-            val accent = colors.accentAt(activePet.accentColorIndex)
-            val nowMillis = remember(state.weights, state.temperatures, state.breathings, state.period) {
+            val petAccent = colors.accentAt(activePet.accentColorIndex)
+            val nowMillis = remember(
+                state.weights,
+                state.temperatures,
+                state.breathings,
+                state.customMetricRecords,
+                state.period
+            ) {
                 System.currentTimeMillis()
             }
 
@@ -250,11 +263,11 @@ fun MedcardScreen(
                     start = 18.dp,
                     end = 18.dp,
                     top = 14.dp,
-                    bottom = 120.dp
+                    bottom = dockClearance
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header + compact swipeable pet switcher pill
+                // Header: title + compact AI, PDF & Configure modules actions (no duplicate pet switcher)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -274,13 +287,17 @@ fun MedcardScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                    .background(colors.honeyBg)
-                                    .border(1.dp, colors.honey.copy(alpha = 0.55f), RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
+                                    .border(
+                                        1.dp,
+                                        colors.primary.copy(alpha = 0.45f),
+                                        RoundedCornerShape(PetPulseRadii.Pill)
+                                    )
                                     .clickable {
                                         haptics.tick()
                                         onOpenAiAnalysis(activePet)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .padding(horizontal = 11.dp, vertical = 8.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -289,76 +306,43 @@ fun MedcardScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.AutoAwesome,
                                         contentDescription = "ИИ-анализ",
-                                        tint = colors.honeyText,
+                                        tint = colors.primary,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
                                         text = "ИИ",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.honeyText
+                                        color = colors.primary
                                     )
                                 }
                             }
 
-                            if (state.pets.isNotEmpty()) {
-                                var totalDrag by remember { mutableFloatStateOf(0f) }
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .pointerInput(state.pets.size) {
-                                            if (state.pets.size > 1) {
-                                                detectHorizontalDragGestures(
-                                                    onDragStart = { totalDrag = 0f },
-                                                    onHorizontalDrag = { _, dragAmount ->
-                                                        totalDrag += dragAmount
-                                                    },
-                                                    onDragEnd = {
-                                                        if (totalDrag < -40f) {
-                                                            haptics.tick()
-                                                            viewModel.cyclePet(forward = true)
-                                                        } else if (totalDrag > 40f) {
-                                                            haptics.tick()
-                                                            viewModel.cyclePet(forward = false)
-                                                        }
-                                                        totalDrag = 0f
-                                                    }
-                                                )
-                                            }
-                                        }
-                                        .clickable {
-                                            if (state.pets.size > 1) {
-                                                haptics.tick()
-                                                onOpenPetPicker()
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    PetAvatar(pet = activePet, size = 40.dp, borderWidth = 2.dp)
-                                    if (state.pets.size > 1) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.glassSurfaceFallback)
-                                                .border(1.dp, accent.tint.copy(alpha = 0.7f), CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.UnfoldMore,
-                                                contentDescription = "Сменить питомца",
-                                                tint = colors.textPrimary,
-                                                modifier = Modifier.size(11.dp)
-                                            )
-                                        }
-                                    }
+                            GlassIconButton(
+                                icon = Icons.Rounded.PictureAsPdf,
+                                contentDescription = "Экспорт PDF",
+                                size = 38.dp,
+                                tint = colors.primary,
+                                onClick = {
+                                    haptics.tick()
+                                    onExportPdfClick(activePet)
                                 }
-                            }
+                            )
+
+                            GlassIconButton(
+                                icon = Icons.Rounded.Tune,
+                                contentDescription = "Настроить модули",
+                                size = 38.dp,
+                                tint = colors.textPrimary,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenManageModules(activePet)
+                                }
+                            )
                         }
                     }
                 }
 
-                // 1-tap horizontal pet switcher chips so every full name fits cleanly
+                // Single horizontal pet switcher strip (matches Care tab; pet color only identifies pet)
                 if (state.pets.size > 1) {
                     item {
                         Row(
@@ -375,10 +359,16 @@ fun MedcardScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(PetPulseRadii.Pill))
                                         .background(if (isSelected) pAccent.badgeBg else colors.secondarySurface)
-                                        .border(
-                                            width = if (isSelected) 1.5.dp else 1.dp,
-                                            color = if (isSelected) pAccent.tint else colors.glassBorder,
-                                            shape = RoundedCornerShape(PetPulseRadii.Pill)
+                                        .then(
+                                            if (isSelected) {
+                                                Modifier.border(
+                                                    width = 1.25.dp,
+                                                    color = pAccent.tint,
+                                                    shape = RoundedCornerShape(PetPulseRadii.Pill)
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
                                         )
                                         .clickable {
                                             haptics.tick()
@@ -388,10 +378,14 @@ fun MedcardScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
-                                    PetAvatar(pet = pet, size = 24.dp, borderWidth = 1.dp)
+                                    PetAvatar(
+                                        pet = pet,
+                                        size = 24.dp,
+                                        borderWidth = if (isSelected) 1.5.dp else 1.dp
+                                    )
                                     Text(
                                         text = pet.name,
-                                        style = MaterialTheme.typography.labelLarge.copy(
+                                        style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                                         ),
                                         color = if (isSelected) pAccent.badgeText else colors.textPrimary,
@@ -417,13 +411,14 @@ fun MedcardScreen(
                 }
 
                 if (effectiveMode == MedcardMode.GRAPHS) {
-                    // Metric chips (only enabled built-in modules + custom metrics + "+ Свой")
+                    // Metric chips: enabled built-in + enabled custom + "+ Свой" (single plus!) + "Настроить"
                     item {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             state.enabledMetrics.forEach { item ->
                                 val icon = when (item) {
@@ -435,17 +430,19 @@ fun MedcardScreen(
                                     label = item.labelRu,
                                     selected = effectiveMetric == item,
                                     icon = icon,
+                                    showSelectedBorder = true,
                                     onClick = {
                                         haptics.tick()
                                         viewModel.setMetric(item)
                                     }
                                 )
                             }
-                            state.customMetrics.forEach { custom ->
+                            state.enabledCustomMetrics.forEach { custom ->
                                 SelectablePillChip(
                                     label = custom.name,
                                     selected = selectedCustomMetric?.uuid == custom.uuid,
                                     icon = Icons.Rounded.Tune,
+                                    showSelectedBorder = true,
                                     onClick = {
                                         haptics.tick()
                                         viewModel.selectCustomMetric(custom.uuid)
@@ -453,54 +450,48 @@ fun MedcardScreen(
                                 )
                             }
                             SelectablePillChip(
-                                label = "+ Свой",
+                                label = "Свой",
                                 selected = false,
                                 icon = Icons.Rounded.Add,
+                                showSelectedBorder = true,
                                 onClick = {
                                     haptics.tick()
                                     onOpenAddCustomMetric(activePet, null)
                                 }
                             )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.secondarySurface)
+                                    .border(0.75.dp, colors.glassBorder, CircleShape)
+                                    .clickable {
+                                        haptics.tick()
+                                        onOpenManageModules(activePet)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "Настроить показатели",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
 
-                    // Period chips
+                    // Period chips (calm system blue accent instead of pet/honey yellow)
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ChartPeriod.entries.forEach { p ->
-                                val isSelected = state.period == p
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                        .background(
-                                            if (isSelected) colors.honeyBg else colors.secondarySurface
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (isSelected) colors.honey else colors.glassBorder,
-                                            shape = RoundedCornerShape(PetPulseRadii.Pill)
-                                        )
-                                        .clickable {
-                                            haptics.tick()
-                                            viewModel.setPeriod(p)
-                                        }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = p.labelRu,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                        ),
-                                        color = if (isSelected) colors.honeyText else colors.textSecondary
-                                    )
-                                }
+                        PetSegmentedControl(
+                            items = ChartPeriod.entries,
+                            selectedItem = state.period,
+                            labelProvider = { it.labelRu },
+                            onItemSelected = { p ->
+                                haptics.tick()
+                                viewModel.setPeriod(p)
                             }
-                        }
+                        )
                     }
 
                     // Weight alert banner when ALERT_DROP or WATCH_DROP
@@ -573,15 +564,27 @@ fun MedcardScreen(
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = "Включите нужные модули в редактировании питомца или добавьте свой показатель.",
+                                        text = "Включите нужные модули в настройках питомца или добавьте свой показатель.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textSecondary
                                     )
-                                    GlassPrimaryButton(
-                                        text = "Добавить свой показатель",
-                                        leadingIcon = Icons.Rounded.Add,
-                                        onClick = { onOpenAddCustomMetric(activePet, null) }
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        GlassSecondaryButton(
+                                            text = "Настроить",
+                                            leadingIcon = Icons.Rounded.Tune,
+                                            onClick = { onOpenManageModules(activePet) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        GlassPrimaryButton(
+                                            text = "Свой",
+                                            leadingIcon = Icons.Rounded.Add,
+                                            onClick = { onOpenAddCustomMetric(activePet, null) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -675,19 +678,48 @@ fun MedcardScreen(
                                         }
                                         InteractiveVitalsChart(
                                             points = chartBundle.points,
-                                            accentColor = accent.tint,
+                                            accentColor = petAccent.tint,
                                             unitSuffix = chartBundle.unitSuffix,
                                             valueFormatter = chartBundle.axisFormatter,
                                             normalRange = chartBundle.normalRange,
-                                            treatmentStartEvents = treatmentMarkers
+                                            treatmentStartEvents = treatmentMarkers,
+                                            preferredSingleStep = chartBundle.preferredSingleStep,
+                                            integerOnly = chartBundle.integerOnly
                                         )
                                     }
                                 }
                             }
                         }
 
-                        // 3 compact stat tiles (Мин / Среднее / Макс)
-                        if (chartBundle.points.isNotEmpty()) {
+                        // Stats row: only show Min / Avg / Max when there are 2+ measurements
+                        if (chartBundle.points.size == 1) {
+                            item {
+                                GlassSurface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = PetPulseRadii.Medium
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Добавьте ещё один замер, чтобы увидеть динамику",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.textSecondary
+                                        )
+                                        if (chartBundle.normalRange != null) {
+                                            Text(
+                                                text = "Норма вида: ${chartBundle.axisFormatter(chartBundle.normalRange.start)}–${chartBundle.axisFormatter(chartBundle.normalRange.endInclusive)} ${chartBundle.unitSuffix}".trim(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (chartBundle.points.size >= 2) {
                             item {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -710,49 +742,40 @@ fun MedcardScreen(
                                     )
                                 }
                             }
+                        }
 
+                        if (chartBundle.points.isNotEmpty()) {
                             item {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlassPrimaryButton(
-                                        text = chartBundle.addButtonLabel,
-                                        leadingIcon = Icons.Rounded.Add,
-                                        onClick = onAddCurrentMetric,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    GlassSecondaryButton(
-                                        text = "PDF",
-                                        leadingIcon = Icons.Rounded.PictureAsPdf,
-                                        tintColor = colors.primary,
-                                        onClick = {
-                                            haptics.tick()
-                                            onExportPdfClick(activePet)
-                                        }
-                                    )
-                                }
+                                GlassPrimaryButton(
+                                    text = chartBundle.addButtonLabel,
+                                    leadingIcon = Icons.Rounded.Add,
+                                    onClick = onAddCurrentMetric,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
                 } else if (effectiveMode == MedcardMode.TIMELINE) {
-                    // TIMELINE MODE
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            state.enabledTimelineFilters.forEach { filter ->
-                                SelectablePillChip(
-                                    label = filter.labelRu,
-                                    selected = effectiveTimelineFilter == filter,
-                                    onClick = {
-                                        haptics.tick()
-                                        viewModel.setTimelineFilter(filter)
-                                    }
-                                )
+                    // TIMELINE MODE — unified chip style synced with active modules & records
+                    if (state.enabledTimelineFilters.size > 1) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                state.enabledTimelineFilters.forEach { filter ->
+                                    SelectablePillChip(
+                                        label = filter.labelRu,
+                                        selected = effectiveTimelineFilter.key == filter.key,
+                                        showSelectedBorder = true,
+                                        onClick = {
+                                            haptics.tick()
+                                            viewModel.setTimelineFilter(filter)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -776,7 +799,7 @@ fun MedcardScreen(
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = "Нажмите «+» в нижней панели, чтобы добавить первый замер или симптом.",
+                                        text = "Нажмите «+» в нижней панели, чтобы добавить первый замер, симптом или визит.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textSecondary
                                     )
@@ -802,11 +825,29 @@ fun MedcardScreen(
                                     entry = entry,
                                     pet = activePet,
                                     preset = preset,
+                                    showDateInMeta = false,
+                                    clampPrescription = true,
                                     clinicsById = state.clinicsById,
                                     doctorsById = state.doctorsById,
                                     onPhotoClick = onViewPhoto,
                                     onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
                                     onEditVisit = { visit -> onOpenAddVisit(activePet, visit) },
+                                    onCardClick = {
+                                        when (entry) {
+                                            is TimelineEntry.Weight,
+                                            is TimelineEntry.Temperature,
+                                            is TimelineEntry.Breathing,
+                                            is TimelineEntry.CustomMetric,
+                                            is TimelineEntry.Symptom -> {
+                                                haptics.tick()
+                                                onRequestEntryAction(entry)
+                                            }
+                                            is TimelineEntry.Visit,
+                                            is TimelineEntry.Episode,
+                                            is TimelineEntry.Preventative,
+                                            is TimelineEntry.Food -> Unit
+                                        }
+                                    },
                                     onLongPress = {
                                         haptics.heavyAction()
                                         onRequestEntryAction(entry)
@@ -816,34 +857,57 @@ fun MedcardScreen(
                         }
                     }
                 } else {
-                    // VISITS MODE
+                    // VISITS MODE — full list & search by reason, diagnosis, clinic, doctor, prescription
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GlassPrimaryButton(
-                                text = "Новый приём",
-                                leadingIcon = Icons.Rounded.Add,
-                                onClick = {
-                                    haptics.tick()
-                                    onOpenAddVisit(activePet, null)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            GlassSecondaryButton(
-                                text = "PDF",
-                                leadingIcon = Icons.Rounded.PictureAsPdf,
-                                tintColor = colors.primary,
-                                onClick = {
-                                    haptics.tick()
-                                    onExportPdfClick(activePet)
+                        GlassInputField(
+                            value = state.visitSearchQuery,
+                            onValueChange = viewModel::setVisitSearchQuery,
+                            label = "Поиск по приёмам",
+                            placeholder = "Причина, диагноз, клиника, врач…",
+                            trailingContent = {
+                                if (state.visitSearchQuery.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable { viewModel.setVisitSearchQuery("") },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Очистить поиск",
+                                            tint = colors.textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .size(18.dp)
+                                    )
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
 
-                    if (state.visits.isEmpty()) {
+                    item {
+                        GlassPrimaryButton(
+                            text = "Новый приём",
+                            leadingIcon = Icons.Rounded.Add,
+                            onClick = {
+                                haptics.tick()
+                                onOpenAddVisit(activePet, null)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    val visitsList = state.filteredVisits
+                    if (visitsList.isEmpty()) {
                         item {
                             GlassSurface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -871,12 +935,20 @@ fun MedcardScreen(
                                         )
                                     }
                                     Text(
-                                        text = "Приёмов пока нет",
+                                        text = if (state.visitSearchQuery.isBlank()) {
+                                            "Приёмов пока нет"
+                                        } else {
+                                            "Ничего не найдено"
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = "Фиксируйте визиты, диагнозы, назначения, фото анализов и PDF-выписки.",
+                                        text = if (state.visitSearchQuery.isBlank()) {
+                                            "Фиксируйте визиты, диагнозы, назначения, фото анализов и PDF-выписки."
+                                        } else {
+                                            "Попробуйте изменить поисковый запрос."
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.textSecondary
                                     )
@@ -884,17 +956,20 @@ fun MedcardScreen(
                             }
                         }
                     } else {
-                        items(state.visits, key = { "visit_${it.uuid}" }) { visit ->
+                        items(visitsList, key = { "visit_${it.uuid}" }) { visit ->
                             val visitEntry = TimelineEntry.Visit(visit)
                             TimelineEntryCard(
                                 entry = visitEntry,
                                 pet = activePet,
                                 preset = preset,
+                                showDateInMeta = true,
+                                clampPrescription = false,
                                 clinicsById = state.clinicsById,
                                 doctorsById = state.doctorsById,
                                 onPhotoClick = onViewPhoto,
                                 onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
                                 onEditVisit = { onOpenAddVisit(activePet, visit) },
+                                onCardClick = { onOpenAddVisit(activePet, visit) },
                                 onLongPress = {
                                     haptics.heavyAction()
                                     onRequestEntryAction(visitEntry)
@@ -913,6 +988,8 @@ private data class ChartBundle(
     val unitSuffix: String,
     val axisFormatter: (Float) -> String,
     val normalRange: ClosedFloatingPointRange<Float>?,
+    val preferredSingleStep: Float,
+    val integerOnly: Boolean,
     val minLabel: String,
     val avgLabel: String,
     val maxLabel: String,
@@ -924,7 +1001,7 @@ private fun buildChartBundle(
     metric: VitalsMetric,
     state: MedcardUiState,
     pet: Pet,
-    preset: com.petpulse.tracker.core.model.SpeciesPreset,
+    preset: SpeciesPreset,
     symptomsByDate: Map<LocalDate, List<SymptomLog>>,
     nowMillis: Long
 ): ChartBundle = when (metric) {
@@ -955,13 +1032,22 @@ private fun buildChartBundle(
         }
         val values = pts.map { it.value }
         val fmt: (Float) -> String = { v ->
-            if (isGrams) "${v.toInt()}" else String.format(Locale.US, "%.2f", v)
+            if (isGrams) "${v.toInt()}" else ChartAxisMath.formatClean(v, maxDecimals = 2)
+        }
+        val singleStep = if (isGrams) {
+            val v = values.firstOrNull() ?: 100f
+            if (v >= 500f) 50f else 20f
+        } else {
+            val v = values.firstOrNull() ?: 5f
+            if (v >= 5f) 0.5f else 0.2f
         }
         ChartBundle(
             points = pts,
             unitSuffix = unit.symbolRu,
             axisFormatter = fmt,
             normalRange = null,
+            preferredSingleStep = singleStep,
+            integerOnly = isGrams,
             minLabel = values.minOrNull()?.let { "${fmt(it)} ${unit.symbolRu}" } ?: "—",
             avgLabel = if (values.isNotEmpty()) "${fmt(values.average().toFloat())} ${unit.symbolRu}" else "—",
             maxLabel = values.maxOrNull()?.let { "${fmt(it)} ${unit.symbolRu}" } ?: "—",
@@ -977,7 +1063,7 @@ private fun buildChartBundle(
             val deltaText = prev?.let { p ->
                 val d = rec.tempCelsius - p.tempCelsius
                 val sign = if (d > 0f) "+" else if (d < 0f) "−" else ""
-                "$sign${String.format(Locale.US, "%.1f", abs(d))} °C"
+                "$sign${ChartAxisMath.formatClean(abs(d), maxDecimals = 1)} °C"
             }
             val date = epochMillisToLocalDateTime(rec.recordedAt).toLocalDate()
             val daySymptoms = symptomsByDate[date].orEmpty()
@@ -985,7 +1071,7 @@ private fun buildChartBundle(
                 id = rec.uuid,
                 timestampMillis = rec.recordedAt,
                 value = rec.tempCelsius,
-                formattedValue = String.format(Locale.US, "%.1f °C", rec.tempCelsius),
+                formattedValue = "${ChartAxisMath.formatClean(rec.tempCelsius, maxDecimals = 1)} °C",
                 formattedDelta = deltaText,
                 deltaIsNegative = prev != null && rec.tempCelsius > pet.effectiveTempRange.endInclusive,
                 symptomTags = daySymptoms.flatMap { it.tags }.distinct(),
@@ -993,12 +1079,14 @@ private fun buildChartBundle(
             )
         }
         val values = pts.map { it.value }
-        val fmt: (Float) -> String = { v -> String.format(Locale.US, "%.1f", v) }
+        val fmt: (Float) -> String = { v -> ChartAxisMath.formatClean(v, maxDecimals = 1) }
         ChartBundle(
             points = pts,
             unitSuffix = "°C",
             axisFormatter = fmt,
             normalRange = pet.effectiveTempRange,
+            preferredSingleStep = 0.5f,
+            integerOnly = false,
             minLabel = values.minOrNull()?.let { "${fmt(it)} °C" } ?: "—",
             avgLabel = if (values.isNotEmpty()) "${fmt(values.average().toFloat())} °C" else "—",
             maxLabel = values.maxOrNull()?.let { "${fmt(it)} °C" } ?: "—",
@@ -1036,6 +1124,8 @@ private fun buildChartBundle(
             unitSuffix = "/мин",
             axisFormatter = fmt,
             normalRange = preset.sleepingRrMin.toFloat()..preset.sleepingRrMax.toFloat(),
+            preferredSingleStep = 5f,
+            integerOnly = true,
             minLabel = values.minOrNull()?.let { "${fmt(it)}/мин" } ?: "—",
             avgLabel = if (values.isNotEmpty()) "${fmt(values.average().toFloat())}/мин" else "—",
             maxLabel = values.maxOrNull()?.let { "${fmt(it)}/мин" } ?: "—",
@@ -1058,7 +1148,7 @@ private fun buildCustomChartBundle(
             val d = rec.value - p.value
             val sign = if (d > 0f) "+" else if (d < 0f) "−" else ""
             val unitSuffix = if (metric.unit.isNotBlank()) "\u00A0${metric.unit}" else ""
-            "$sign${metric.formatAxis(abs(d))}$unitSuffix"
+            "$sign${ChartAxisMath.formatClean(abs(d), metric.decimals)}$unitSuffix"
         }
         val date = epochMillisToLocalDateTime(rec.recordedAt).toLocalDate()
         val daySymptoms = symptomsByDate[date].orEmpty()
@@ -1066,7 +1156,8 @@ private fun buildCustomChartBundle(
             id = rec.uuid,
             timestampMillis = rec.recordedAt,
             value = rec.value,
-            formattedValue = metric.formatValue(rec.value),
+            formattedValue = ChartAxisMath.formatClean(rec.value, metric.decimals) +
+                if (metric.unit.isNotBlank()) "\u00A0${metric.unit.trim()}" else "",
             formattedDelta = deltaText,
             deltaIsNegative = metric.isOutOfRange(rec.value),
             symptomTags = daySymptoms.flatMap { it.tags }.distinct(),
@@ -1074,14 +1165,33 @@ private fun buildCustomChartBundle(
         )
     }
     val values = pts.map { it.value }
+    val cleanFmt: (Float) -> String = { v -> ChartAxisMath.formatClean(v, metric.decimals) }
+    val cleanWithUnit: (Float) -> String = { v ->
+        cleanFmt(v) + if (metric.unit.isNotBlank()) "\u00A0${metric.unit.trim()}" else ""
+    }
+    val preferredStep = when (metric.decimals) {
+        0 -> {
+            val v = values.firstOrNull() ?: 10f
+            when {
+                v >= 500f -> 50f
+                v >= 100f -> 20f
+                v >= 20f -> 5f
+                else -> 1f
+            }
+        }
+        1 -> 0.5f
+        else -> 0.1f
+    }
     return ChartBundle(
         points = pts,
         unitSuffix = if (metric.unit.isNotBlank()) "\u00A0${metric.unit}" else "",
-        axisFormatter = metric::formatAxis,
+        axisFormatter = cleanFmt,
         normalRange = metric.effectiveNormalRange,
-        minLabel = values.minOrNull()?.let(metric::formatValue) ?: "—",
-        avgLabel = if (values.isNotEmpty()) metric.formatValue(values.average().toFloat()) else "—",
-        maxLabel = values.maxOrNull()?.let(metric::formatValue) ?: "—",
+        preferredSingleStep = preferredStep,
+        integerOnly = metric.decimals == 0,
+        minLabel = values.minOrNull()?.let(cleanWithUnit) ?: "—",
+        avgLabel = if (values.isNotEmpty()) cleanWithUnit(values.average().toFloat()) else "—",
+        maxLabel = values.maxOrNull()?.let(cleanWithUnit) ?: "—",
         addButtonLabel = "Записать",
         sheetType = VitalSheetType.WEIGHT
     )
@@ -1129,24 +1239,36 @@ private fun StatTile(
 private fun TimelineEntryCard(
     entry: TimelineEntry,
     pet: Pet,
-    preset: com.petpulse.tracker.core.model.SpeciesPreset,
+    preset: SpeciesPreset,
+    showDateInMeta: Boolean,
+    clampPrescription: Boolean,
     clinicsById: Map<String, VetClinic> = emptyMap(),
     doctorsById: Map<String, VetDoctor> = emptyMap(),
     onPhotoClick: (String) -> Unit,
     onOpenPdf: (String) -> Unit = {},
     onEditVisit: (VetVisit) -> Unit = {},
+    onCardClick: () -> Unit = {},
     onLongPress: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val timeText = remember(entry.recordedAt) {
         formatTimeRu(epochMillisToLocalDateTime(entry.recordedAt).toLocalTime())
     }
+    var prescriptionExpanded by remember(entry.uuid) { mutableStateOf(false) }
+
+    val handleClick: () -> Unit = {
+        if (entry is TimelineEntry.Visit && clampPrescription && !entry.visit.prescriptionSummary.isNullOrBlank()) {
+            prescriptionExpanded = !prescriptionExpanded
+        } else {
+            onCardClick()
+        }
+    }
 
     GlassSurface(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = {},
+                onClick = handleClick,
                 onLongClick = onLongPress
             ),
         cornerRadius = PetPulseRadii.Card
@@ -1193,6 +1315,12 @@ private fun TimelineEntryCard(
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
                     )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
@@ -1230,7 +1358,7 @@ private fun TimelineEntryCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = String.format(Locale.US, "%.1f °C", entry.record.tempCelsius),
+                                text = "${ChartAxisMath.formatClean(entry.record.tempCelsius, 1)} °C",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                                 color = colors.textPrimary
                             )
@@ -1265,6 +1393,12 @@ private fun TimelineEntryCard(
                         text = timeText,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -1335,6 +1469,12 @@ private fun TimelineEntryCard(
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
                     )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
@@ -1373,8 +1513,10 @@ private fun TimelineEntryCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val formattedVal = ChartAxisMath.formatClean(entry.record.value, entry.metric.decimals) +
+                                if (entry.metric.unit.isNotBlank()) "\u00A0${entry.metric.unit.trim()}" else ""
                             Text(
-                                text = entry.metric.formatValue(entry.record.value),
+                                text = formattedVal,
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                                 color = colors.textPrimary
                             )
@@ -1411,6 +1553,12 @@ private fun TimelineEntryCard(
                         text = timeText,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -1527,6 +1675,161 @@ private fun TimelineEntryCard(
                 }
             }
 
+            is TimelineEntry.Episode -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Medication,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.episode.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append("Курс лечения · ${entry.episode.status.labelRu}")
+                                if (!entry.episode.diagnosisNote.isNullOrBlank()) {
+                                    append(" · ${entry.episode.diagnosisNote}")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            is TimelineEntry.Preventative -> {
+                val mod = entry.record.type.toPetModule()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = moduleIcon(mod),
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.record.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(entry.record.type.labelRu)
+                                if (!entry.record.brandOrVaccine.isNullOrBlank()) {
+                                    append(" · ${entry.record.brandOrVaccine}")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            is TimelineEntry.Food -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Restaurant,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.profile.brandName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append("Рацион")
+                                if (!entry.profile.flavorOrType.isNullOrBlank()) {
+                                    append(" · ${entry.profile.flavorOrType}")
+                                }
+                                append(" · ${ChartAxisMath.formatClean(entry.profile.dailyAmount, 1)} ${entry.profile.amountUnit.symbolRu}/дн")
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
             is TimelineEntry.Visit -> {
                 val visit = entry.visit
                 val clinicName = visit.clinicUuid?.let { clinicsById[it]?.name }
@@ -1572,8 +1875,10 @@ private fun TimelineEntryCard(
                             )
                             Text(
                                 text = buildString {
-                                    append(formatShortDateRu(epochMillisToLocalDateTime(visit.visitedAt).toLocalDate()))
-                                    append(", ")
+                                    if (showDateInMeta) {
+                                        append(formatShortDateRu(epochMillisToLocalDateTime(visit.visitedAt).toLocalDate()))
+                                        append(", ")
+                                    }
                                     append(timeText)
                                     if (placeText.isNotEmpty()) {
                                         append(" · ")
@@ -1602,17 +1907,27 @@ private fun TimelineEntryCard(
                         )
                     }
                     if (!visit.prescriptionSummary.isNullOrBlank()) {
+                        val shouldClamp = clampPrescription && !prescriptionExpanded
                         Text(
                             text = "Назначения: ${visit.prescriptionSummary}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary
+                            color = colors.textSecondary,
+                            maxLines = if (shouldClamp) 3 else Int.MAX_VALUE,
+                            overflow = if (shouldClamp) TextOverflow.Ellipsis else TextOverflow.Clip
                         )
+                        if (clampPrescription && visit.prescriptionSummary.length > 110) {
+                            Text(
+                                text = if (prescriptionExpanded) "Свернуть" else "Показать полностью",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.primary
+                            )
+                        }
                     }
 
                     val metaBadges = buildList {
                         visit.weightGramsAtVisit?.let { add("Вес: ${WeightFormatter.formatFromGrams(it, pet.weightUnit)}") }
-                        visit.tempCelsiusAtVisit?.let { add("t: ${String.format(Locale.US, "%.1f °C", it)}") }
-                        visit.costAmount?.let { add("${String.format(Locale.US, "%.0f ₽", it)}") }
+                        visit.tempCelsiusAtVisit?.let { add("t: ${ChartAxisMath.formatClean(it, 1)} °C") }
+                        visit.costAmount?.let { add("${formatThousandsRu(it)} ₽") }
                     }
                     if (metaBadges.isNotEmpty()) {
                         FlowRow(
@@ -1628,7 +1943,10 @@ private fun TimelineEntryCard(
                                 ) {
                                     Text(
                                         text = badge,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
                                         color = colors.textPrimary
                                     )
                                 }

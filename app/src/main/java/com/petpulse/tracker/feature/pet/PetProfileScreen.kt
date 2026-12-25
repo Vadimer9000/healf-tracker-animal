@@ -672,7 +672,8 @@ private fun SinglePetPage(
                 }
             }
 
-            // Custom metrics section + add button
+            // Custom metrics section + add button (only enabled metrics match Medcard -> Graphs)
+            val enabledCustomMetrics = remember(customMetrics) { customMetrics.filter { it.isEnabled } }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -680,7 +681,7 @@ private fun SinglePetPage(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (customMetrics.isEmpty()) "Свои показатели" else "Свои показатели (${customMetrics.size})",
+                        text = if (enabledCustomMetrics.isEmpty()) "Свои показатели" else "Свои показатели (${enabledCustomMetrics.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
@@ -694,13 +695,13 @@ private fun SinglePetPage(
                     )
                 }
 
-                if (customMetrics.isNotEmpty()) {
+                if (enabledCustomMetrics.isNotEmpty()) {
                     GlassSurface(
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = PetPulseRadii.Card
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            customMetrics.forEachIndexed { idx, def ->
+                            enabledCustomMetrics.forEachIndexed { idx, def ->
                                 val latest = latestCustomRecordsByMetric[def.uuid]
                                 Row(
                                     modifier = Modifier
@@ -768,7 +769,7 @@ private fun SinglePetPage(
                                             }
                                     )
                                 }
-                                if (idx < customMetrics.lastIndex) {
+                                if (idx < enabledCustomMetrics.lastIndex) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -885,14 +886,14 @@ private fun SinglePetPage(
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = module.titleRu,
+                                                text = module.titleForSpecies(pet.species),
                                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                                 color = colors.textPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = module.descriptionRu,
+                                                text = module.descriptionForSpecies(pet.species),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.textSecondary,
                                                 maxLines = 1,

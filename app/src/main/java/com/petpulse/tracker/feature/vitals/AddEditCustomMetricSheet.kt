@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricPresets
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.formatCustomMetricNumber
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
@@ -39,27 +42,17 @@ import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.StickySheetFooter
 import java.util.UUID
 
-private data class CustomMetricPreset(
-    val name: String,
-    val unit: String,
-    val decimals: Int,
-    val normalMin: Float? = null,
-    val normalMax: Float? = null
-)
-
-private val CUSTOM_METRIC_PRESETS = listOf(
-    CustomMetricPreset("Вода", "мл", 0),
-    CustomMetricPreset("Глюкоза", "ммоль/л", 1, 3.8f, 7.5f),
-    CustomMetricPreset("Давление", "мм\u00A0рт.\u00A0ст.", 0, 90f, 140f),
-    CustomMetricPreset("Обхват", "см", 1),
-    CustomMetricPreset("Аппетит", "%", 0, 70f, 100f),
-    CustomMetricPreset("Порфирин", "балл", 0, 0f, 1f)
-)
+private enum class CustomMetricScope {
+    SINGLE_PET,
+    SAME_SPECIES,
+    ALL_PETS
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,8 +60,11 @@ fun AddEditCustomMetricSheet(
     visible: Boolean,
     pet: Pet?,
     editingMetric: CustomMetricDefinition? = null,
+    allPets: List<Pet> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (CustomMetricDefinition) -> Unit,
+    onSaveForPets: ((template: CustomMetricDefinition, targetPetUuids: List<String>) -> Unit)? = null,
+    onToggleEnabled: ((CustomMetricDefinition, Boolean) -> Unit)? = null,
     onDeleteClick: ((CustomMetricDefinition) -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
@@ -78,6 +74,10 @@ fun AddEditCustomMetricSheet(
 
     val isEditing = editingMetric != null
     val sessionKey = "${pet.uuid}_${editingMetric?.uuid}_$visible"
+    val presets = remember(pet.species) { CustomMetricPresets.forSpecies(pet.species) }
+    val sameSpeciesPets = remember(allPets, pet.species) {
+        allPets.filter { it.species == pet.species }
+    }
 
     var name by remember(visible, sessionKey) { mutableStateOf(editingMetric?.name.orEmpty()) }
     var unit by remember(visible, sessionKey) { mutableStateOf(editingMetric?.unit.orEmpty()) }
@@ -92,6 +92,7 @@ fun AddEditCustomMetricSheet(
             editingMetric?.normalMax?.let { formatCustomMetricNumber(it, editingMetric.decimals) }.orEmpty()
         )
     }
+    var scope by remember(visible, sessionKey) { mutableStateOf(CustomMetricScope.SINGLE_PET) }
 
     val parsedMin = normalMinText.trim().replace(',', '.').toFloatOrNull()
     val parsedMax = normalMaxText.trim().replace(',', '.').toFloatOrNull()
@@ -106,7 +107,7 @@ fun AddEditCustomMetricSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 600.dp)
+                    .heightIn(max = 620.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -132,6 +133,18 @@ fun AddEditCustomMetricSheet(
                     )
                 }
 
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = if (isEditing) {
+                        "Изменения сразу отразятся в карточке питомца, «Графиках» и «Таймлайне»."
+                    } else {
+                        "Добавится в карточку питомца (Свои показатели) и будет доступен в «Графиках» и «Таймлайне»."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Column(
@@ -152,10 +165,11 @@ fun AddEditCustomMetricSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CUSTOM_METRIC_PRESETS.forEach { preset ->
+                                presets.forEach { preset ->
                                     SelectablePillChip(
                                         label = preset.name,
                                         selected = name.equals(preset.name, ignoreCase = true),
+                                        showSelectedBorder = true,
                                         onClick = {
                                             haptics.tick()
                                             name = preset.name
@@ -178,7 +192,7 @@ fun AddEditCustomMetricSheet(
                         value = name,
                         onValueChange = { name = it },
                         label = "Название показателя",
-                        placeholder = "Например: Выпито воды, Глюкоза, Обхват"
+                        placeholder = "Например: Вода, Глюкоза, Обхват"
                     )
 
                     GlassInputField(
@@ -248,6 +262,53 @@ fun AddEditCustomMetricSheet(
                             )
                         }
                     }
+
+                    // Scope selector when creating for households with multiple pets
+                    if (!isEditing && allPets.size > 1 && onSaveForPets != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Для кого добавить",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SelectablePillChip(
+                                    label = "Только для ${pet.name}",
+                                    selected = scope == CustomMetricScope.SINGLE_PET,
+                                    showSelectedBorder = true,
+                                    onClick = {
+                                        haptics.tick()
+                                        scope = CustomMetricScope.SINGLE_PET
+                                    }
+                                )
+                                if (sameSpeciesPets.size > 1) {
+                                    SelectablePillChip(
+                                        label = "Все (${pet.displaySpecies}: ${sameSpeciesPets.size})",
+                                        selected = scope == CustomMetricScope.SAME_SPECIES,
+                                        showSelectedBorder = true,
+                                        onClick = {
+                                            haptics.tick()
+                                            scope = CustomMetricScope.SAME_SPECIES
+                                        }
+                                    )
+                                }
+                                if (allPets.size > sameSpeciesPets.size) {
+                                    SelectablePillChip(
+                                        label = "Все питомцы (${allPets.size})",
+                                        selected = scope == CustomMetricScope.ALL_PETS,
+                                        showSelectedBorder = true,
+                                        onClick = {
+                                            haptics.tick()
+                                            scope = CustomMetricScope.ALL_PETS
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 StickySheetFooter {
@@ -269,24 +330,48 @@ fun AddEditCustomMetricSheet(
                                 unit = unit.trim(),
                                 decimals = decimals,
                                 normalMin = parsedMin,
-                                normalMax = parsedMax
+                                normalMax = parsedMax,
+                                isEnabled = true
                             )
-                            onSave(saved)
+                            if (!isEditing && onSaveForPets != null && scope != CustomMetricScope.SINGLE_PET) {
+                                val targetUuids = when (scope) {
+                                    CustomMetricScope.SAME_SPECIES -> sameSpeciesPets.map { it.uuid }
+                                    CustomMetricScope.ALL_PETS -> allPets.map { it.uuid }
+                                    CustomMetricScope.SINGLE_PET -> listOf(pet.uuid)
+                                }
+                                onSaveForPets(saved, targetUuids)
+                            } else {
+                                onSave(saved)
+                            }
                         }
                     )
-                    if (isEditing && editingMetric != null && onDeleteClick != null) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            GlassDestructiveTextButton(
-                                text = "Удалить показатель",
-                                icon = Icons.Rounded.DeleteOutline,
+                    if (isEditing && editingMetric != null) {
+                        if (onToggleEnabled != null) {
+                            GlassSecondaryButton(
+                                text = if (editingMetric.isEnabled) "Скрыть с графиков" else "Показать на графиках",
+                                leadingIcon = if (editingMetric.isEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 onClick = {
-                                    haptics.warning()
-                                    onDeleteClick(editingMetric)
-                                }
+                                    haptics.tick()
+                                    onToggleEnabled(editingMetric, !editingMetric.isEnabled)
+                                },
+                                height = 44.dp,
+                                modifier = Modifier.fillMaxWidth()
                             )
+                        }
+                        if (onDeleteClick != null) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                GlassDestructiveTextButton(
+                                    text = "Удалить показатель",
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    onClick = {
+                                        haptics.warning()
+                                        onDeleteClick(editingMetric)
+                                    }
+                                )
+                            }
                         }
                     }
                 }

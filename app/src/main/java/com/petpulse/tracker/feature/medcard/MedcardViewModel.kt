@@ -13,8 +13,12 @@ import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
 import com.petpulse.tracker.core.model.BreathingRecord
 import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.CustomMetricRecord
+import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
+import com.petpulse.tracker.core.model.PetSpecies
+import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.TemperatureRecord
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 private const val MILLIS_PER_DAY = 86_400_000L
@@ -54,14 +59,32 @@ enum class ChartPeriod(val labelRu: String, val days: Int?) {
     ALL("Всё", null)
 }
 
-enum class TimelineFilter(val labelRu: String) {
-    ALL("Все"),
-    WEIGHT("Вес"),
-    TEMPERATURE("Температура"),
-    BREATHING("ЧДД"),
-    SYMPTOMS("Симптомы"),
-    CUSTOM("Свои"),
-    VISITS("Приёмы")
+@Immutable
+sealed interface TimelineFilter {
+    val key: String
+    val labelRu: String
+
+    data object All : TimelineFilter {
+        override val key: String = "all"
+        override val labelRu: String = "Все"
+    }
+
+    data class Module(val module: PetModule, override val labelRu: String) : TimelineFilter {
+        override val key: String = "module_${module.name}"
+    }
+
+    data class CustomMetric(val metricUuid: String, override val labelRu: String) : TimelineFilter {
+        override val key: String = "custom_$metricUuid"
+    }
+}
+
+fun PreventativeType.toPetModule(): PetModule = when (this) {
+    PreventativeType.VACCINATION -> PetModule.VACCINATIONS
+    PreventativeType.DEWORMING, PreventativeType.FLEA_TICK -> PetModule.ANTIPARASITIC
+    PreventativeType.CLAWS_BEAK_TEETH -> PetModule.TEETH_CLAWS_BEAK
+    PreventativeType.CAGE_CLEANING -> PetModule.CAGE_CLEANING
+    PreventativeType.VITAMIN_C -> PetModule.VITAMIN_C
+    PreventativeType.OTHER -> PetModule.SYMPTOMS
 }
 
 @Immutable
@@ -97,6 +120,21 @@ sealed interface TimelineEntry {
         override val recordedAt: Long = record.recordedAt
     }
 
+    data class Episode(val episode: TreatmentEpisode) : TimelineEntry {
+        override val uuid: String = episode.uuid
+        override val recordedAt: Long = episode.startedAt
+    }
+
+    data class Preventative(val record: PreventativeRecord) : TimelineEntry {
+        override val uuid: String = record.uuid
+        override val recordedAt: Long = record.administeredAt
+    }
+
+    data class Food(val profile: FoodProfile) : TimelineEntry {
+        override val uuid: String = profile.uuid
+        override val recordedAt: Long = profile.createdAt
+    }
+
     data class Visit(val visit: VetVisit) : TimelineEntry {
         override val uuid: String = visit.uuid
         override val recordedAt: Long = visit.visitedAt
@@ -111,7 +149,8 @@ data class MedcardUiState(
     val metric: VitalsMetric = VitalsMetric.WEIGHT,
     val selectedCustomMetricUuid: String? = null,
     val period: ChartPeriod = ChartPeriod.MONTH_30,
-    val timelineFilter: TimelineFilter = TimelineFilter.ALL,
+    val timelineFilter: TimelineFilter = TimelineFilter.All,
+    val visitSearchQuery: String = "",
     val weights: List<WeightRecord> = emptyList(),
     val temperatures: List<TemperatureRecord> = emptyList(),
     val breathings: List<BreathingRecord> = emptyList(),
@@ -119,6 +158,8 @@ data class MedcardUiState(
     val customMetrics: List<CustomMetricDefinition> = emptyList(),
     val customMetricRecords: List<CustomMetricRecord> = emptyList(),
     val treatmentEpisodes: List<TreatmentEpisode> = emptyList(),
+    val preventatives: List<PreventativeRecord> = emptyList(),
+    val foodProfiles: List<FoodProfile> = emptyList(),
     val visits: List<VetVisit> = emptyList(),
     val clinicsById: Map<String, VetClinic> = emptyMap(),
     val doctorsById: Map<String, VetDoctor> = emptyMap(),
@@ -127,12 +168,18 @@ data class MedcardUiState(
     private val modules: Set<PetModule>
         get() = activePet?.enabledModules ?: PetModule.entries.toSet()
 
+    private val species: PetSpecies
+        get() = activePet?.species ?: PetSpecies.CUSTOM
+
     val enabledMetrics: List<VitalsMetric>
         get() = VitalsMetric.entries.filter { it.module in modules }
 
+    val enabledCustomMetrics: List<CustomMetricDefinition>
+        get() = customMetrics.filter { it.isEnabled }
+
     val enabledModes: List<MedcardMode>
         get() = buildList {
-            if (enabledMetrics.isNotEmpty() || customMetrics.isNotEmpty()) {
+            if (enabledMetrics.isNotEmpty() || enabledCustomMetrics.isNotEmpty()) {
                 add(MedcardMode.GRAPHS)
             }
             add(MedcardMode.TIMELINE)
@@ -145,7 +192,7 @@ data class MedcardUiState(
         get() = if (mode in enabledModes) mode else enabledModes.firstOrNull() ?: MedcardMode.TIMELINE
 
     val selectedCustomMetric: CustomMetricDefinition?
-        get() = selectedCustomMetricUuid?.let { id -> customMetrics.firstOrNull { it.uuid == id } }
+        get() = selectedCustomMetricUuid?.let { id -> enabledCustomMetrics.firstOrNull { it.uuid == id } }
 
     val effectiveMetric: VitalsMetric?
         get() {
@@ -153,19 +200,66 @@ data class MedcardUiState(
             return if (metric in enabledMetrics) metric else enabledMetrics.firstOrNull()
         }
 
+    private fun countForModule(module: PetModule): Int = when (module) {
+        PetModule.WEIGHT -> weights.size
+        PetModule.TEMPERATURE -> temperatures.size
+        PetModule.BREATHING_RR -> breathings.size
+        PetModule.SYMPTOMS -> symptoms.size
+        PetModule.MEDICATIONS -> treatmentEpisodes.size
+        PetModule.VET_VISITS -> visits.size
+        PetModule.FOOD -> foodProfiles.count { it.createdAt > 0L }
+        PetModule.VACCINATIONS -> preventatives.count { it.type == PreventativeType.VACCINATION }
+        PetModule.ANTIPARASITIC -> preventatives.count {
+            it.type == PreventativeType.DEWORMING || it.type == PreventativeType.FLEA_TICK
+        }
+        PetModule.VITAMIN_C -> preventatives.count { it.type == PreventativeType.VITAMIN_C }
+        PetModule.CAGE_CLEANING -> preventatives.count { it.type == PreventativeType.CAGE_CLEANING }
+        PetModule.TEETH_CLAWS_BEAK -> preventatives.count { it.type == PreventativeType.CLAWS_BEAK_TEETH }
+        PetModule.MOLTING_DROPPINGS -> 0
+    }
+
+    /**
+     * Timeline filter chips derived strictly from active pet modules & enabled custom metrics.
+     * Categories without records are hidden to keep the filter strip clean.
+     */
     val enabledTimelineFilters: List<TimelineFilter>
-        get() = buildList {
-            add(TimelineFilter.ALL)
-            if (PetModule.WEIGHT in modules) add(TimelineFilter.WEIGHT)
-            if (PetModule.TEMPERATURE in modules) add(TimelineFilter.TEMPERATURE)
-            if (PetModule.BREATHING_RR in modules) add(TimelineFilter.BREATHING)
-            if (PetModule.SYMPTOMS in modules) add(TimelineFilter.SYMPTOMS)
-            if (customMetrics.isNotEmpty()) add(TimelineFilter.CUSTOM)
-            if (PetModule.VET_VISITS in modules) add(TimelineFilter.VISITS)
+        get() {
+            val result = mutableListOf<TimelineFilter>(TimelineFilter.All)
+            val orderedModules = listOf(
+                PetModule.WEIGHT,
+                PetModule.TEMPERATURE,
+                PetModule.BREATHING_RR,
+                PetModule.SYMPTOMS,
+                PetModule.VET_VISITS,
+                PetModule.MEDICATIONS,
+                PetModule.VACCINATIONS,
+                PetModule.ANTIPARASITIC,
+                PetModule.FOOD,
+                PetModule.VITAMIN_C,
+                PetModule.CAGE_CLEANING,
+                PetModule.TEETH_CLAWS_BEAK,
+                PetModule.MOLTING_DROPPINGS
+            )
+            orderedModules.forEach { mod ->
+                if (mod in modules && countForModule(mod) > 0) {
+                    result.add(TimelineFilter.Module(mod, mod.shortLabelForSpecies(species)))
+                }
+            }
+            enabledCustomMetrics.forEach { def ->
+                val hasRecords = customMetricRecords.any { it.metricUuid == def.uuid }
+                if (hasRecords) {
+                    result.add(TimelineFilter.CustomMetric(def.uuid, def.name))
+                }
+            }
+            return result
         }
 
     val effectiveTimelineFilter: TimelineFilter
-        get() = if (timelineFilter in enabledTimelineFilters) timelineFilter else TimelineFilter.ALL
+        get() = if (enabledTimelineFilters.any { it.key == timelineFilter.key }) {
+            timelineFilter
+        } else {
+            TimelineFilter.All
+        }
 
     fun filteredWeights(nowMillis: Long): List<WeightRecord> = filterByPeriod(weights, period, nowMillis) { it.recordedAt }
     fun filteredTemperatures(nowMillis: Long): List<TemperatureRecord> = filterByPeriod(temperatures, period, nowMillis) { it.recordedAt }
@@ -173,30 +267,65 @@ data class MedcardUiState(
     fun filteredCustomMetricRecords(metricUuid: String, nowMillis: Long): List<CustomMetricRecord> =
         filterByPeriod(customMetricRecords.filter { it.metricUuid == metricUuid }, period, nowMillis) { it.recordedAt }
 
+    val filteredVisits: List<VetVisit>
+        get() {
+            val q = visitSearchQuery.trim().lowercase()
+            if (q.isEmpty()) return visits
+            return visits.filter { visit ->
+                val clinic = visit.clinicUuid?.let { clinicsById[it]?.name }.orEmpty()
+                val doctor = visit.doctorUuid?.let { doctorsById[it]?.fullName }.orEmpty()
+                visit.reason.lowercase().contains(q) ||
+                    visit.diagnosis.orEmpty().lowercase().contains(q) ||
+                    visit.prescriptionSummary.orEmpty().lowercase().contains(q) ||
+                    visit.note.orEmpty().lowercase().contains(q) ||
+                    clinic.lowercase().contains(q) ||
+                    doctor.lowercase().contains(q)
+            }
+        }
+
     val timelineEntries: List<TimelineEntry>
         get() {
             val activeFilter = effectiveTimelineFilter
-            val metricsById = customMetrics.associateBy { it.uuid }
+            val enabledCustomById = enabledCustomMetrics.associateBy { it.uuid }
+
+            fun matchesModule(mod: PetModule): Boolean =
+                mod in modules && (activeFilter is TimelineFilter.All || (activeFilter is TimelineFilter.Module && activeFilter.module == mod))
+
             val all = buildList {
-                if (PetModule.WEIGHT in modules && (activeFilter == TimelineFilter.ALL || activeFilter == TimelineFilter.WEIGHT)) {
+                if (matchesModule(PetModule.WEIGHT)) {
                     weights.forEach { add(TimelineEntry.Weight(it)) }
                 }
-                if (PetModule.TEMPERATURE in modules && (activeFilter == TimelineFilter.ALL || activeFilter == TimelineFilter.TEMPERATURE)) {
+                if (matchesModule(PetModule.TEMPERATURE)) {
                     temperatures.forEach { add(TimelineEntry.Temperature(it)) }
                 }
-                if (PetModule.BREATHING_RR in modules && (activeFilter == TimelineFilter.ALL || activeFilter == TimelineFilter.BREATHING)) {
+                if (matchesModule(PetModule.BREATHING_RR)) {
                     breathings.forEach { add(TimelineEntry.Breathing(it)) }
                 }
-                if (PetModule.SYMPTOMS in modules && (activeFilter == TimelineFilter.ALL || activeFilter == TimelineFilter.SYMPTOMS)) {
+                if (matchesModule(PetModule.SYMPTOMS)) {
                     symptoms.forEach { add(TimelineEntry.Symptom(it)) }
                 }
-                if (activeFilter == TimelineFilter.ALL || activeFilter == TimelineFilter.CUSTOM) {
+                if (activeFilter is TimelineFilter.All || activeFilter is TimelineFilter.CustomMetric) {
                     customMetricRecords.forEach { rec ->
-                        val def = metricsById[rec.metricUuid] ?: return@forEach
+                        val def = enabledCustomById[rec.metricUuid] ?: return@forEach
+                        if (activeFilter is TimelineFilter.CustomMetric && activeFilter.metricUuid != def.uuid) {
+                            return@forEach
+                        }
                         add(TimelineEntry.CustomMetric(rec, def))
                     }
                 }
-                if (PetModule.VET_VISITS in modules && (activeFilter == TimelineFilter.ALL || activeFilter == TimelineFilter.VISITS)) {
+                if (matchesModule(PetModule.MEDICATIONS)) {
+                    treatmentEpisodes.forEach { add(TimelineEntry.Episode(it)) }
+                }
+                if (matchesModule(PetModule.FOOD)) {
+                    foodProfiles.filter { it.createdAt > 0L }.forEach { add(TimelineEntry.Food(it)) }
+                }
+                preventatives.forEach { rec ->
+                    val mod = rec.type.toPetModule()
+                    if (matchesModule(mod)) {
+                        add(TimelineEntry.Preventative(rec))
+                    }
+                }
+                if (matchesModule(PetModule.VET_VISITS)) {
                     visits.forEach { add(TimelineEntry.Visit(it)) }
                 }
             }
@@ -229,14 +358,16 @@ class MedcardViewModel @Inject constructor(
     private val metric = MutableStateFlow(VitalsMetric.WEIGHT)
     private val selectedCustomMetricUuid = MutableStateFlow<String?>(null)
     private val period = MutableStateFlow(ChartPeriod.MONTH_30)
-    private val timelineFilter = MutableStateFlow(TimelineFilter.ALL)
+    private val timelineFilter = MutableStateFlow<TimelineFilter>(TimelineFilter.All)
+    private val visitSearchQuery = MutableStateFlow("")
 
     private data class ControlState(
         val mode: MedcardMode,
         val metric: VitalsMetric,
         val customMetricUuid: String?,
         val period: ChartPeriod,
-        val filter: TimelineFilter
+        val filter: TimelineFilter,
+        val visitQuery: String
     )
 
     private data class AllVitals(
@@ -246,8 +377,10 @@ class MedcardViewModel @Inject constructor(
         val symptoms: List<SymptomLog>
     )
 
-    private data class AllClinicData(
+    private data class AllClinicAndCareData(
         val episodes: List<TreatmentEpisode>,
+        val preventatives: List<PreventativeRecord>,
+        val foodProfiles: List<FoodProfile>,
         val visits: List<VetVisit>,
         val clinics: List<VetClinic>,
         val doctors: List<VetDoctor>
@@ -258,8 +391,11 @@ class MedcardViewModel @Inject constructor(
         val records: List<CustomMetricRecord>
     )
 
-    private val controlsFlow = combine(mode, metric, selectedCustomMetricUuid, period, timelineFilter) { m, met, customId, p, f ->
-        ControlState(m, met, customId, p, f)
+    private val controlsFlow = combine(
+        combine(mode, metric, selectedCustomMetricUuid) { m, met, customId -> Triple(m, met, customId) },
+        combine(period, timelineFilter, visitSearchQuery) { p, f, q -> Triple(p, f, q) }
+    ) { (m, met, customId), (p, f, q) ->
+        ControlState(m, met, customId, p, f, q)
     }
 
     private val vitalsFlow = combine(
@@ -271,13 +407,19 @@ class MedcardViewModel @Inject constructor(
         AllVitals(w, t, b, s)
     }
 
-    private val clinicDataFlow = combine(
-        careRepository.observeAllEpisodes(),
-        clinicRepository.observeAllVisits(),
-        clinicRepository.observeClinics(),
-        clinicRepository.observeDoctors()
-    ) { episodes, visits, clinics, doctors ->
-        AllClinicData(episodes, visits, clinics, doctors)
+    private val clinicAndCareFlow = combine(
+        combine(
+            careRepository.observeAllEpisodes(),
+            careRepository.observeAllPreventatives(),
+            careRepository.observeAllFoodProfiles()
+        ) { e, p, f -> Triple(e, p, f) },
+        combine(
+            clinicRepository.observeAllVisits(),
+            clinicRepository.observeClinics(),
+            clinicRepository.observeDoctors()
+        ) { v, c, d -> Triple(v, c, d) }
+    ) { (episodes, preventatives, foods), (visits, clinics, doctors) ->
+        AllClinicAndCareData(episodes, preventatives, foods, visits, clinics, doctors)
     }
 
     private val customMetricsFlow = combine(
@@ -291,7 +433,7 @@ class MedcardViewModel @Inject constructor(
         combine(petRepository.observeActivePets(), preferencesRepository.preferences) { pets, prefs -> pets to prefs },
         controlsFlow,
         vitalsFlow,
-        clinicDataFlow,
+        clinicAndCareFlow,
         customMetricsFlow
     ) { (pets, prefs), controls, vitals, clinicData, customData ->
         val activePet = prefs.lastSelectedPetUuid
@@ -306,6 +448,8 @@ class MedcardViewModel @Inject constructor(
         val petCustomDefs = if (petUuid != null) customData.definitions.filter { it.petUuid == petUuid } else emptyList()
         val petCustomRecs = if (petUuid != null) customData.records.filter { it.petUuid == petUuid } else emptyList()
         val petEpisodes = if (petUuid != null) clinicData.episodes.filter { it.petUuid == petUuid } else emptyList()
+        val petPreventatives = if (petUuid != null) clinicData.preventatives.filter { it.petUuid == petUuid } else emptyList()
+        val petFoods = if (petUuid != null) clinicData.foodProfiles.filter { it.petUuid == petUuid } else emptyList()
         val petVisits = if (petUuid != null) clinicData.visits.filter { it.petUuid == petUuid } else emptyList()
 
         val analysis = activePet?.let { pet ->
@@ -321,9 +465,12 @@ class MedcardViewModel @Inject constructor(
             activePet = activePet,
             mode = controls.mode,
             metric = controls.metric,
-            selectedCustomMetricUuid = controls.customMetricUuid?.takeIf { id -> petCustomDefs.any { it.uuid == id } },
+            selectedCustomMetricUuid = controls.customMetricUuid?.takeIf { id ->
+                petCustomDefs.any { it.uuid == id && it.isEnabled }
+            },
             period = controls.period,
             timelineFilter = controls.filter,
+            visitSearchQuery = controls.visitQuery,
             weights = petWeights,
             temperatures = petTemps,
             breathings = petBreathings,
@@ -331,6 +478,8 @@ class MedcardViewModel @Inject constructor(
             customMetrics = petCustomDefs,
             customMetricRecords = petCustomRecs,
             treatmentEpisodes = petEpisodes,
+            preventatives = petPreventatives,
+            foodProfiles = petFoods,
             visits = petVisits,
             clinicsById = clinicData.clinics.associateBy { it.uuid },
             doctorsById = clinicData.doctors.associateBy { it.uuid },
@@ -346,19 +495,6 @@ class MedcardViewModel @Inject constructor(
         viewModelScope.launch {
             preferencesRepository.setLastSelectedPetUuid(uuid)
         }
-    }
-
-    fun cyclePet(forward: Boolean) {
-        val state = uiState.value
-        val pets = state.pets
-        if (pets.size < 2) return
-        val currentIdx = pets.indexOfFirst { it.uuid == state.activePet?.uuid }.coerceAtLeast(0)
-        val nextIdx = if (forward) {
-            (currentIdx + 1) % pets.size
-        } else {
-            (currentIdx - 1 + pets.size) % pets.size
-        }
-        selectPet(pets[nextIdx].uuid)
     }
 
     fun setMode(newMode: MedcardMode) {
@@ -382,12 +518,58 @@ class MedcardViewModel @Inject constructor(
         timelineFilter.value = newFilter
     }
 
+    fun setVisitSearchQuery(query: String) {
+        visitSearchQuery.value = query
+    }
+
     fun saveCustomMetric(metricDef: CustomMetricDefinition, onSaved: (CustomMetricDefinition) -> Unit = {}) {
         viewModelScope.launch {
             val saved = customMetricRepository.saveMetric(metricDef)
-            selectedCustomMetricUuid.value = saved.uuid
-            mode.value = MedcardMode.GRAPHS
+            if (saved.isEnabled && saved.petUuid == uiState.value.activePet?.uuid) {
+                selectedCustomMetricUuid.value = saved.uuid
+                mode.value = MedcardMode.GRAPHS
+            } else if (!saved.isEnabled && selectedCustomMetricUuid.value == saved.uuid) {
+                selectedCustomMetricUuid.value = null
+            }
             onSaved(saved)
+        }
+    }
+
+    fun saveCustomMetricForPets(
+        template: CustomMetricDefinition,
+        targetPetUuids: List<String>,
+        onSaved: (Int) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val activeId = uiState.value.activePet?.uuid
+            var selectedForActive: String? = null
+            targetPetUuids.distinct().forEach { pUuid ->
+                val saved = customMetricRepository.saveMetric(
+                    template.copy(
+                        uuid = UUID.randomUUID().toString(),
+                        petUuid = pUuid,
+                        isEnabled = true
+                    )
+                )
+                if (pUuid == activeId) {
+                    selectedForActive = saved.uuid
+                }
+            }
+            if (selectedForActive != null) {
+                selectedCustomMetricUuid.value = selectedForActive
+                mode.value = MedcardMode.GRAPHS
+            }
+            onSaved(targetPetUuids.distinct().size)
+        }
+    }
+
+    fun setCustomMetricEnabled(metricUuid: String, isEnabled: Boolean, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            customMetricRepository.setMetricEnabled(metricUuid, isEnabled)
+            if (!isEnabled && selectedCustomMetricUuid.value == metricUuid) {
+                selectedCustomMetricUuid.value = null
+            }
+            onDone()
         }
     }
 
@@ -416,6 +598,9 @@ class MedcardViewModel @Inject constructor(
                 is TimelineEntry.Breathing -> vitalsRepository.softDeleteBreathing(entry.uuid)
                 is TimelineEntry.Symptom -> vitalsRepository.softDeleteSymptom(entry.uuid)
                 is TimelineEntry.CustomMetric -> customMetricRepository.softDeleteRecord(entry.uuid)
+                is TimelineEntry.Episode -> careRepository.softDeleteEpisode(entry.uuid)
+                is TimelineEntry.Preventative -> careRepository.softDeletePreventative(entry.uuid)
+                is TimelineEntry.Food -> careRepository.softDeleteFoodProfile(entry.uuid)
                 is TimelineEntry.Visit -> clinicRepository.softDeleteVisit(entry.uuid)
             }
             onDeleted()
@@ -431,6 +616,9 @@ class MedcardViewModel @Inject constructor(
                 is TimelineEntry.Symptom -> vitalsRepository.restoreSymptom(entry.uuid)
                 is TimelineEntry.CustomMetric -> customMetricRepository.restoreRecord(entry.uuid)
                 is TimelineEntry.Visit -> clinicRepository.restoreVisit(entry.uuid)
+                is TimelineEntry.Episode,
+                is TimelineEntry.Preventative,
+                is TimelineEntry.Food -> Unit
             }
         }
     }

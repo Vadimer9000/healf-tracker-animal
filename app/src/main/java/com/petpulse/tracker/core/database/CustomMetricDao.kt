@@ -24,6 +24,9 @@ interface CustomMetricDao {
     @Query("UPDATE custom_metrics SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE uuid = :uuid")
     suspend fun softDeleteMetric(uuid: String, updatedAt: Long, syncStatus: SyncStatus)
 
+    @Query("UPDATE custom_metrics SET isEnabled = :isEnabled, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE uuid = :uuid")
+    suspend fun setMetricEnabled(uuid: String, isEnabled: Boolean, updatedAt: Long, syncStatus: SyncStatus)
+
     @Query("DELETE FROM custom_metrics")
     suspend fun deleteAllMetrics()
 

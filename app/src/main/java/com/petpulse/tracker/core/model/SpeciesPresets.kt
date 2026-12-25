@@ -245,4 +245,63 @@ object SpeciesPresets {
         PetSpecies.PARROT -> parrot
         PetSpecies.CUSTOM -> custom
     }
+
+    /**
+     * Modules recommended for the given species. Other species-specific modules
+     * (e.g. Vitamin C or Molting/Droppings for a dog) are placed in the collapsed
+     * "Модули других видов" section so users don't see irrelevant chips.
+     */
+    fun relevantModulesFor(species: PetSpecies): List<PetModule> = when (species) {
+        PetSpecies.CAT, PetSpecies.DOG -> listOf(
+            PetModule.WEIGHT,
+            PetModule.TEMPERATURE,
+            PetModule.BREATHING_RR,
+            PetModule.SYMPTOMS,
+            PetModule.VET_VISITS,
+            PetModule.MEDICATIONS,
+            PetModule.VACCINATIONS,
+            PetModule.ANTIPARASITIC,
+            PetModule.FOOD
+        )
+        PetSpecies.RAT -> listOf(
+            PetModule.WEIGHT,
+            PetModule.TEMPERATURE,
+            PetModule.BREATHING_RR,
+            PetModule.SYMPTOMS,
+            PetModule.VET_VISITS,
+            PetModule.MEDICATIONS,
+            PetModule.FOOD,
+            PetModule.CAGE_CLEANING,
+            PetModule.TEETH_CLAWS_BEAK
+        )
+        PetSpecies.GUINEA_PIG -> listOf(
+            PetModule.WEIGHT,
+            PetModule.TEMPERATURE,
+            PetModule.BREATHING_RR,
+            PetModule.SYMPTOMS,
+            PetModule.VET_VISITS,
+            PetModule.MEDICATIONS,
+            PetModule.FOOD,
+            PetModule.VITAMIN_C,
+            PetModule.CAGE_CLEANING,
+            PetModule.TEETH_CLAWS_BEAK
+        )
+        PetSpecies.PARROT -> listOf(
+            PetModule.WEIGHT,
+            PetModule.TEMPERATURE,
+            PetModule.BREATHING_RR,
+            PetModule.SYMPTOMS,
+            PetModule.VET_VISITS,
+            PetModule.MEDICATIONS,
+            PetModule.FOOD,
+            PetModule.MOLTING_DROPPINGS,
+            PetModule.TEETH_CLAWS_BEAK
+        )
+        PetSpecies.CUSTOM -> PetModule.entries
+    }
+
+    fun otherSpeciesModulesFor(species: PetSpecies): List<PetModule> {
+        val relevant = relevantModulesFor(species).toSet()
+        return PetModule.entries.filterNot { it in relevant }
+    }
 }

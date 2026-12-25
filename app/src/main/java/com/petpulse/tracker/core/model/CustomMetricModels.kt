@@ -14,6 +14,7 @@ data class CustomMetricDefinition(
     val normalMin: Float? = null,
     val normalMax: Float? = null,
     val decimals: Int = 1,
+    val isEnabled: Boolean = true,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val isDeleted: Boolean = false,
@@ -35,6 +36,70 @@ data class CustomMetricDefinition(
         if (normalMin != null && value < normalMin) return true
         if (normalMax != null && value > normalMax) return true
         return false
+    }
+}
+
+@Immutable
+data class CustomMetricPreset(
+    val name: String,
+    val unit: String,
+    val decimals: Int,
+    val normalMin: Float? = null,
+    val normalMax: Float? = null
+)
+
+object CustomMetricPresets {
+    private val water = CustomMetricPreset("Вода", "мл", 0)
+    private val glucose = CustomMetricPreset("Глюкоза", "ммоль/л", 1, 3.8f, 7.5f)
+    private val bloodPressure = CustomMetricPreset("Давление", "мм\u00A0рт.\u00A0ст.", 0, 90f, 140f)
+    private val girth = CustomMetricPreset("Обхват", "см", 1)
+    private val appetite = CustomMetricPreset("Аппетит", "%", 0, 70f, 100f)
+    private val activity = CustomMetricPreset("Активность", "балл", 0, 1f, 5f)
+    private val porphyrin = CustomMetricPreset("Порфирин", "балл", 0, 0f, 1f)
+    private val vitaminC = CustomMetricPreset("Витамин C", "мг", 0, 10f, 30f)
+    private val droppings = CustomMetricPreset("Помёт", "балл", 0, 1f, 5f)
+
+    fun forSpecies(species: PetSpecies): List<CustomMetricPreset> = when (species) {
+        PetSpecies.DOG, PetSpecies.CAT -> listOf(
+            water,
+            glucose,
+            bloodPressure,
+            girth,
+            appetite,
+            activity
+        )
+        PetSpecies.RAT -> listOf(
+            water,
+            glucose,
+            porphyrin,
+            appetite,
+            activity,
+            girth
+        )
+        PetSpecies.GUINEA_PIG -> listOf(
+            water,
+            vitaminC,
+            appetite,
+            activity,
+            girth,
+            glucose
+        )
+        PetSpecies.PARROT -> listOf(
+            water,
+            appetite,
+            activity,
+            droppings,
+            girth
+        )
+        PetSpecies.CUSTOM -> listOf(
+            water,
+            glucose,
+            bloodPressure,
+            girth,
+            appetite,
+            activity,
+            porphyrin
+        )
     }
 }
 

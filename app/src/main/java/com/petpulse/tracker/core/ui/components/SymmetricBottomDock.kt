@@ -233,7 +233,7 @@ fun SymmetricBottomDock(
             }
         }
 
-        // Floating glass capsule dock
+        // Floating glass capsule dock (high opacity so scrolled text beneath stays clean)
         val dockShape = RoundedCornerShape(PetPulseRadii.Pill)
         GlassSurface(
             modifier = Modifier
@@ -246,7 +246,10 @@ fun SymmetricBottomDock(
                     spotColor = colors.dockShadow
                 ),
             shape = dockShape,
-            blurRadius = 24.dp
+            tintColor = colors.glassSurfaceFallback.copy(alpha = if (colors.isDark) 0.98f else 0.97f),
+            borderColor = colors.glassBorder.copy(alpha = if (colors.isDark) 0.14f else 0.12f),
+            borderWidth = 1.dp,
+            blurRadius = 28.dp
         ) {
             Row(
                 modifier = Modifier

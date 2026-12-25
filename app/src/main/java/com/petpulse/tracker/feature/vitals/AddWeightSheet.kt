@@ -66,6 +66,7 @@ fun AddWeightSheet(
     visible: Boolean,
     pet: Pet?,
     weightHistory: List<WeightRecord>,
+    editingRecord: WeightRecord? = null,
     onDismiss: () -> Unit,
     onSave: (weightGrams: Float, recordedAt: Long, note: String?) -> Unit
 ) {
@@ -74,27 +75,30 @@ fun AddWeightSheet(
 
     if (pet == null) return
 
-    val sessionKey = "${pet.uuid}_$visible"
+    val sessionKey = "${pet.uuid}_${editingRecord?.uuid ?: "new"}_$visible"
     val preset = remember(pet.species) { SpeciesPresets.forSpecies(pet.species) }
     val rulerConfig = remember(preset, pet.weightUnit) { preset.weightConfigFor(pet.weightUnit) }
     val decimals = if (rulerConfig.unit == WeightUnit.GRAMS) 0 else if (rulerConfig.step == 0.05f) 2 else 1
-    val latestGrams = remember(weightHistory, pet.latestWeightGrams) {
-        weightHistory.firstOrNull { !it.isDeleted }?.weightGrams ?: pet.latestWeightGrams
+    val latestGrams = remember(weightHistory, pet.latestWeightGrams, editingRecord) {
+        editingRecord?.weightGrams ?: weightHistory.firstOrNull { !it.isDeleted }?.weightGrams ?: pet.latestWeightGrams
     }
     val initialWeightInUnit = remember(visible, sessionKey, latestGrams, rulerConfig) {
         val raw = latestGrams?.let { WeightFormatter.fromGrams(it, rulerConfig.unit) }
             ?: rulerConfig.defaultValue
         RulerPickerLogic.snapToStep(raw, rulerConfig.min, rulerConfig.max, rulerConfig.step)
     }
+    val editingDateTime = remember(editingRecord?.recordedAt) {
+        editingRecord?.recordedAt?.let(::epochMillisToLocalDateTime)
+    }
 
     var weightInUnit by remember(visible, sessionKey) { mutableFloatStateOf(initialWeightInUnit) }
     var isEditingWeightText by remember(visible, sessionKey) { mutableStateOf(false) }
     var draftWeightText by remember(visible, sessionKey) { mutableStateOf("") }
     var pendingDraftWeight by remember(visible, sessionKey) { mutableStateOf<Float?>(null) }
-    var note by remember(visible, sessionKey) { mutableStateOf("") }
-    var selectedDate by remember(visible, sessionKey) { mutableStateOf(LocalDate.now()) }
-    var selectedTime by remember(visible, sessionKey) { mutableStateOf(LocalTime.now()) }
-    var isNow by remember(visible, sessionKey) { mutableStateOf(true) }
+    var note by remember(visible, sessionKey) { mutableStateOf(editingRecord?.note.orEmpty()) }
+    var selectedDate by remember(visible, sessionKey) { mutableStateOf(editingDateTime?.toLocalDate() ?: LocalDate.now()) }
+    var selectedTime by remember(visible, sessionKey) { mutableStateOf(editingDateTime?.toLocalTime() ?: LocalTime.now()) }
+    var isNow by remember(visible, sessionKey) { mutableStateOf(editingRecord == null) }
     var showCalendar by remember(visible, sessionKey) { mutableStateOf(false) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
     var showDiscardDialog by remember(visible, sessionKey) { mutableStateOf(false) }
@@ -125,7 +129,8 @@ fun AddWeightSheet(
         val initialFormatted = RulerPickerLogic.formatValue(initialWeightInUnit, rulerConfig.step, "", decimals)
         val typedChanged = isEditingWeightText && draftWeightText.trim().isNotEmpty() &&
             draftWeightText.trim().replace(',', '.') != initialFormatted.replace(',', '.')
-        weightChanged || typedChanged || note.isNotBlank() || !isNow
+        weightChanged || typedChanged || note != editingRecord?.note.orEmpty() ||
+            (editingRecord == null && !isNow)
     }
 
     val performSave: () -> Unit = {

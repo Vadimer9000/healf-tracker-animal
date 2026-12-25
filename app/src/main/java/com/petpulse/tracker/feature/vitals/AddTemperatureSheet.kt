@@ -41,6 +41,7 @@ import com.petpulse.tracker.core.domain.vitals.TemperatureAnalyzer
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.TempMeasurementSite
+import com.petpulse.tracker.core.model.TemperatureRecord
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
@@ -60,6 +61,7 @@ import kotlin.math.min
 fun AddTemperatureSheet(
     visible: Boolean,
     pet: Pet?,
+    editingRecord: TemperatureRecord? = null,
     onDismiss: () -> Unit,
     onSave: (tempCelsius: Float, site: TempMeasurementSite, recordedAt: Long, note: String?) -> Unit
 ) {
@@ -68,7 +70,7 @@ fun AddTemperatureSheet(
 
     if (pet == null) return
 
-    val sessionKey = "${pet.uuid}_$visible"
+    val sessionKey = "${pet.uuid}_${editingRecord?.uuid ?: "new"}_$visible"
     val preset = remember(pet.species) { SpeciesPresets.forSpecies(pet.species) }
     val normalRange = pet.effectiveTempRange
     val minScale = remember(normalRange) { min(35.0f, normalRange.start - 3.0f) }
@@ -77,17 +79,20 @@ fun AddTemperatureSheet(
         TemperatureAnalyzer.cautionMarginFor(preset, pet.customTempMin, pet.customTempMax)
     }
 
-    val initialTemp = remember(visible, sessionKey, pet.latestTempCelsius, normalRange) {
-        val raw = pet.latestTempCelsius ?: ((normalRange.start + normalRange.endInclusive) / 2f)
+    val initialTemp = remember(visible, sessionKey, editingRecord?.tempCelsius, pet.latestTempCelsius, normalRange) {
+        val raw = editingRecord?.tempCelsius ?: pet.latestTempCelsius ?: ((normalRange.start + normalRange.endInclusive) / 2f)
         RulerPickerLogic.snapToStep(raw, minScale, maxScale, 0.1f)
+    }
+    val editingDateTime = remember(editingRecord?.recordedAt) {
+        editingRecord?.recordedAt?.let(::epochMillisToLocalDateTime)
     }
 
     var tempCelsius by remember(visible, sessionKey) { mutableFloatStateOf(initialTemp) }
-    var site by remember(visible, sessionKey) { mutableStateOf(TempMeasurementSite.RECTAL) }
-    var note by remember(visible, sessionKey) { mutableStateOf("") }
-    var selectedDate by remember(visible, sessionKey) { mutableStateOf(LocalDate.now()) }
-    var selectedTime by remember(visible, sessionKey) { mutableStateOf(LocalTime.now()) }
-    var isNow by remember(visible, sessionKey) { mutableStateOf(true) }
+    var site by remember(visible, sessionKey) { mutableStateOf(editingRecord?.measurementSite ?: TempMeasurementSite.RECTAL) }
+    var note by remember(visible, sessionKey) { mutableStateOf(editingRecord?.note.orEmpty()) }
+    var selectedDate by remember(visible, sessionKey) { mutableStateOf(editingDateTime?.toLocalDate() ?: LocalDate.now()) }
+    var selectedTime by remember(visible, sessionKey) { mutableStateOf(editingDateTime?.toLocalTime() ?: LocalTime.now()) }
+    var isNow by remember(visible, sessionKey) { mutableStateOf(editingRecord == null) }
     var showCalendar by remember(visible, sessionKey) { mutableStateOf(false) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
 

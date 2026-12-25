@@ -365,15 +365,24 @@ fun GlassPrimaryButton(
     horizontalPadding: Dp = 20.dp
 ) {
     val colors = PetPulseTheme.colors
-    val bg = (containerColor ?: colors.primary).copy(alpha = if (enabled) 1f else 0.45f)
-    val fg = contentColor ?: colors.onPrimary
+    val baseBg = containerColor ?: colors.primary
+    val bg = if (enabled) baseBg else colors.surfaceLevel3
+    val fg = if (enabled) (contentColor ?: colors.onPrimary) else colors.textSecondary.copy(alpha = 0.78f)
+    val shape = RoundedCornerShape(PetPulseRadii.Pill)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+            .clip(shape)
             .background(bg)
+            .then(
+                if (!enabled) {
+                    Modifier.border(0.75.dp, colors.glassBorder, shape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -450,27 +459,56 @@ fun SelectablePillChip(
     icon: ImageVector? = null,
     accentTint: Color? = null,
     accentBg: Color? = null,
-    accentText: Color? = null
+    accentText: Color? = null,
+    showSelectedBorder: Boolean = false,
+    showCheckWhenSelected: Boolean = false
 ) {
     val colors = PetPulseTheme.colors
     val resolvedAccent = accentTint ?: colors.primary
     val bg = if (selected) {
-        accentBg ?: resolvedAccent.copy(alpha = if (colors.isDark) 0.20f else 0.14f)
+        accentBg ?: resolvedAccent.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
     } else {
         colors.secondarySurface
     }
     val fg = if (selected) (accentText ?: resolvedAccent) else colors.textSecondary
+    val shape = RoundedCornerShape(PetPulseRadii.Pill)
+    val borderColor = if (selected && showSelectedBorder) {
+        resolvedAccent.copy(alpha = if (colors.isDark) 0.65f else 0.55f)
+    } else if (!selected && showSelectedBorder) {
+        colors.glassBorder
+    } else {
+        Color.Transparent
+    }
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+            .clip(shape)
             .background(bg)
+            .then(
+                if (borderColor != Color.Transparent) {
+                    Modifier.border(
+                        width = if (selected) 1.dp else 0.75.dp,
+                        color = borderColor,
+                        shape = shape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        if (icon != null) {
+        if (selected && showCheckWhenSelected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,

@@ -32,9 +32,15 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,9 +66,11 @@ import coil.request.ImageRequest
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
 import com.petpulse.tracker.core.model.PetModule
+import com.petpulse.tracker.core.model.PetModuleGroup
 import com.petpulse.tracker.core.model.PetSex
 import com.petpulse.tracker.core.model.PetSpecies
 import com.petpulse.tracker.core.model.SpeciesPresets
@@ -76,6 +84,7 @@ import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassSwitchRow
 import com.petpulse.tracker.core.ui.components.PrecisionRulerPicker
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
+import com.petpulse.tracker.core.ui.components.StickySheetFooter
 import com.petpulse.tracker.core.ui.components.moduleIcon
 import com.petpulse.tracker.core.ui.components.speciesIcon
 import com.petpulse.tracker.feature.main.PetDraft
@@ -98,10 +107,15 @@ fun AddEditPetSheet(
     visible: Boolean,
     editingPet: Pet?,
     nextAccentIndex: Int,
+    customMetrics: List<CustomMetricDefinition> = emptyList(),
+    initialExpandModules: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (draft: PetDraft, newPhotoUri: Uri?) -> Unit,
     onArchiveClick: ((Pet) -> Unit)? = null,
-    onDeleteClick: ((Pet) -> Unit)? = null
+    onDeleteClick: ((Pet) -> Unit)? = null,
+    onAddCustomMetric: ((Pet) -> Unit)? = null,
+    onEditCustomMetric: ((Pet, CustomMetricDefinition) -> Unit)? = null,
+    onToggleCustomMetricEnabled: ((CustomMetricDefinition, Boolean) -> Unit)? = null
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -172,7 +186,10 @@ fun AddEditPetSheet(
     var enabledModules by remember(sessionKey) { mutableStateOf(initialModules) }
 
     var passportExpanded by remember(sessionKey) { mutableStateOf(false) }
-    var advancedExpanded by remember(sessionKey) { mutableStateOf(initialSpecies == PetSpecies.CUSTOM) }
+    var advancedExpanded by remember(sessionKey, initialExpandModules) {
+        mutableStateOf(initialSpecies == PetSpecies.CUSTOM || initialExpandModules)
+    }
+    var otherSpeciesModulesExpanded by remember(sessionKey) { mutableStateOf(false) }
     var showCalendarSheet by remember(sessionKey) { mutableStateOf(false) }
     var showDiscardConfirm by remember(sessionKey) { mutableStateOf(false) }
 
@@ -451,9 +468,7 @@ fun AddEditPetSheet(
                                     label = if (imageModel != null) "Заменить" else "Выбрать фото",
                                     icon = Icons.Rounded.PhotoCamera,
                                     selected = true,
-                                    accentTint = accent.tint,
-                                    accentBg = accent.badgeBg,
-                                    accentText = accent.badgeText,
+                                    showSelectedBorder = true,
                                     onClick = {
                                         photoPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -526,28 +541,34 @@ fun AddEditPetSheet(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                        .background(if (selected) accent.badgeBg else colors.secondarySurface)
+                                        .background(
+                                            if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+                                            else colors.secondarySurface
+                                        )
                                         .border(
                                             width = if (selected) 1.5.dp else 1.dp,
-                                            color = if (selected) accent.tint else colors.glassBorder,
+                                            color = if (selected) colors.primary else colors.glassBorder,
                                             shape = RoundedCornerShape(PetPulseRadii.Medium)
                                         )
                                         .clickable { applySpeciesSelection(sp) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
                                         imageVector = speciesIcon(sp),
                                         contentDescription = null,
-                                        tint = if (selected) accent.badgeText else colors.textSecondary,
-                                        modifier = Modifier.size(18.dp)
+                                        tint = if (selected) colors.primary else colors.textSecondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
                                         text = sp.labelRu,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) accent.badgeText else colors.textPrimary,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) colors.primary else colors.textPrimary,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -933,10 +954,34 @@ fun AddEditPetSheet(
                         )
                     }
 
-                    // Collapsible section 2: Advanced (modules + custom species norms)
+                    // Collapsible section 2: Advanced (modules grouped + custom metrics + custom species norms)
+                    val relevantModules = remember(species) { SpeciesPresets.relevantModulesFor(species) }
+                    val otherSpeciesModules = remember(species) { SpeciesPresets.otherSpeciesModulesFor(species) }
+                    val numericModules = remember(relevantModules) {
+                        relevantModules.filter { it.group == PetModuleGroup.NUMERIC_METRICS }
+                    }
+                    val eventModules = remember(relevantModules) {
+                        relevantModules.filter { it.group == PetModuleGroup.EVENTS_AND_SECTIONS }
+                    }
+                    val enabledCustomCount = remember(customMetrics) { customMetrics.count { it.isEnabled } }
+                    val totalActiveModulesCount = enabledModules.size + enabledCustomCount
+                    val activeOtherCount = remember(otherSpeciesModules, enabledModules) {
+                        otherSpeciesModules.count { it in enabledModules }
+                    }
+
+                    val toggleModule: (PetModule) -> Unit = { module ->
+                        val active = module in enabledModules
+                        enabledModules = if (active) {
+                            if (enabledModules.size > 1) enabledModules - module else enabledModules
+                        } else {
+                            enabledModules + module
+                        }
+                        haptics.tick()
+                    }
+
                     CollapsibleGlassSection(
                         title = "Дополнительно",
-                        subtitle = "Активные модули (${enabledModules.size})" +
+                        subtitle = "Включено: $totalActiveModulesCount" +
                             if (species == PetSpecies.CUSTOM) " · нормы вида" else "",
                         badgeText = if (species == PetSpecies.CUSTOM) "Свой вид" else null,
                         expanded = advancedExpanded,
@@ -959,6 +1004,7 @@ fun AddEditPetSheet(
                                     SelectablePillChip(
                                         label = unit.labelRu,
                                         selected = weightUnit == unit,
+                                        showSelectedBorder = true,
                                         onClick = {
                                             if (weightUnit != unit) {
                                                 weightUnit = unit
@@ -1015,84 +1061,341 @@ fun AddEditPetSheet(
                             }
                         }
 
-                        Text(
-                            text = "Активные модули",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.textSecondary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PetModule.entries.forEach { module ->
-                                val active = module in enabledModules
-                                SelectablePillChip(
-                                    label = module.titleRu,
-                                    icon = moduleIcon(module),
-                                    selected = active,
-                                    accentTint = accent.tint,
-                                    accentBg = accent.badgeBg,
-                                    accentText = accent.badgeText,
-                                    onClick = {
-                                        enabledModules = if (active) {
-                                            if (enabledModules.size > 1) enabledModules - module else enabledModules
+                        // Group 1: Numeric metrics (shown in Medcard -> Graphs)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Показатели для графиков",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Выводятся в «Медкарта → Графики» и «Таймлайн»",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                numericModules.forEach { module ->
+                                    val active = module in enabledModules
+                                    SelectablePillChip(
+                                        label = module.shortLabelForSpecies(species),
+                                        icon = moduleIcon(module),
+                                        selected = active,
+                                        showSelectedBorder = true,
+                                        showCheckWhenSelected = true,
+                                        onClick = { toggleModule(module) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Group 2: User custom metrics (only for saved pets)
+                        if (isEditing && editingPet != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.75.dp)
+                                    .background(colors.glassBorder)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (customMetrics.isEmpty()) {
+                                            "Свои показатели"
                                         } else {
-                                            enabledModules + module
+                                            "Свои показатели (${customMetrics.size})"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary
+                                    )
+                                }
+
+                                if (customMetrics.isEmpty()) {
+                                    Text(
+                                        text = "Добавьте свои метрики (вода, глюкоза, обхват) — они сразу появятся в «Графиках» и «Таймлайне».",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        customMetrics.forEach { metric ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                                    .background(
+                                                        if (metric.isEnabled) {
+                                                            colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+                                                        } else {
+                                                            colors.canvas.copy(alpha = 0.55f)
+                                                        }
+                                                    )
+                                                    .border(
+                                                        width = 0.75.dp,
+                                                        color = if (metric.isEnabled) {
+                                                            colors.primary.copy(alpha = 0.45f)
+                                                        } else {
+                                                            colors.glassBorder
+                                                        },
+                                                        shape = RoundedCornerShape(PetPulseRadii.Medium)
+                                                    )
+                                                    .clickable {
+                                                        haptics.tick()
+                                                        onEditCustomMetric?.invoke(editingPet, metric)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Tune,
+                                                    contentDescription = null,
+                                                    tint = if (metric.isEnabled) colors.primary else colors.textSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = metric.name,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = if (metric.isEnabled) colors.textPrimary else colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val meta = buildString {
+                                                        if (metric.unit.isNotBlank()) append(metric.unit)
+                                                        metric.effectiveNormalRange?.let { r ->
+                                                            if (isNotEmpty()) append(" · ")
+                                                            append("норма ${metric.formatAxis(r.start)}–${metric.formatAxis(r.endInclusive)}")
+                                                        }
+                                                        if (!metric.isEnabled) {
+                                                            if (isNotEmpty()) append(" · ")
+                                                            append("скрыт")
+                                                        }
+                                                    }
+                                                    if (meta.isNotEmpty()) {
+                                                        Text(
+                                                            text = meta,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.textSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                if (onToggleCustomMetricEnabled != null) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                            .background(colors.canvas.copy(alpha = 0.7f))
+                                                            .clickable {
+                                                                haptics.tick()
+                                                                onToggleCustomMetricEnabled(metric, !metric.isEnabled)
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (metric.isEnabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                                            contentDescription = if (metric.isEnabled) "Скрыть с графиков" else "Показать на графиках",
+                                                            tint = if (metric.isEnabled) colors.primary else colors.textSecondary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Edit,
+                                                    contentDescription = "Изменить показатель",
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                        haptics.tick()
                                     }
-                                )
+                                }
+
+                                if (onAddCustomMetric != null) {
+                                    GlassSecondaryButton(
+                                        text = "Добавить показатель",
+                                        leadingIcon = Icons.Rounded.Add,
+                                        tintColor = colors.primary,
+                                        height = 42.dp,
+                                        onClick = {
+                                            haptics.tick()
+                                            onAddCustomMetric(editingPet)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+
+                        // Group 3: Events and care sections (species-relevant)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.75.dp)
+                                .background(colors.glassBorder)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Разделы и события",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Отображаются в фильтрах «Таймлайна» и профильных разделах",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                eventModules.forEach { module ->
+                                    val active = module in enabledModules
+                                    SelectablePillChip(
+                                        label = module.titleForSpecies(species),
+                                        icon = moduleIcon(module),
+                                        selected = active,
+                                        showSelectedBorder = true,
+                                        showCheckWhenSelected = true,
+                                        onClick = { toggleModule(module) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Collapsed group for other species modules
+                        if (otherSpeciesModules.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                    .background(colors.canvas.copy(alpha = 0.45f))
+                                    .border(0.75.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptics.tick()
+                                            otherSpeciesModulesExpanded = !otherSpeciesModulesExpanded
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (activeOtherCount > 0) {
+                                            "Модули других видов (вкл. $activeOtherCount)"
+                                        } else {
+                                            "Модули других видов"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
+                                    )
+                                    Icon(
+                                        imageVector = if (otherSpeciesModulesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (otherSpeciesModulesExpanded) {
+                                    FlowRow(
+                                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        otherSpeciesModules.forEach { module ->
+                                            val active = module in enabledModules
+                                            SelectablePillChip(
+                                                label = module.titleForSpecies(species),
+                                                icon = moduleIcon(module),
+                                                selected = active,
+                                                showSelectedBorder = true,
+                                                showCheckWhenSelected = true,
+                                                onClick = { toggleModule(module) }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Danger zone when editing (moved from PetProfileScreen)
+                    // Danger zone when editing (clearly separated from Save button)
                     if (isEditing && editingPet != null && (onArchiveClick != null || onDeleteClick != null)) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (onArchiveClick != null) {
-                                GlassSecondaryButton(
-                                    text = "В архив",
-                                    leadingIcon = Icons.Rounded.Archive,
-                                    onClick = {
-                                        haptics.tick()
-                                        onDismiss()
-                                        onArchiveClick(editingPet)
-                                    },
-                                    height = 46.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (onDeleteClick != null) {
-                                GlassSecondaryButton(
-                                    text = "Удалить",
-                                    leadingIcon = Icons.Rounded.Delete,
-                                    tintColor = colors.terracotta,
-                                    onClick = {
-                                        haptics.warning()
-                                        onDismiss()
-                                        onDeleteClick(editingPet)
-                                    },
-                                    height = 46.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier.weight(1f)
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.75.dp)
+                                    .background(colors.glassBorder)
+                            )
+                            Text(
+                                text = "Управление профилем",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (onArchiveClick != null) {
+                                    GlassSecondaryButton(
+                                        text = "В архив",
+                                        leadingIcon = Icons.Rounded.Archive,
+                                        onClick = {
+                                            haptics.tick()
+                                            onDismiss()
+                                            onArchiveClick(editingPet)
+                                        },
+                                        height = 46.dp,
+                                        horizontalPadding = 12.dp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (onDeleteClick != null) {
+                                    GlassSecondaryButton(
+                                        text = "Удалить",
+                                        leadingIcon = Icons.Rounded.Delete,
+                                        tintColor = colors.terracotta,
+                                        onClick = {
+                                            haptics.warning()
+                                            onDismiss()
+                                            onDeleteClick(editingPet)
+                                        },
+                                        height = 46.dp,
+                                        horizontalPadding = 12.dp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                GlassPrimaryButton(
-                    text = if (isEditing) "Сохранить изменения" else "Сохранить питомца",
-                    leadingIcon = Icons.Rounded.Check,
-                    onClick = submitPet
-                )
+                StickySheetFooter {
+                    GlassPrimaryButton(
+                        text = if (isEditing) "Сохранить изменения" else "Сохранить питомца",
+                        leadingIcon = Icons.Rounded.Check,
+                        onClick = submitPet
+                    )
+                }
             }
         }
 

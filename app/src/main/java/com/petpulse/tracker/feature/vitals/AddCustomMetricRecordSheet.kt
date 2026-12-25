@@ -55,6 +55,7 @@ fun AddCustomMetricRecordSheet(
     pet: Pet?,
     metric: CustomMetricDefinition?,
     lastValue: Float? = null,
+    editingRecord: CustomMetricRecord? = null,
     onDismiss: () -> Unit,
     onSave: (CustomMetricRecord) -> Unit
 ) {
@@ -63,16 +64,20 @@ fun AddCustomMetricRecordSheet(
 
     if (pet == null || metric == null) return
 
-    val sessionKey = "${pet.uuid}_${metric.uuid}_$visible"
+    val sessionKey = "${pet.uuid}_${metric.uuid}_${editingRecord?.uuid ?: "new"}_$visible"
+    val editingDateTime = remember(editingRecord?.recordedAt) {
+        editingRecord?.recordedAt?.let(::epochMillisToLocalDateTime)
+    }
     var valueText by remember(visible, sessionKey) {
+        val seed = editingRecord?.value ?: lastValue
         mutableStateOf(
-            lastValue?.let { formatCustomMetricNumber(it, metric.decimals) }.orEmpty()
+            seed?.let { formatCustomMetricNumber(it, metric.decimals) }.orEmpty()
         )
     }
-    var note by remember(visible, sessionKey) { mutableStateOf("") }
-    var selectedDate by remember(visible, sessionKey) { mutableStateOf(LocalDate.now()) }
-    var selectedTime by remember(visible, sessionKey) { mutableStateOf(LocalTime.now()) }
-    var isNow by remember(visible, sessionKey) { mutableStateOf(true) }
+    var note by remember(visible, sessionKey) { mutableStateOf(editingRecord?.note.orEmpty()) }
+    var selectedDate by remember(visible, sessionKey) { mutableStateOf(editingDateTime?.toLocalDate() ?: LocalDate.now()) }
+    var selectedTime by remember(visible, sessionKey) { mutableStateOf(editingDateTime?.toLocalTime() ?: LocalTime.now()) }
+    var isNow by remember(visible, sessionKey) { mutableStateOf(editingRecord == null) }
     var showCalendar by remember(visible, sessionKey) { mutableStateOf(false) }
     var showTimePicker by remember(visible, sessionKey) { mutableStateOf(false) }
 
@@ -203,12 +208,13 @@ fun AddCustomMetricRecordSheet(
                             }
                             onSave(
                                 CustomMetricRecord(
-                                    uuid = UUID.randomUUID().toString(),
+                                    uuid = editingRecord?.uuid ?: UUID.randomUUID().toString(),
                                     petUuid = pet.uuid,
                                     metricUuid = metric.uuid,
                                     value = value,
                                     recordedAt = recordedAt,
-                                    note = note.trim().takeIf { it.isNotEmpty() }
+                                    note = note.trim().takeIf { it.isNotEmpty() },
+                                    createdAt = editingRecord?.createdAt ?: recordedAt
                                 )
                             )
                         }
