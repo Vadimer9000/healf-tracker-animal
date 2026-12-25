@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.petpulse.tracker.core.database.AiChatDao
 import com.petpulse.tracker.core.database.CareDao
 import com.petpulse.tracker.core.database.ClinicDao
+import com.petpulse.tracker.core.database.CustomMetricDao
 import com.petpulse.tracker.core.database.PetDao
 import com.petpulse.tracker.core.database.PetPulseDatabase
 import com.petpulse.tracker.core.database.ReminderRescheduler
@@ -17,6 +18,8 @@ import com.petpulse.tracker.core.model.AiChangeLogEntry
 import com.petpulse.tracker.core.model.AiChatMessage
 import com.petpulse.tracker.core.model.AiChatThread
 import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodTransition
 import com.petpulse.tracker.core.model.MedicationSchedule
@@ -71,6 +74,7 @@ class SyncEngine @Inject constructor(
     private val careDao: CareDao,
     private val clinicDao: ClinicDao,
     private val aiChatDao: AiChatDao,
+    private val customMetricDao: CustomMetricDao,
     private val syncAndAiDao: SyncAndAiDao,
     private val sessionStore: AccountSessionStore,
     private val apiClient: PetPulseApiClient,
@@ -249,6 +253,12 @@ class SyncEngine @Inject constructor(
         }
         aiChatDao.getPendingChangeLogs().forEach { e ->
             encodeChangeOrNull(SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChangeLogEntry.serializer())?.let(result::add)
+        }
+        customMetricDao.getPendingMetrics().forEach { e ->
+            encodeChangeOrNull(SyncPayloadHelper.ENTITY_CUSTOM_METRICS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), CustomMetricDefinition.serializer())?.let(result::add)
+        }
+        customMetricDao.getPendingRecords().forEach { e ->
+            encodeChangeOrNull(SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), CustomMetricRecord.serializer())?.let(result::add)
         }
 
         return result
@@ -432,6 +442,8 @@ class SyncEngine @Inject constructor(
                     SyncPayloadHelper.ENTITY_AI_CHAT_THREADS -> aiChatDao.markThreadsSynced(batch)
                     SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES -> aiChatDao.markMessagesSynced(batch)
                     SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS -> aiChatDao.markChangeLogsSynced(batch)
+                    SyncPayloadHelper.ENTITY_CUSTOM_METRICS -> customMetricDao.markMetricsSynced(batch)
+                    SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS -> customMetricDao.markRecordsSynced(batch)
                 }
             }
         }
@@ -455,6 +467,8 @@ class SyncEngine @Inject constructor(
         SyncPayloadHelper.ENTITY_AI_CHAT_THREADS -> aiChatDao.getThreadById(uuid)?.updatedAt
         SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES -> aiChatDao.getMessageById(uuid)?.updatedAt
         SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS -> aiChatDao.getChangeLogById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_CUSTOM_METRICS -> customMetricDao.getMetricById(uuid)?.updatedAt
+        SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS -> customMetricDao.getRecordById(uuid)?.updatedAt
         else -> null
     }
 
@@ -577,6 +591,20 @@ class SyncEngine @Inject constructor(
                 if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
                 val item = decodePayload(change.payload, AiChangeLogEntry.serializer())
                 aiChatDao.upsertChangeLog(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
+                true
+            }
+            SyncPayloadHelper.ENTITY_CUSTOM_METRICS -> {
+                val local = customMetricDao.getMetricById(change.uuid)
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                val item = decodePayload(change.payload, CustomMetricDefinition.serializer())
+                customMetricDao.upsertMetric(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
+                true
+            }
+            SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS -> {
+                val local = customMetricDao.getRecordById(change.uuid)
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                val item = decodePayload(change.payload, CustomMetricRecord.serializer())
+                customMetricDao.upsertRecord(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             else -> false

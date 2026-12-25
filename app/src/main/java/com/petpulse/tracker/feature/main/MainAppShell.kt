@@ -70,6 +70,7 @@ import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.care.CareTaskItem
 import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.export.backup.PetPulseBackupPayload
+import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.FoodAmountUnit
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.MedicationSchedule
@@ -126,6 +127,8 @@ import com.petpulse.tracker.feature.settings.SettingsSheet
 import com.petpulse.tracker.feature.today.PetFilterPillBar
 import com.petpulse.tracker.feature.today.TodayScreen
 import com.petpulse.tracker.feature.today.TodayViewModel
+import com.petpulse.tracker.feature.vitals.AddCustomMetricRecordSheet
+import com.petpulse.tracker.feature.vitals.AddEditCustomMetricSheet
 import com.petpulse.tracker.feature.vitals.AddSymptomSheet
 import com.petpulse.tracker.feature.vitals.AddTemperatureSheet
 import com.petpulse.tracker.feature.vitals.AddWeightSheet
@@ -208,6 +211,11 @@ fun MainAppShell(
     var aiTargetPet by remember { mutableStateOf<Pet?>(null) }
     var showMedcardPetPicker by remember { mutableStateOf(false) }
     var medcardEntryPendingAction by remember { mutableStateOf<TimelineEntry?>(null) }
+    var showCustomMetricSheet by remember { mutableStateOf(false) }
+    var editingCustomMetric by remember { mutableStateOf<CustomMetricDefinition?>(null) }
+    var customMetricTargetPet by remember { mutableStateOf<Pet?>(null) }
+    var recordingCustomMetric by remember { mutableStateOf<Triple<Pet, CustomMetricDefinition, Float?>?>(null) }
+    var customMetricPendingDelete by remember { mutableStateOf<CustomMetricDefinition?>(null) }
     var lastBackPressAt by remember { mutableLongStateOf(0L) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -260,7 +268,10 @@ fun MainAppShell(
         showHouseholdSheet ||
         showAiSheet ||
         showMedcardPetPicker ||
-        medcardEntryPendingAction != null
+        medcardEntryPendingAction != null ||
+        showCustomMetricSheet ||
+        recordingCustomMetric != null ||
+        customMetricPendingDelete != null
 
     BackHandler(enabled = !hasActiveOverlay) {
         if (state.selectedTab != DockTab.TODAY) {
@@ -372,6 +383,8 @@ fun MainAppShell(
                         pets = state.pets,
                         selectedPetUuid = state.selectedPetUuid,
                         weightAnalysesByPet = state.weightAnalysesByPet,
+                        customMetricsByPet = state.customMetricsByPet,
+                        latestCustomRecordsByMetric = state.latestCustomRecordsByMetric,
                         onPetSwiped = { pet ->
                             if (pet.uuid != state.selectedPetUuid) {
                                 viewModel.selectPet(pet.uuid)
@@ -391,6 +404,14 @@ fun MainAppShell(
                             }
                             careViewModel.selectSegment(targetSegment)
                             viewModel.selectTab(DockTab.CARE)
+                        },
+                        onAddCustomMetricClick = { pet, editing ->
+                            customMetricTargetPet = pet
+                            editingCustomMetric = editing
+                            showCustomMetricSheet = true
+                        },
+                        onRecordCustomMetricClick = { pet, def, lastVal ->
+                            recordingCustomMetric = Triple(pet, def, lastVal)
                         },
                         onExportPdfClick = { pet -> pdfExportPet = pet },
                         onOpenAiAnalysis = { pet ->
@@ -419,6 +440,14 @@ fun MainAppShell(
                         },
                         onOpenPetPicker = { showMedcardPetPicker = true },
                         onRequestEntryAction = { entry -> medcardEntryPendingAction = entry },
+                        onOpenAddCustomMetric = { pet, editing ->
+                            customMetricTargetPet = pet
+                            editingCustomMetric = editing
+                            showCustomMetricSheet = true
+                        },
+                        onOpenAddCustomMetricRecord = { pet, def, lastVal ->
+                            recordingCustomMetric = Triple(pet, def, lastVal)
+                        },
                         viewModel = medcardViewModel
                     )
 
@@ -768,6 +797,7 @@ fun MainAppShell(
                             is TimelineEntry.Temperature -> "Температура ${String.format(Locale.US, "%.1f °C", target.record.tempCelsius)}"
                             is TimelineEntry.Breathing -> "ЧДД ${target.record.breathsPerMinute}/мин"
                             is TimelineEntry.Symptom -> "Запись симптома"
+                            is TimelineEntry.CustomMetric -> "${target.metric.name}: ${target.metric.formatValue(target.record.value)}"
                             is TimelineEntry.Visit -> "Приём: ${target.visit.reason}"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -998,6 +1028,62 @@ fun MainAppShell(
             PhotoViewerSheet(
                 photoPath = viewingPhotoPath,
                 onDismiss = { viewingPhotoPath = null }
+            )
+
+            // Custom metric definition & record sheets
+            AddEditCustomMetricSheet(
+                visible = showCustomMetricSheet,
+                pet = customMetricTargetPet ?: state.activePet,
+                editingMetric = editingCustomMetric,
+                onDismiss = {
+                    showCustomMetricSheet = false
+                    editingCustomMetric = null
+                },
+                onSave = { def ->
+                    val wasEditing = editingCustomMetric != null
+                    medcardViewModel.saveCustomMetric(def) {
+                        showCustomMetricSheet = false
+                        editingCustomMetric = null
+                        toastState.show(if (wasEditing) "Показатель обновлён" else "Показатель «${def.name}» добавлен")
+                    }
+                },
+                onDeleteClick = { def ->
+                    customMetricPendingDelete = def
+                }
+            )
+
+            AddCustomMetricRecordSheet(
+                visible = recordingCustomMetric != null,
+                pet = recordingCustomMetric?.first,
+                metric = recordingCustomMetric?.second,
+                lastValue = recordingCustomMetric?.third,
+                onDismiss = { recordingCustomMetric = null },
+                onSave = { rec ->
+                    val metricName = recordingCustomMetric?.second?.name.orEmpty()
+                    medcardViewModel.saveCustomMetricRecord(rec) {
+                        recordingCustomMetric = null
+                        toastState.show("Записано: $metricName")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = customMetricPendingDelete != null,
+                title = "Удалить показатель?",
+                message = customMetricPendingDelete?.let {
+                    "«${it.name}» скроется из графиков и карточки питомца. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { customMetricPendingDelete = null },
+                onConfirm = {
+                    val target = customMetricPendingDelete ?: return@ConfirmActionSheet
+                    customMetricPendingDelete = null
+                    showCustomMetricSheet = false
+                    editingCustomMetric = null
+                    medcardViewModel.deleteCustomMetric(target.uuid) {
+                        toastState.show("Показатель «${target.name}» удалён")
+                    }
+                }
             )
 
             // Care sheets hoisted above SymmetricBottomDock

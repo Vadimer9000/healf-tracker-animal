@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import com.petpulse.tracker.core.database.CareRepository
+import com.petpulse.tracker.core.database.CustomMetricRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetPulseDatabase
 import com.petpulse.tracker.core.database.PetRepository
@@ -26,6 +27,8 @@ import com.petpulse.tracker.core.export.backup.BackupSummary
 import com.petpulse.tracker.core.export.backup.LocalBackupManager
 import com.petpulse.tracker.core.export.backup.PetPulseBackupPayload
 import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
@@ -98,7 +101,9 @@ data class MainAppUiState(
     val latestBreathingByPet: Map<String, BreathingRecord> = emptyMap(),
     val recentSymptomsByPet: Map<String, List<SymptomLog>> = emptyMap(),
     val activeSchedulesByPet: Map<String, List<MedicationSchedule>> = emptyMap(),
-    val preventativesByPet: Map<String, List<PreventativeRecord>> = emptyMap()
+    val preventativesByPet: Map<String, List<PreventativeRecord>> = emptyMap(),
+    val customMetricsByPet: Map<String, List<CustomMetricDefinition>> = emptyMap(),
+    val latestCustomRecordsByMetric: Map<String, CustomMetricRecord> = emptyMap()
 ) {
     val activePet: Pet?
         get() = pets.firstOrNull { it.uuid == selectedPetUuid } ?: pets.firstOrNull()
@@ -119,6 +124,7 @@ class MainAppViewModel @Inject constructor(
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
     private val careRepository: CareRepository,
+    private val customMetricRepository: CustomMetricRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val photoStorage: PetPhotoStorage,
     private val backupManager: LocalBackupManager,
@@ -136,22 +142,34 @@ class MainAppViewModel @Inject constructor(
         val breathings: List<BreathingRecord>,
         val symptoms: List<SymptomLog>,
         val schedules: List<MedicationSchedule>,
-        val preventatives: List<PreventativeRecord>
+        val preventatives: List<PreventativeRecord>,
+        val customMetrics: List<CustomMetricDefinition>,
+        val customRecords: List<CustomMetricRecord>
     )
 
+    private val customMetricsPairFlow = combine(
+        customMetricRepository.observeAllMetrics(),
+        customMetricRepository.observeAllRecords()
+    ) { defs, recs -> defs to recs }
+
     private val vitalsSnapshotFlow = combine(
-        vitalsRepository.observeAllWeights(),
-        vitalsRepository.observeAllBreathings(),
-        vitalsRepository.observeAllSymptoms(),
+        combine(
+            vitalsRepository.observeAllWeights(),
+            vitalsRepository.observeAllBreathings(),
+            vitalsRepository.observeAllSymptoms()
+        ) { w, b, s -> Triple(w, b, s) },
         careRepository.observeAllMedicationSchedules(),
-        careRepository.observeAllPreventatives()
-    ) { weights, breathings, symptoms, schedules, preventatives ->
+        careRepository.observeAllPreventatives(),
+        customMetricsPairFlow
+    ) { (weights, breathings, symptoms), schedules, preventatives, (customMetrics, customRecords) ->
         VitalsSnapshot(
             weights = weights,
             breathings = breathings,
             symptoms = symptoms,
             schedules = schedules,
-            preventatives = preventatives
+            preventatives = preventatives,
+            customMetrics = customMetrics,
+            customRecords = customRecords
         )
     }
 
@@ -193,6 +211,15 @@ class MainAppViewModel @Inject constructor(
         val preventativesByPet = vitals.preventatives
             .filter { !it.isDeleted }
             .groupBy { it.petUuid }
+        val customMetricsByPet = vitals.customMetrics
+            .filter { !it.isDeleted }
+            .groupBy { it.petUuid }
+        val latestCustomRecordsByMetric = vitals.customRecords
+            .filter { !it.isDeleted }
+            .groupBy { it.metricUuid }
+            .mapValues { (_, list) ->
+                list.maxWith(compareBy<CustomMetricRecord> { it.recordedAt }.thenBy { it.createdAt })
+            }
 
         MainAppUiState(
             isLoaded = true,
@@ -206,7 +233,9 @@ class MainAppViewModel @Inject constructor(
             latestBreathingByPet = latestBreathingByPet,
             recentSymptomsByPet = recentSymptomsByPet,
             activeSchedulesByPet = activeSchedulesByPet,
-            preventativesByPet = preventativesByPet
+            preventativesByPet = preventativesByPet,
+            customMetricsByPet = customMetricsByPet,
+            latestCustomRecordsByMetric = latestCustomRecordsByMetric
         )
     }.stateIn(
         scope = viewModelScope,

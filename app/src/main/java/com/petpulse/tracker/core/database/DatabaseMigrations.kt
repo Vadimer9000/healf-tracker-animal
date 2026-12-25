@@ -567,3 +567,56 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
         )
     }
 }
+
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `custom_metrics` (
+                `uuid` TEXT NOT NULL,
+                `petUuid` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `unit` TEXT NOT NULL,
+                `normalMin` REAL,
+                `normalMax` REAL,
+                `decimals` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_custom_metrics_petUuid` ON `custom_metrics` (`petUuid`)"
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `custom_metric_records` (
+                `uuid` TEXT NOT NULL,
+                `petUuid` TEXT NOT NULL,
+                `metricUuid` TEXT NOT NULL,
+                `value` REAL NOT NULL,
+                `recordedAt` INTEGER NOT NULL,
+                `note` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `isDeleted` INTEGER NOT NULL,
+                `syncStatus` TEXT NOT NULL,
+                PRIMARY KEY(`uuid`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_custom_metric_records_petUuid` ON `custom_metric_records` (`petUuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_custom_metric_records_metricUuid` ON `custom_metric_records` (`metricUuid`)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_custom_metric_records_recordedAt` ON `custom_metric_records` (`recordedAt`)"
+        )
+    }
+}

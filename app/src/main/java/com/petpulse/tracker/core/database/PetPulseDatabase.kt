@@ -25,9 +25,11 @@ import androidx.room.TypeConverters
         AiAnalysisRecordEntity::class,
         AiChatThreadEntity::class,
         AiChatMessageEntity::class,
-        AiChangeLogEntity::class
+        AiChangeLogEntity::class,
+        CustomMetricEntity::class,
+        CustomMetricRecordEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(PetConverters::class)
@@ -38,6 +40,7 @@ abstract class PetPulseDatabase : RoomDatabase() {
     abstract fun clinicDao(): ClinicDao
     abstract fun syncAndAiDao(): SyncAndAiDao
     abstract fun aiChatDao(): AiChatDao
+    abstract fun customMetricDao(): CustomMetricDao
 
     companion object {
         const val DATABASE_NAME = "petpulse_local.db"

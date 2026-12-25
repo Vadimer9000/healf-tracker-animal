@@ -31,6 +31,8 @@ object SyncPayloadHelper {
     const val ENTITY_AI_CHAT_THREADS = "aiChatThreads"
     const val ENTITY_AI_CHAT_MESSAGES = "aiChatMessages"
     const val ENTITY_AI_CHANGE_LOGS = "aiChangeLogs"
+    const val ENTITY_CUSTOM_METRICS = "customMetrics"
+    const val ENTITY_CUSTOM_METRIC_RECORDS = "customMetricRecords"
 
     val ALL_ENTITY_TYPES: List<String> = listOf(
         ENTITY_PETS,
@@ -49,7 +51,9 @@ object SyncPayloadHelper {
         ENTITY_VET_VISITS,
         ENTITY_AI_CHAT_THREADS,
         ENTITY_AI_CHAT_MESSAGES,
-        ENTITY_AI_CHANGE_LOGS
+        ENTITY_AI_CHANGE_LOGS,
+        ENTITY_CUSTOM_METRICS,
+        ENTITY_CUSTOM_METRIC_RECORDS
     )
 
     private val FILE_FIELDS_BY_ENTITY: Map<String, List<String>> = mapOf(

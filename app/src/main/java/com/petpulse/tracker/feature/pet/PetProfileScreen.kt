@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MedicalServices
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -66,8 +67,14 @@ import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.PetAgeFormatter
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.WeightFormatter
@@ -92,12 +99,16 @@ fun PetProfileScreen(
     pets: List<Pet>,
     selectedPetUuid: String?,
     weightAnalysesByPet: Map<String, WeightAnalysisResult> = emptyMap(),
+    customMetricsByPet: Map<String, List<CustomMetricDefinition>> = emptyMap(),
+    latestCustomRecordsByMetric: Map<String, CustomMetricRecord> = emptyMap(),
     onPetSwiped: (Pet) -> Unit,
     onAddPetClick: () -> Unit,
     onEditPetClick: (Pet) -> Unit,
     onOpenEmergencyCard: (Pet) -> Unit,
     onOpenVitalSheet: (VitalSheetType, Pet) -> Unit = { _, _ -> },
     onOpenCareModule: (PetModule, Pet) -> Unit = { _, _ -> },
+    onAddCustomMetricClick: (Pet, CustomMetricDefinition?) -> Unit = { _, _ -> },
+    onRecordCustomMetricClick: (Pet, CustomMetricDefinition, Float?) -> Unit = { _, _, _ -> },
     onExportPdfClick: (Pet) -> Unit = {},
     onOpenAiAnalysis: (Pet) -> Unit = {},
     onOpenAiChat: () -> Unit = {},
@@ -270,10 +281,14 @@ fun PetProfileScreen(
             SinglePetPage(
                 pet = pet,
                 weightAnalysis = weightAnalysesByPet[pet.uuid],
+                customMetrics = customMetricsByPet[pet.uuid].orEmpty(),
+                latestCustomRecordsByMetric = latestCustomRecordsByMetric,
                 onEditClick = { onEditPetClick(pet) },
                 onEmergencyClick = { onOpenEmergencyCard(pet) },
                 onOpenVitalSheet = { sheetType -> onOpenVitalSheet(sheetType, pet) },
                 onOpenCareModule = { module -> onOpenCareModule(module, pet) },
+                onAddCustomMetric = { editing -> onAddCustomMetricClick(pet, editing) },
+                onRecordCustomMetric = { def, lastVal -> onRecordCustomMetricClick(pet, def, lastVal) },
                 onExportPdfClick = { onExportPdfClick(pet) },
                 onOpenAiAnalysis = { onOpenAiAnalysis(pet) }
             )
@@ -285,10 +300,14 @@ fun PetProfileScreen(
 private fun SinglePetPage(
     pet: Pet,
     weightAnalysis: WeightAnalysisResult?,
+    customMetrics: List<CustomMetricDefinition>,
+    latestCustomRecordsByMetric: Map<String, CustomMetricRecord>,
     onEditClick: () -> Unit,
     onEmergencyClick: () -> Unit,
     onOpenVitalSheet: (VitalSheetType) -> Unit,
     onOpenCareModule: (PetModule) -> Unit,
+    onAddCustomMetric: (CustomMetricDefinition?) -> Unit,
+    onRecordCustomMetric: (CustomMetricDefinition, Float?) -> Unit,
     onExportPdfClick: () -> Unit,
     onOpenAiAnalysis: () -> Unit
 ) {
@@ -493,124 +512,132 @@ private fun SinglePetPage(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    val showWeightTile = PetModule.WEIGHT in pet.enabledModules
+                    val showTempTile = PetModule.TEMPERATURE in pet.enabledModules
+                    if (showWeightTile || showTempTile) {
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                    // Weight & Temperature vitals
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                .background(colors.secondarySurface)
-                                .clickable {
-                                    haptics.tick()
-                                    onOpenVitalSheet(VitalSheetType.WEIGHT)
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        // Weight & Temperature vitals (only shown if enabled in modules)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column {
-                                Text(
-                                    text = "Текущий вес",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = pet.formattedLatestWeight ?: "—",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                                    color = colors.textPrimary
-                                )
-                                val wStatus = weightAnalysis?.status
-                                val deltaG = weightAnalysis?.deltaGrams
-                                if (wStatus == WeightTrendStatus.ALERT_DROP) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                            .background(weightStatusBg(wStatus, colors))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
+                            if (showWeightTile) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(colors.secondarySurface)
+                                        .clickable {
+                                            haptics.tick()
+                                            onOpenVitalSheet(VitalSheetType.WEIGHT)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                ) {
+                                    Column {
                                         Text(
-                                            text = "−${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% тревога",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = weightStatusText(wStatus, colors),
-                                            maxLines = 1
+                                            text = "Текущий вес",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
                                         )
-                                    }
-                                } else if (deltaG != null && wStatus != null) {
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                            .background(weightStatusBg(wStatus, colors))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
+                                        Spacer(modifier = Modifier.height(3.dp))
                                         Text(
-                                            text = formatSignedDelta(
-                                                deltaValue = WeightFormatter.fromGrams(deltaG, pet.weightUnit),
-                                                deltaPercent = weightAnalysis.deltaPercent,
-                                                unitSymbol = pet.weightUnit.symbolRu,
-                                                isGrams = pet.weightUnit == WeightUnit.GRAMS
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = weightStatusText(wStatus, colors),
-                                            maxLines = 1
+                                            text = pet.formattedLatestWeight ?: "—",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                                            color = colors.textPrimary
                                         )
+                                        val wStatus = weightAnalysis?.status
+                                        val deltaG = weightAnalysis?.deltaGrams
+                                        if (wStatus == WeightTrendStatus.ALERT_DROP) {
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                                    .background(weightStatusBg(wStatus, colors))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "−${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% тревога",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = weightStatusText(wStatus, colors),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        } else if (deltaG != null && wStatus != null) {
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                                    .background(weightStatusBg(wStatus, colors))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = formatSignedDelta(
+                                                        deltaValue = WeightFormatter.fromGrams(deltaG, pet.weightUnit),
+                                                        deltaPercent = weightAnalysis.deltaPercent,
+                                                        unitSymbol = pet.weightUnit.symbolRu,
+                                                        isGrams = pet.weightUnit == WeightUnit.GRAMS
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = weightStatusText(wStatus, colors),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "Порог: −${String.format(Locale.US, "%.0f", pet.effectiveWeightDropPercent)}%\u00A0/ ${preset.weightDropWindowDays}\u00A0дн.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
-                                } else {
-                                    Text(
-                                        text = "Порог: −${String.format(Locale.US, "%.0f", pet.effectiveWeightDropPercent)}% / ${preset.weightDropWindowDays} дн",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary,
-                                        maxLines = 1
-                                    )
                                 }
                             }
-                        }
 
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                .background(colors.secondarySurface)
-                                .clickable {
-                                    haptics.tick()
-                                    onOpenVitalSheet(VitalSheetType.TEMPERATURE)
-                                }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                        ) {
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            if (showTempTile) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(colors.secondarySurface)
+                                        .clickable {
+                                            haptics.tick()
+                                            onOpenVitalSheet(VitalSheetType.TEMPERATURE)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(tempDotColor)
-                                    )
-                                    Text(
-                                        text = "Температура",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary
-                                    )
+                                    Column {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(tempDotColor)
+                                            )
+                                            Text(
+                                                text = "Температура",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Text(
+                                            text = pet.formattedLatestTemp ?: "—",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "Норма: ${String.format(Locale.US, "%.1f", pet.effectiveTempRange.start)}–${String.format(Locale.US, "%.1f", pet.effectiveTempRange.endInclusive)}\u00A0°C",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = pet.formattedLatestTemp ?: "—",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    text = "Норма: ${String.format(Locale.US, "%.1f", pet.effectiveTempRange.start)}–${String.format(Locale.US, "%.1f", pet.effectiveTempRange.endInclusive)}°C",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1
-                                )
                             }
                         }
                     }
@@ -645,6 +672,117 @@ private fun SinglePetPage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+
+            // Custom metrics section + add button
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (customMetrics.isEmpty()) "Свои показатели" else "Свои показатели (${customMetrics.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    HeaderNewButton(
+                        text = "Добавить",
+                        icon = Icons.Rounded.Add,
+                        onClick = {
+                            haptics.tick()
+                            onAddCustomMetric(null)
+                        }
+                    )
+                }
+
+                if (customMetrics.isNotEmpty()) {
+                    GlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = PetPulseRadii.Card
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            customMetrics.forEachIndexed { idx, def ->
+                                val latest = latestCustomRecordsByMetric[def.uuid]
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptics.tick()
+                                            onRecordCustomMetric(def, latest?.value)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                            .background(colors.secondarySurface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = def.name,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.textPrimary
+                                        )
+                                        val sub = def.effectiveNormalRange?.let { r ->
+                                            "Норма: ${def.formatAxis(r.start)}–${def.formatValue(r.endInclusive)}"
+                                        } ?: if (def.unit.isNotBlank()) "Единица: ${def.unit}" else "Нажмите, чтобы записать"
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    if (latest != null) {
+                                        Text(
+                                            text = def.formatValue(latest.value),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = if ((def.normalMin != null || def.normalMax != null) && def.isOutOfRange(latest.value)) {
+                                                colors.terracotta
+                                            } else {
+                                                colors.primary
+                                            }
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Редактировать показатель",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable {
+                                                haptics.tick()
+                                                onAddCustomMetric(def)
+                                            }
+                                    )
+                                }
+                                if (idx < customMetrics.lastIndex) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp)
+                                            .height(1.dp)
+                                            .background(colors.glassBorder)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

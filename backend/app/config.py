@@ -26,6 +26,8 @@ SYNC_ENTITY_TYPES: tuple[str, ...] = (
     "aiChatThreads",
     "aiChatMessages",
     "aiChangeLogs",
+    "customMetrics",
+    "customMetricRecords",
 )
 SYNC_ENTITY_TYPES_SET: frozenset[str] = frozenset(SYNC_ENTITY_TYPES)
 

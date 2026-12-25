@@ -55,7 +55,9 @@ interface SyncAndAiDao {
             "(SELECT COUNT(*) FROM vet_visits WHERE syncStatus = 'PENDING_UPLOAD') + " +
             "(SELECT COUNT(*) FROM ai_chat_threads WHERE syncStatus = 'PENDING_UPLOAD') + " +
             "(SELECT COUNT(*) FROM ai_chat_messages WHERE syncStatus = 'PENDING_UPLOAD') + " +
-            "(SELECT COUNT(*) FROM ai_change_logs WHERE syncStatus = 'PENDING_UPLOAD')"
+            "(SELECT COUNT(*) FROM ai_change_logs WHERE syncStatus = 'PENDING_UPLOAD') + " +
+            "(SELECT COUNT(*) FROM custom_metrics WHERE syncStatus = 'PENDING_UPLOAD') + " +
+            "(SELECT COUNT(*) FROM custom_metric_records WHERE syncStatus = 'PENDING_UPLOAD')"
     )
     fun observePendingUploadCount(): Flow<Int>
 }

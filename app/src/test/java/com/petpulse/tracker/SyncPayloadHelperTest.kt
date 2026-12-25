@@ -16,7 +16,7 @@ import org.junit.Test
 class SyncPayloadHelperTest {
 
     @Test
-    fun `contains exactly 17 synced entity types matching backend config`() {
+    fun `contains exactly 19 synced entity types matching backend config`() {
         val expected = listOf(
             "pets",
             "weightRecords",
@@ -34,9 +34,11 @@ class SyncPayloadHelperTest {
             "vetVisits",
             "aiChatThreads",
             "aiChatMessages",
-            "aiChangeLogs"
+            "aiChangeLogs",
+            "customMetrics",
+            "customMetricRecords"
         )
-        assertEquals(17, SyncPayloadHelper.ALL_ENTITY_TYPES.size)
+        assertEquals(19, SyncPayloadHelper.ALL_ENTITY_TYPES.size)
         assertEquals(expected, SyncPayloadHelper.ALL_ENTITY_TYPES)
     }
 

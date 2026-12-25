@@ -28,7 +28,8 @@ object DatabaseModule {
             MIGRATION_3_4,
             MIGRATION_4_5,
             MIGRATION_5_6,
-            MIGRATION_6_7
+            MIGRATION_6_7,
+            MIGRATION_7_8
         )
         .build()
 
@@ -55,6 +56,16 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideAiChatDao(database: PetPulseDatabase): AiChatDao = database.aiChatDao()
+
+    @Provides
+    @Singleton
+    fun provideCustomMetricDao(database: PetPulseDatabase): CustomMetricDao =
+        database.customMetricDao()
+
+    @Provides
+    @Singleton
+    fun provideCustomMetricRepository(dao: CustomMetricDao): CustomMetricRepository =
+        CustomMetricRepositoryImpl(dao)
 
     @Provides
     @Singleton

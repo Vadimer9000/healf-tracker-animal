@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
@@ -73,6 +74,7 @@ import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.vitals.BreathingCounterLogic
 import com.petpulse.tracker.core.domain.vitals.TemperatureAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
+import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
@@ -118,6 +120,8 @@ fun MedcardScreen(
     onOpenAiAnalysis: (Pet) -> Unit = {},
     onOpenPetPicker: () -> Unit = {},
     onRequestEntryAction: (TimelineEntry) -> Unit = {},
+    onOpenAddCustomMetric: (Pet, CustomMetricDefinition?) -> Unit = { _, _ -> },
+    onOpenAddCustomMetricRecord: (Pet, CustomMetricDefinition, Float?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
     viewModel: MedcardViewModel = hiltViewModel()
 ) {
@@ -190,21 +194,47 @@ fun MedcardScreen(
                 System.currentTimeMillis()
             }
 
+            val effectiveMode = state.effectiveMode
+            val effectiveMetric = state.effectiveMetric
+            val selectedCustomMetric = state.selectedCustomMetric
+            val effectiveTimelineFilter = state.effectiveTimelineFilter
+
             // Group symptoms by LocalDate for chart overlay
             val symptomsByDate = remember(state.symptoms) {
                 state.symptoms.groupBy { epochMillisToLocalDateTime(it.recordedAt).toLocalDate() }
             }
 
-            // Build chart data points and stats for current metric + period
-            val chartBundle = remember(state.metric, state.period, state.weights, state.temperatures, state.breathings, symptomsByDate, activePet, preset, nowMillis) {
-                buildChartBundle(
-                    metric = state.metric,
-                    state = state,
-                    pet = activePet,
-                    preset = preset,
-                    symptomsByDate = symptomsByDate,
-                    nowMillis = nowMillis
-                )
+            // Build chart data points and stats for current metric (built-in or custom) + period
+            val chartBundle = remember(
+                effectiveMetric,
+                selectedCustomMetric,
+                state.period,
+                state.weights,
+                state.temperatures,
+                state.breathings,
+                state.customMetricRecords,
+                symptomsByDate,
+                activePet,
+                preset,
+                nowMillis
+            ) {
+                when {
+                    selectedCustomMetric != null -> buildCustomChartBundle(
+                        metric = selectedCustomMetric,
+                        state = state,
+                        symptomsByDate = symptomsByDate,
+                        nowMillis = nowMillis
+                    )
+                    effectiveMetric != null -> buildChartBundle(
+                        metric = effectiveMetric,
+                        state = state,
+                        pet = activePet,
+                        preset = preset,
+                        symptomsByDate = symptomsByDate,
+                        nowMillis = nowMillis
+                    )
+                    else -> null
+                }
             }
 
             val groupedTimeline = remember(state.timelineEntries) {
@@ -373,11 +403,11 @@ fun MedcardScreen(
                     }
                 }
 
-                // Unified segmented mode toggle: Графики | Таймлайн | Приёмы
+                // Unified segmented mode toggle (only enabled modules)
                 item {
                     PetSegmentedControl(
-                        items = MedcardMode.entries,
-                        selectedItem = state.mode,
+                        items = state.enabledModes,
+                        selectedItem = effectiveMode,
                         labelProvider = { it.labelRu },
                         onItemSelected = { tabMode ->
                             haptics.tick()
@@ -386,8 +416,8 @@ fun MedcardScreen(
                     )
                 }
 
-                if (state.mode == MedcardMode.GRAPHS) {
-                    // Metric chips
+                if (effectiveMode == MedcardMode.GRAPHS) {
+                    // Metric chips (only enabled built-in modules + custom metrics + "+ Свой")
                     item {
                         Row(
                             modifier = Modifier
@@ -395,7 +425,7 @@ fun MedcardScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            VitalsMetric.entries.forEach { item ->
+                            state.enabledMetrics.forEach { item ->
                                 val icon = when (item) {
                                     VitalsMetric.WEIGHT -> Icons.Rounded.MonitorWeight
                                     VitalsMetric.TEMPERATURE -> Icons.Rounded.Thermostat
@@ -403,7 +433,7 @@ fun MedcardScreen(
                                 }
                                 SelectablePillChip(
                                     label = item.labelRu,
-                                    selected = state.metric == item,
+                                    selected = effectiveMetric == item,
                                     icon = icon,
                                     onClick = {
                                         haptics.tick()
@@ -411,6 +441,26 @@ fun MedcardScreen(
                                     }
                                 )
                             }
+                            state.customMetrics.forEach { custom ->
+                                SelectablePillChip(
+                                    label = custom.name,
+                                    selected = selectedCustomMetric?.uuid == custom.uuid,
+                                    icon = Icons.Rounded.Tune,
+                                    onClick = {
+                                        haptics.tick()
+                                        viewModel.selectCustomMetric(custom.uuid)
+                                    }
+                                )
+                            }
+                            SelectablePillChip(
+                                label = "+ Свой",
+                                selected = false,
+                                icon = Icons.Rounded.Add,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenAddCustomMetric(activePet, null)
+                                }
+                            )
                         }
                     }
 
@@ -455,7 +505,7 @@ fun MedcardScreen(
 
                     // Weight alert banner when ALERT_DROP or WATCH_DROP
                     val weightAnalysis = state.weightAnalysis
-                    if (state.metric == VitalsMetric.WEIGHT && weightAnalysis != null &&
+                    if (effectiveMetric == VitalsMetric.WEIGHT && weightAnalysis != null &&
                         (weightAnalysis.status == WeightTrendStatus.ALERT_DROP || weightAnalysis.status == WeightTrendStatus.WATCH_DROP)
                     ) {
                         item {
@@ -504,110 +554,188 @@ fun MedcardScreen(
                     }
 
                     // Interactive Chart card
-                    item {
-                        GlassSurface(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = PetPulseRadii.Sheet
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    if (chartBundle == null) {
+                        item {
+                            GlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = PetPulseRadii.Sheet
                             ) {
-                                if (chartBundle.points.isEmpty()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Показатели отключены в карточке питомца",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Включите нужные модули в редактировании питомца или добавьте свой показатель.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary
+                                    )
+                                    GlassPrimaryButton(
+                                        text = "Добавить свой показатель",
+                                        leadingIcon = Icons.Rounded.Add,
+                                        onClick = { onOpenAddCustomMetric(activePet, null) }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val lastCustomVal = selectedCustomMetric?.let { cm ->
+                            state.customMetricRecords.firstOrNull { it.metricUuid == cm.uuid }?.value
+                        }
+                        val onAddCurrentMetric: () -> Unit = {
+                            haptics.tick()
+                            if (selectedCustomMetric != null) {
+                                onOpenAddCustomMetricRecord(activePet, selectedCustomMetric, lastCustomVal)
+                            } else {
+                                onOpenVitalSheet(chartBundle.sheetType, activePet)
+                            }
+                        }
+
+                        if (selectedCustomMetric != null) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Пока нет замеров за выбранный период",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = colors.textSecondary
+                                            text = selectedCustomMetric.name,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary
                                         )
-                                        GlassSecondaryButton(
-                                            text = chartBundle.addButtonLabel,
-                                            leadingIcon = Icons.Rounded.Add,
-                                            tintColor = colors.primary,
-                                            onClick = { onOpenVitalSheet(chartBundle.sheetType, activePet) }
-                                        )
-                                    }
-                                } else {
-                                    val treatmentMarkers = remember(state.metric, state.treatmentEpisodes) {
-                                        if (state.metric == VitalsMetric.WEIGHT || state.metric == VitalsMetric.TEMPERATURE) {
-                                            state.treatmentEpisodes.map { it.startedAt to it.title }
-                                        } else {
-                                            emptyList()
+                                        val normHint = selectedCustomMetric.effectiveNormalRange?.let { r ->
+                                            "Норма: ${selectedCustomMetric.formatAxis(r.start)}–${selectedCustomMetric.formatValue(r.endInclusive)}"
+                                        } ?: if (selectedCustomMetric.unit.isNotBlank()) "Единица: ${selectedCustomMetric.unit}" else null
+                                        if (normHint != null) {
+                                            Text(
+                                                text = normHint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary
+                                            )
                                         }
                                     }
-                                    InteractiveVitalsChart(
-                                        points = chartBundle.points,
-                                        accentColor = accent.tint,
-                                        unitSuffix = chartBundle.unitSuffix,
-                                        valueFormatter = chartBundle.axisFormatter,
-                                        normalRange = chartBundle.normalRange,
-                                        treatmentStartEvents = treatmentMarkers
+                                    GlassSecondaryButton(
+                                        text = "Изменить",
+                                        leadingIcon = Icons.Rounded.Edit,
+                                        onClick = {
+                                            haptics.tick()
+                                            onOpenAddCustomMetric(activePet, selectedCustomMetric)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            GlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = PetPulseRadii.Sheet
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (chartBundle.points.isEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "Пока нет замеров за выбранный период",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = colors.textSecondary
+                                            )
+                                            GlassSecondaryButton(
+                                                text = chartBundle.addButtonLabel,
+                                                leadingIcon = Icons.Rounded.Add,
+                                                tintColor = colors.primary,
+                                                onClick = onAddCurrentMetric
+                                            )
+                                        }
+                                    } else {
+                                        val treatmentMarkers = remember(effectiveMetric, state.treatmentEpisodes) {
+                                            if (effectiveMetric == VitalsMetric.WEIGHT || effectiveMetric == VitalsMetric.TEMPERATURE) {
+                                                state.treatmentEpisodes.map { it.startedAt to it.title }
+                                            } else {
+                                                emptyList()
+                                            }
+                                        }
+                                        InteractiveVitalsChart(
+                                            points = chartBundle.points,
+                                            accentColor = accent.tint,
+                                            unitSuffix = chartBundle.unitSuffix,
+                                            valueFormatter = chartBundle.axisFormatter,
+                                            normalRange = chartBundle.normalRange,
+                                            treatmentStartEvents = treatmentMarkers
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3 compact stat tiles (Мин / Среднее / Макс)
+                        if (chartBundle.points.isNotEmpty()) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    StatTile(
+                                        label = "Мин",
+                                        value = chartBundle.minLabel,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StatTile(
+                                        label = "Среднее",
+                                        value = chartBundle.avgLabel,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StatTile(
+                                        label = "Макс",
+                                        value = chartBundle.maxLabel,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GlassPrimaryButton(
+                                        text = chartBundle.addButtonLabel,
+                                        leadingIcon = Icons.Rounded.Add,
+                                        onClick = onAddCurrentMetric,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    GlassSecondaryButton(
+                                        text = "PDF",
+                                        leadingIcon = Icons.Rounded.PictureAsPdf,
+                                        tintColor = colors.primary,
+                                        onClick = {
+                                            haptics.tick()
+                                            onExportPdfClick(activePet)
+                                        }
                                     )
                                 }
                             }
                         }
                     }
-
-                    // 3 compact stat tiles (Мин / Среднее / Макс)
-                    if (chartBundle.points.isNotEmpty()) {
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                StatTile(
-                                    label = "Мин",
-                                    value = chartBundle.minLabel,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StatTile(
-                                    label = "Среднее",
-                                    value = chartBundle.avgLabel,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StatTile(
-                                    label = "Макс",
-                                    value = chartBundle.maxLabel,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                GlassPrimaryButton(
-                                    text = chartBundle.addButtonLabel,
-                                    leadingIcon = Icons.Rounded.Add,
-                                    onClick = {
-                                        haptics.tick()
-                                        onOpenVitalSheet(chartBundle.sheetType, activePet)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                GlassSecondaryButton(
-                                    text = "PDF",
-                                    leadingIcon = Icons.Rounded.PictureAsPdf,
-                                    tintColor = colors.primary,
-                                    onClick = {
-                                        haptics.tick()
-                                        onExportPdfClick(activePet)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                } else if (state.mode == MedcardMode.TIMELINE) {
+                } else if (effectiveMode == MedcardMode.TIMELINE) {
                     // TIMELINE MODE
                     item {
                         Row(
@@ -616,10 +744,10 @@ fun MedcardScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            TimelineFilter.entries.forEach { filter ->
+                            state.enabledTimelineFilters.forEach { filter ->
                                 SelectablePillChip(
                                     label = filter.labelRu,
-                                    selected = state.timelineFilter == filter,
+                                    selected = effectiveTimelineFilter == filter,
                                     onClick = {
                                         haptics.tick()
                                         viewModel.setTimelineFilter(filter)
@@ -917,6 +1045,48 @@ private fun buildChartBundle(
     }
 }
 
+private fun buildCustomChartBundle(
+    metric: CustomMetricDefinition,
+    state: MedcardUiState,
+    symptomsByDate: Map<LocalDate, List<SymptomLog>>,
+    nowMillis: Long
+): ChartBundle {
+    val list = state.filteredCustomMetricRecords(metric.uuid, nowMillis)
+    val pts = list.mapIndexed { idx, rec ->
+        val prev = list.getOrNull(idx - 1)
+        val deltaText = prev?.let { p ->
+            val d = rec.value - p.value
+            val sign = if (d > 0f) "+" else if (d < 0f) "−" else ""
+            val unitSuffix = if (metric.unit.isNotBlank()) "\u00A0${metric.unit}" else ""
+            "$sign${metric.formatAxis(abs(d))}$unitSuffix"
+        }
+        val date = epochMillisToLocalDateTime(rec.recordedAt).toLocalDate()
+        val daySymptoms = symptomsByDate[date].orEmpty()
+        ChartDataPoint(
+            id = rec.uuid,
+            timestampMillis = rec.recordedAt,
+            value = rec.value,
+            formattedValue = metric.formatValue(rec.value),
+            formattedDelta = deltaText,
+            deltaIsNegative = metric.isOutOfRange(rec.value),
+            symptomTags = daySymptoms.flatMap { it.tags }.distinct(),
+            symptomSeverity = daySymptoms.maxByOrNull { it.severity.ordinal }?.severity
+        )
+    }
+    val values = pts.map { it.value }
+    return ChartBundle(
+        points = pts,
+        unitSuffix = if (metric.unit.isNotBlank()) "\u00A0${metric.unit}" else "",
+        axisFormatter = metric::formatAxis,
+        normalRange = metric.effectiveNormalRange,
+        minLabel = values.minOrNull()?.let(metric::formatValue) ?: "—",
+        avgLabel = if (values.isNotEmpty()) metric.formatValue(values.average().toFloat()) else "—",
+        maxLabel = values.maxOrNull()?.let(metric::formatValue) ?: "—",
+        addButtonLabel = "Записать",
+        sheetType = VitalSheetType.WEIGHT
+    )
+}
+
 @Composable
 private fun StatTile(
     label: String,
@@ -1149,6 +1319,83 @@ private fun TimelineEntryCard(
                             text = buildString {
                                 append(if (entry.record.isSleeping) "Во сне" else "В покое")
                                 append(" · ${entry.record.durationSeconds}с (${entry.record.tapCount} вдох.)")
+                                if (!entry.record.note.isNullOrBlank()) {
+                                    append(" · ")
+                                    append(entry.record.note)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            is TimelineEntry.CustomMetric -> {
+                val outOfRange = (entry.metric.normalMin != null || entry.metric.normalMax != null) &&
+                    entry.metric.isOutOfRange(entry.record.value)
+                val badgeBg = if (outOfRange) {
+                    colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+                } else {
+                    colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+                }
+                val badgeFg = if (outOfRange) colors.terracotta else colors.primary
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = badgeFg,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = entry.metric.formatValue(entry.record.value),
+                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textPrimary
+                            )
+                            if (entry.metric.normalMin != null || entry.metric.normalMax != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                        .background(badgeBg)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (outOfRange) "Вне нормы" else "Норма",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = badgeFg
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = buildString {
+                                append(entry.metric.name)
                                 if (!entry.record.note.isNullOrBlank()) {
                                     append(" · ")
                                     append(entry.record.note)
