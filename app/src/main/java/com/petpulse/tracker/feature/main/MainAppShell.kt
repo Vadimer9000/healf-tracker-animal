@@ -109,8 +109,11 @@ import com.petpulse.tracker.feature.care.CareViewModel
 import com.petpulse.tracker.feature.care.sheets.AddFoodProfileSheet
 import com.petpulse.tracker.feature.care.sheets.AddPreventativeSheet
 import com.petpulse.tracker.feature.care.sheets.AddTreatmentSheet
+import com.petpulse.tracker.feature.care.sheets.EditEpisodeSheet
+import com.petpulse.tracker.feature.care.sheets.LinkVisitToEpisodeSheet
 import com.petpulse.tracker.feature.care.sheets.MedicationDetailSheet
 import com.petpulse.tracker.feature.care.sheets.PortionAdjustSheet
+import com.petpulse.tracker.feature.care.sheets.PreventativeDetailSheet
 import com.petpulse.tracker.feature.care.sheets.SkipReasonSheet
 import com.petpulse.tracker.feature.care.sheets.StartFoodTransitionSheet
 import com.petpulse.tracker.feature.clinics.ClinicsViewModel
@@ -119,9 +122,12 @@ import com.petpulse.tracker.feature.clinics.sheets.AddEditDoctorSheet
 import com.petpulse.tracker.feature.clinics.sheets.AddEditVisitSheet
 import com.petpulse.tracker.feature.clinics.sheets.CityPickerSheet
 import com.petpulse.tracker.feature.clinics.sheets.PdfExportSheet
+import com.petpulse.tracker.feature.clinics.sheets.VisitDetailSheet
+import com.petpulse.tracker.feature.medcard.MedcardMode
 import com.petpulse.tracker.feature.medcard.MedcardScreen
 import com.petpulse.tracker.feature.medcard.MedcardViewModel
 import com.petpulse.tracker.feature.medcard.TimelineEntry
+import com.petpulse.tracker.feature.medcard.openPdfWithFileProvider
 import com.petpulse.tracker.feature.pet.PetProfileScreen
 import com.petpulse.tracker.feature.pet.VetEmergencyCardSheet
 import com.petpulse.tracker.feature.pet.wizard.AddEditPetSheet
@@ -184,6 +190,13 @@ fun MainAppShell(
     var editingMedicationSchedule by remember { mutableStateOf<MedicationSchedule?>(null) }
     var detailMedicationUuid by remember { mutableStateOf<String?>(null) }
     var episodePendingComplete by remember { mutableStateOf<TreatmentEpisode?>(null) }
+    var episodePendingEdit by remember { mutableStateOf<TreatmentEpisode?>(null) }
+    var episodePendingLinkVisit by remember { mutableStateOf<TreatmentEpisode?>(null) }
+    var episodePendingDelete by remember { mutableStateOf<TreatmentEpisode?>(null) }
+    var detailPreventativeUuid by remember { mutableStateOf<String?>(null) }
+    var detailVisitUuid by remember { mutableStateOf<String?>(null) }
+    var detailVisitPet by remember { mutableStateOf<Pet?>(null) }
+    var visitPendingDelete by remember { mutableStateOf<VetVisit?>(null) }
     var schedulePendingDelete by remember { mutableStateOf<MedicationSchedule?>(null) }
     var schedulePendingComplete by remember { mutableStateOf<MedicationSchedule?>(null) }
     var schedulePendingSplit by remember { mutableStateOf<Pair<MedicationSchedule, List<String>>?>(null) }
@@ -253,6 +266,12 @@ fun MainAppShell(
         showTreatmentSheet ||
         detailMedicationUuid != null ||
         episodePendingComplete != null ||
+        episodePendingEdit != null ||
+        episodePendingLinkVisit != null ||
+        episodePendingDelete != null ||
+        detailPreventativeUuid != null ||
+        detailVisitUuid != null ||
+        visitPendingDelete != null ||
         schedulePendingDelete != null ||
         schedulePendingComplete != null ||
         schedulePendingSplit != null ||
@@ -411,14 +430,18 @@ fun MainAppShell(
                         onOpenVitalSheet = { sheetType, pet -> openVitalForPet(sheetType, pet) },
                         onOpenCareModule = { module, pet ->
                             viewModel.selectPet(pet.uuid)
-                            val targetSegment = when (module) {
-                                PetModule.MEDICATIONS -> CareSegment.TREATMENT
-                                PetModule.FOOD -> CareSegment.FOOD
-                                PetModule.VET_VISITS -> CareSegment.CLINICS
-                                else -> CareSegment.PREVENTATIVES
+                            if (module == PetModule.VET_VISITS) {
+                                medcardViewModel.setMode(MedcardMode.VISITS)
+                                viewModel.selectTab(DockTab.MEDCARD)
+                            } else {
+                                val targetSegment = when (module) {
+                                    PetModule.MEDICATIONS -> CareSegment.TREATMENT
+                                    PetModule.FOOD -> CareSegment.FOOD
+                                    else -> CareSegment.PREVENTATIVES
+                                }
+                                careViewModel.selectSegment(targetSegment)
+                                viewModel.selectTab(DockTab.CARE)
                             }
-                            careViewModel.selectSegment(targetSegment)
-                            viewModel.selectTab(DockTab.CARE)
                         },
                         onAddCustomMetricClick = { pet, editing ->
                             customMetricTargetPet = pet
@@ -448,6 +471,14 @@ fun MainAppShell(
                             editingVisit = visit
                             showVisitSheet = true
                         },
+                        onOpenVisitDetail = { pet, visit ->
+                            detailVisitPet = pet
+                            detailVisitUuid = visit.uuid
+                        },
+                        onOpenEpisodeInCare = { _ ->
+                            careViewModel.selectSegment(CareSegment.TREATMENT)
+                            viewModel.selectTab(DockTab.CARE)
+                        },
                         onExportPdfClick = { pet -> pdfExportPet = pet },
                         onOpenAiAnalysis = { pet ->
                             aiTargetPet = pet
@@ -471,7 +502,6 @@ fun MainAppShell(
                     DockTab.CARE -> CareScreen(
                         toastState = toastState,
                         onAddPetClick = openAddWizard,
-                        onViewPhoto = { path -> viewingPhotoPath = path },
                         onOpenAddTreatment = { epUuid ->
                             editingMedicationSchedule = null
                             preselectedEpisodeUuid = epUuid
@@ -483,29 +513,24 @@ fun MainAppShell(
                         onRequestCompleteEpisode = { ep ->
                             episodePendingComplete = ep
                         },
-                        onRequestDeleteSchedule = { sched ->
-                            schedulePendingDelete = sched
+                        onRequestEditEpisode = { ep ->
+                            episodePendingEdit = ep
                         },
-                        onRequestDeletePreventative = { record ->
-                            preventativePendingDelete = record
+                        onRequestLinkVisitToEpisode = { ep ->
+                            episodePendingLinkVisit = ep
+                        },
+                        onRequestDeleteEpisode = { ep ->
+                            episodePendingDelete = ep
+                        },
+                        onOpenPreventativeDetail = { record ->
+                            detailPreventativeUuid = record.uuid
                         },
                         onRequestDeleteFood = { food ->
                             foodPendingDelete = food
                         },
-                        onRequestDeleteClinic = { clinic ->
-                            clinicPendingDelete = clinic
-                        },
-                        onRequestDeleteDoctor = { doctor ->
-                            doctorPendingDelete = doctor
-                        },
                         onOpenAddPreventative = { prevType ->
                             editingPreventative = null
                             initialPreventativeType = prevType
-                            showPreventativeSheet = true
-                        },
-                        onEditPreventative = { record ->
-                            initialPreventativeType = record.type
-                            editingPreventative = record
                             showPreventativeSheet = true
                         },
                         onOpenAddFood = { profile ->
@@ -516,17 +541,6 @@ fun MainAppShell(
                         onRequestAdjustDayPortion = { profile, epochDay, existingGrams, existingFraction ->
                             dayPendingPortion = Triple(profile, epochDay, existingGrams to existingFraction)
                         },
-                        onOpenAddClinic = { clinic ->
-                            editingClinic = clinic
-                            showClinicSheet = true
-                        },
-                        onOpenAddDoctor = { doctor, clinicUuid ->
-                            editingDoctor = doctor
-                            preselectedDoctorClinicUuid = clinicUuid
-                            showDoctorSheet = true
-                        },
-                        onOpenCityPicker = { showCityPickerSheet = true },
-                        clinicsViewModel = clinicsViewModel,
                         viewModel = careViewModel
                     )
                 }
@@ -1060,11 +1074,7 @@ fun MainAppShell(
                 }
             )
 
-            // Full-screen symptom/vaccine sticker photo viewer with pinch-to-zoom & swipe-down dismiss
-            PhotoViewerSheet(
-                photoPath = viewingPhotoPath,
-                onDismiss = { viewingPhotoPath = null }
-            )
+            // Full-screen photo viewer is rendered at the very end of MainAppShell so it always overlays detail sheets
 
             // Custom metric definition & record sheets (rendered after AddEditPetSheet so it overlays it)
             AddEditCustomMetricSheet(
@@ -1539,6 +1549,7 @@ fun MainAppShell(
                 editingVisit = editingVisit,
                 clinics = clinicsState.clinics,
                 doctors = clinicsState.doctors,
+                allVisits = clinicsState.visits,
                 episodes = careState.activeEpisodes,
                 onDismiss = { showVisitSheet = false },
                 onSave = { request ->
@@ -1546,6 +1557,133 @@ fun MainAppShell(
                         showVisitSheet = false
                         editingVisit = null
                         toastState.show("Приём сохранён")
+                    }
+                }
+            )
+
+            // Detail sheets (opened by tapping cards in Care & Medcard)
+            val detailPreventative = detailPreventativeUuid?.let { id ->
+                careState.preventatives.firstOrNull { it.uuid == id }
+            }
+            PreventativeDetailSheet(
+                visible = detailPreventative != null,
+                record = detailPreventative,
+                onDismiss = { detailPreventativeUuid = null },
+                onEditClick = { record ->
+                    detailPreventativeUuid = null
+                    initialPreventativeType = record.type
+                    editingPreventative = record
+                    showPreventativeSheet = true
+                },
+                onRepeatClick = { record ->
+                    detailPreventativeUuid = null
+                    editingPreventative = null
+                    initialPreventativeType = record.type
+                    showPreventativeSheet = true
+                },
+                onDeleteClick = { record ->
+                    detailPreventativeUuid = null
+                    preventativePendingDelete = record
+                },
+                onViewPhoto = { path -> viewingPhotoPath = path }
+            )
+
+            EditEpisodeSheet(
+                visible = episodePendingEdit != null,
+                episode = episodePendingEdit,
+                onDismiss = { episodePendingEdit = null },
+                onSave = { updated ->
+                    careViewModel.updateEpisode(updated) {
+                        episodePendingEdit = null
+                        toastState.show("Эпизод обновлён")
+                    }
+                }
+            )
+
+            LinkVisitToEpisodeSheet(
+                visible = episodePendingLinkVisit != null,
+                episode = episodePendingLinkVisit,
+                visits = careState.visits,
+                clinicsById = clinicsState.clinicsById,
+                onDismiss = { episodePendingLinkVisit = null },
+                onToggleLink = { visit, link ->
+                    val epId = episodePendingLinkVisit?.uuid ?: return@LinkVisitToEpisodeSheet
+                    careViewModel.setVisitEpisodeLink(visit, if (link) epId else null) {
+                        toastState.show(if (link) "Приём привязан" else "Привязка снята")
+                    }
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = episodePendingDelete != null,
+                title = "Удалить эпизод?",
+                message = episodePendingDelete?.let {
+                    "Эпизод «${it.title}» будет удалён. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { episodePendingDelete = null },
+                onConfirm = {
+                    val target = episodePendingDelete ?: return@ConfirmActionSheet
+                    episodePendingDelete = null
+                    careViewModel.deleteEpisode(target.uuid) {
+                        toastState.show("Эпизод удалён")
+                    }
+                }
+            )
+
+            val resolvedDetailVisit = detailVisitUuid?.let { id ->
+                clinicsState.visits.firstOrNull { it.uuid == id }
+            }
+            val resolvedDetailVisitPet = detailVisitPet ?: state.activePet
+            val resolvedLinkedEpisode = resolvedDetailVisit?.episodeUuid?.let { epId ->
+                careState.activeEpisodes.firstOrNull { it.uuid == epId }
+                    ?: careState.archivedEpisodes.firstOrNull { it.uuid == epId }
+            }
+            VisitDetailSheet(
+                visible = resolvedDetailVisit != null,
+                visit = resolvedDetailVisit,
+                pet = resolvedDetailVisitPet,
+                clinicsById = clinicsState.clinicsById,
+                doctorsById = clinicsState.doctorsById,
+                linkedEpisode = resolvedLinkedEpisode,
+                onDismiss = { detailVisitUuid = null },
+                onEditClick = { visit ->
+                    detailVisitUuid = null
+                    visitTargetPet = resolvedDetailVisitPet
+                    editingVisit = visit
+                    showVisitSheet = true
+                },
+                onDeleteClick = { visit ->
+                    detailVisitUuid = null
+                    visitPendingDelete = visit
+                },
+                onPhotoClick = { path -> viewingPhotoPath = path },
+                onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
+                onOpenEpisode = { _ ->
+                    detailVisitUuid = null
+                    careViewModel.selectSegment(CareSegment.TREATMENT)
+                    viewModel.selectTab(DockTab.CARE)
+                }
+            )
+
+            ConfirmActionSheet(
+                visible = visitPendingDelete != null,
+                title = "Удалить приём?",
+                message = visitPendingDelete?.let {
+                    "Запись «${it.reason}» будет удалена из медкарты. Точно удалить?"
+                }.orEmpty(),
+                confirmText = "Удалить",
+                onDismiss = { visitPendingDelete = null },
+                onConfirm = {
+                    val target = visitPendingDelete ?: return@ConfirmActionSheet
+                    visitPendingDelete = null
+                    clinicsViewModel.deleteVisit(target.uuid) {
+                        toastState.show(
+                            text = "Приём удалён",
+                            actionLabel = "Отменить",
+                            durationMillis = 5000L,
+                            onAction = { clinicsViewModel.restoreVisit(target.uuid) }
+                        )
                     }
                 }
             )
@@ -1704,6 +1842,12 @@ fun MainAppShell(
                 onDismiss = { showAiSheet = false },
                 onOpenAccount = { showAccountSheet = true },
                 onShowToast = { msg -> toastState.show(msg) }
+            )
+
+            // Full-screen photo viewer rendered last so it overlays PreventativeDetailSheet & VisitDetailSheet
+            PhotoViewerSheet(
+                photoPath = viewingPhotoPath,
+                onDismiss = { viewingPhotoPath = null }
             )
         }
     }

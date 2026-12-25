@@ -276,9 +276,10 @@ object VetReportPdfGenerator {
             writer.drawMutedLine("За выбранный период визиты не записаны.")
         } else {
             periodVisits.take(20).forEach { visit ->
-                val clinicName = visit.clinicUuid?.let { input.clinicsById[it]?.name }
-                val doctorName = visit.doctorUuid?.let { input.doctorsById[it]?.fullName }
-                val place = listOfNotNull(clinicName, doctorName).joinToString(" · ")
+                val clinicName = com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper.resolveVisitClinicName(visit, input.clinicsById)
+                val resolvedDoctor = com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper.resolveVisitDoctor(visit, input.doctorsById)
+                val doctorDisplay = listOfNotNull(resolvedDoctor.fullName, resolvedDoctor.schedule?.let { "($it)" }).joinToString(" ").takeIf { it.isNotBlank() }
+                val place = listOfNotNull(clinicName, doctorDisplay).joinToString(" · ")
                 val visitHeader = buildString {
                     append("• ")
                     append(formatDateTime(visit.visitedAt))

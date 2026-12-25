@@ -233,23 +233,25 @@ fun SymmetricBottomDock(
             }
         }
 
-        // Floating glass capsule dock (high opacity so scrolled text beneath stays clean)
+        // Floating capsule dock with high opacity so scrolled timeline text never bleeds through
         val dockShape = RoundedCornerShape(PetPulseRadii.Pill)
+        val dockTint = colors.glassSurfaceFallback.copy(alpha = if (colors.isDark) 0.96f else 0.97f)
         GlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(68.dp)
                 .shadow(
-                    elevation = 14.dp,
+                    elevation = 16.dp,
                     shape = dockShape,
                     ambientColor = colors.dockShadow,
                     spotColor = colors.dockShadow
                 ),
             shape = dockShape,
-            tintColor = colors.glassSurfaceFallback.copy(alpha = if (colors.isDark) 0.98f else 0.97f),
-            borderColor = colors.glassBorder.copy(alpha = if (colors.isDark) 0.14f else 0.12f),
+            hazeState = null,
+            tintColor = dockTint,
+            borderColor = colors.glassBorder.copy(alpha = if (colors.isDark) 0.16f else 0.14f),
             borderWidth = 1.dp,
-            blurRadius = 28.dp
+            blurRadius = 0.dp
         ) {
             Row(
                 modifier = Modifier

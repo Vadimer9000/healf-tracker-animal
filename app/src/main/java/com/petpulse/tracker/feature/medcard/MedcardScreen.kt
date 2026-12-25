@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +61,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -72,15 +80,20 @@ import com.petpulse.tracker.core.designsystem.GlassSurface
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.care.CareFormatting
+import com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper
 import com.petpulse.tracker.core.domain.vitals.BreathingCounterLogic
 import com.petpulse.tracker.core.domain.vitals.TemperatureAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
 import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.EpisodeStatus
+import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.SpeciesPreset
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
+import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
@@ -121,6 +134,8 @@ fun MedcardScreen(
     onOpenVitalSheet: (VitalSheetType, Pet) -> Unit,
     onViewPhoto: (String) -> Unit,
     onOpenAddVisit: (Pet, VetVisit?) -> Unit = { _, _ -> },
+    onOpenVisitDetail: (Pet, VetVisit) -> Unit = { _, _ -> },
+    onOpenEpisodeInCare: (TreatmentEpisode) -> Unit = {},
     onExportPdfClick: (Pet) -> Unit = {},
     onOpenAiAnalysis: (Pet) -> Unit = {},
     onOpenManageModules: (Pet) -> Unit = {},
@@ -267,10 +282,12 @@ fun MedcardScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header: title + compact AI, PDF & Configure modules actions (no duplicate pet switcher)
+                // Header: fixed min height matching CareScreen so pet switcher chips never jump
                 item {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -756,13 +773,31 @@ fun MedcardScreen(
                         }
                     }
                 } else if (effectiveMode == MedcardMode.TIMELINE) {
-                    // TIMELINE MODE — unified chip style synced with active modules & records
+                    // TIMELINE MODE — unified chip style with soft right-edge fade gradient
                     if (state.enabledTimelineFilters.size > 1) {
                         item {
+                            val filterScrollState = rememberScrollState()
+                            val showRightFade = filterScrollState.canScrollForward
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        if (showRightFade) {
+                                            val fadeWidth = 42.dp.toPx()
+                                            drawRect(
+                                                brush = Brush.horizontalGradient(
+                                                    colors = listOf(Color.Black, Color.Transparent),
+                                                    startX = size.width - fadeWidth,
+                                                    endX = size.width
+                                                ),
+                                                blendMode = BlendMode.DstIn
+                                            )
+                                        }
+                                    }
+                                    .horizontalScroll(filterScrollState)
+                                    .padding(end = 24.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 state.enabledTimelineFilters.forEach { filter ->
@@ -825,15 +860,20 @@ fun MedcardScreen(
                                     entry = entry,
                                     pet = activePet,
                                     preset = preset,
-                                    showDateInMeta = false,
-                                    clampPrescription = true,
                                     clinicsById = state.clinicsById,
                                     doctorsById = state.doctorsById,
+                                    episodeSchedules = if (entry is TimelineEntry.Episode) state.schedulesForEpisode(entry.episode.uuid) else emptyList(),
                                     onPhotoClick = onViewPhoto,
-                                    onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
-                                    onEditVisit = { visit -> onOpenAddVisit(activePet, visit) },
                                     onCardClick = {
                                         when (entry) {
+                                            is TimelineEntry.Visit -> {
+                                                haptics.tick()
+                                                onOpenVisitDetail(activePet, entry.visit)
+                                            }
+                                            is TimelineEntry.Episode -> {
+                                                haptics.tick()
+                                                onOpenEpisodeInCare(entry.episode)
+                                            }
                                             is TimelineEntry.Weight,
                                             is TimelineEntry.Temperature,
                                             is TimelineEntry.Breathing,
@@ -842,10 +882,11 @@ fun MedcardScreen(
                                                 haptics.tick()
                                                 onRequestEntryAction(entry)
                                             }
-                                            is TimelineEntry.Visit,
-                                            is TimelineEntry.Episode,
                                             is TimelineEntry.Preventative,
-                                            is TimelineEntry.Food -> Unit
+                                            is TimelineEntry.Food -> {
+                                                haptics.tick()
+                                                onRequestEntryAction(entry)
+                                            }
                                         }
                                     },
                                     onLongPress = {
@@ -857,13 +898,13 @@ fun MedcardScreen(
                         }
                     }
                 } else {
-                    // VISITS MODE — full list & search by reason, diagnosis, clinic, doctor, prescription
+                    // VISITS MODE — compact cards, search without redundant outer label, tonal + button
                     item {
                         GlassInputField(
                             value = state.visitSearchQuery,
                             onValueChange = viewModel::setVisitSearchQuery,
-                            label = "Поиск по приёмам",
-                            placeholder = "Причина, диагноз, клиника, врач…",
+                            label = "",
+                            placeholder = "Поиск: причина, диагноз, клиника, врач…",
                             trailingContent = {
                                 if (state.visitSearchQuery.isNotEmpty()) {
                                     Box(
@@ -895,9 +936,11 @@ fun MedcardScreen(
                     }
 
                     item {
-                        GlassPrimaryButton(
+                        GlassSecondaryButton(
                             text = "Новый приём",
                             leadingIcon = Icons.Rounded.Add,
+                            tintColor = colors.primary,
+                            height = 42.dp,
                             onClick = {
                                 haptics.tick()
                                 onOpenAddVisit(activePet, null)
@@ -957,22 +1000,19 @@ fun MedcardScreen(
                         }
                     } else {
                         items(visitsList, key = { "visit_${it.uuid}" }) { visit ->
-                            val visitEntry = TimelineEntry.Visit(visit)
-                            TimelineEntryCard(
-                                entry = visitEntry,
-                                pet = activePet,
-                                preset = preset,
-                                showDateInMeta = true,
-                                clampPrescription = false,
+                            val linkedEpisode = visit.episodeUuid?.let { state.episodesById[it] }
+                            CompactVisitCard(
+                                visit = visit,
                                 clinicsById = state.clinicsById,
                                 doctorsById = state.doctorsById,
-                                onPhotoClick = onViewPhoto,
-                                onOpenPdf = { path -> openPdfWithFileProvider(context, path, toastState) },
-                                onEditVisit = { onOpenAddVisit(activePet, visit) },
-                                onCardClick = { onOpenAddVisit(activePet, visit) },
-                                onLongPress = {
-                                    haptics.heavyAction()
-                                    onRequestEntryAction(visitEntry)
+                                linkedEpisode = linkedEpisode,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenVisitDetail(activePet, visit)
+                                },
+                                onEpisodeClick = { ep ->
+                                    haptics.tick()
+                                    onOpenEpisodeInCare(ep)
                                 }
                             )
                         }
@@ -1240,13 +1280,10 @@ private fun TimelineEntryCard(
     entry: TimelineEntry,
     pet: Pet,
     preset: SpeciesPreset,
-    showDateInMeta: Boolean,
-    clampPrescription: Boolean,
     clinicsById: Map<String, VetClinic> = emptyMap(),
     doctorsById: Map<String, VetDoctor> = emptyMap(),
+    episodeSchedules: List<MedicationSchedule> = emptyList(),
     onPhotoClick: (String) -> Unit,
-    onOpenPdf: (String) -> Unit = {},
-    onEditVisit: (VetVisit) -> Unit = {},
     onCardClick: () -> Unit = {},
     onLongPress: () -> Unit
 ) {
@@ -1254,21 +1291,12 @@ private fun TimelineEntryCard(
     val timeText = remember(entry.recordedAt) {
         formatTimeRu(epochMillisToLocalDateTime(entry.recordedAt).toLocalTime())
     }
-    var prescriptionExpanded by remember(entry.uuid) { mutableStateOf(false) }
-
-    val handleClick: () -> Unit = {
-        if (entry is TimelineEntry.Visit && clampPrescription && !entry.visit.prescriptionSummary.isNullOrBlank()) {
-            prescriptionExpanded = !prescriptionExpanded
-        } else {
-            onCardClick()
-        }
-    }
 
     GlassSurface(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = handleClick,
+                onClick = onCardClick,
                 onLongClick = onLongPress
             ),
         cornerRadius = PetPulseRadii.Card
@@ -1621,6 +1649,12 @@ private fun TimelineEntryCard(
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary
                         )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.textSecondary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
 
                     if (entry.log.tags.isNotEmpty()) {
@@ -1676,6 +1710,21 @@ private fun TimelineEntryCard(
             }
 
             is TimelineEntry.Episode -> {
+                val medCount = episodeSchedules.size
+                val uniqueTimes = remember(episodeSchedules) {
+                    episodeSchedules
+                        .flatMap { it.timesOfDayMinutes }
+                        .distinct()
+                        .sorted()
+                        .take(3)
+                        .joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
+                }
+                val episodeMeta = remember(medCount, uniqueTimes) {
+                    buildList {
+                        if (medCount > 0) add(CareFormatting.pluralMedications(medCount))
+                        if (uniqueTimes.isNotBlank()) add(uniqueTimes)
+                    }.joinToString(" · ")
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1697,32 +1746,56 @@ private fun TimelineEntryCard(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = entry.episode.title,
+                            text = CareFormatting.withNbspUnits(entry.episode.title),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (episodeMeta.isNotBlank()) {
+                            Text(
+                                text = episodeMeta,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(
+                                    if (entry.episode.status == EpisodeStatus.ACTIVE)
+                                        colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                                    else colors.secondarySurface
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = entry.episode.status.labelRu,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (entry.episode.status == EpisodeStatus.ACTIVE) colors.primary else colors.textSecondary
+                            )
+                        }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
-                            text = buildString {
-                                append("Курс лечения · ${entry.episode.status.labelRu}")
-                                if (!entry.episode.diagnosisNote.isNullOrBlank()) {
-                                    append(" · ${entry.episode.diagnosisNote}")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.textSecondary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.textSecondary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = colors.textSecondary
-                    )
                 }
             }
 
@@ -1751,22 +1824,21 @@ private fun TimelineEntryCard(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = entry.record.title,
+                            text = CareFormatting.withNbspUnits(entry.record.title),
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val prevMeta = listOfNotNull(
+                            entry.record.type.labelRu,
+                            entry.record.batchNumber?.takeIf { it.isNotBlank() }?.let { "№${CareFormatting.NBSP}${it.removePrefix("№").trim()}" }
+                        ).joinToString(" · ")
                         Text(
-                            text = buildString {
-                                append(entry.record.type.labelRu)
-                                if (!entry.record.brandOrVaccine.isNullOrBlank()) {
-                                    append(" · ${entry.record.brandOrVaccine}")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = prevMeta,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1774,6 +1846,12 @@ private fun TimelineEntryCard(
                         text = timeText,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -1814,9 +1892,9 @@ private fun TimelineEntryCard(
                                 if (!entry.profile.flavorOrType.isNullOrBlank()) {
                                     append(" · ${entry.profile.flavorOrType}")
                                 }
-                                append(" · ${ChartAxisMath.formatClean(entry.profile.dailyAmount, 1)} ${entry.profile.amountUnit.symbolRu}/дн")
+                                append(" · ${ChartAxisMath.formatClean(entry.profile.dailyAmount, 1)}${CareFormatting.NBSP}${entry.profile.amountUnit.symbolRu}/дн")
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -1827,196 +1905,116 @@ private fun TimelineEntryCard(
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
                     )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
             is TimelineEntry.Visit -> {
                 val visit = entry.visit
-                val clinicName = visit.clinicUuid?.let { clinicsById[it]?.name }
-                val doctorName = visit.doctorUuid?.let { doctorsById[it]?.fullName }
-                val placeText = listOfNotNull(clinicName, doctorName).joinToString(" · ")
-                val photoAttachments = remember(visit.attachmentPaths) {
-                    visit.attachmentPaths.filterNot { it.endsWith(".pdf", ignoreCase = true) }
+                val clinicName = remember(visit, clinicsById) {
+                    DoctorSuggestionHelper.resolveVisitClinicName(visit, clinicsById)
                 }
-                val pdfAttachments = remember(visit.attachmentPaths) {
-                    visit.attachmentPaths.filter { it.endsWith(".pdf", ignoreCase = true) }
+                val photoCount = remember(visit.attachmentPaths) {
+                    visit.attachmentPaths.count { !it.endsWith(".pdf", ignoreCase = true) }
+                }
+                val chips = remember(visit.diagnosis, visit.costAmount, photoCount) {
+                    buildList {
+                        visit.diagnosis?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it.lines().first().take(36)) }
+                        visit.costAmount?.let { add("${formatThousandsRu(it)}${CareFormatting.NBSP}₽") }
+                        if (photoCount > 0) add(CareFormatting.pluralPhotos(photoCount))
+                    }
                 }
 
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(PetPulseRadii.Small))
-                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)),
-                            contentAlignment = Alignment.Center
+                        Icon(
+                            imageVector = Icons.Rounded.LocalHospital,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.LocalHospital,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = visit.reason,
+                                text = CareFormatting.withNbspUnits(visit.reason),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.textPrimary
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = buildString {
-                                    if (showDateInMeta) {
-                                        append(formatShortDateRu(epochMillisToLocalDateTime(visit.visitedAt).toLocalDate()))
-                                        append(", ")
-                                    }
-                                    append(timeText)
-                                    if (placeText.isNotEmpty()) {
-                                        append(" · ")
-                                        append(placeText)
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
+                                text = timeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = colors.textSecondary
                             )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Редактировать приём",
-                            tint = colors.textSecondary,
-                            modifier = Modifier
-                                .size(19.dp)
-                                .clickable { onEditVisit(visit) }
-                        )
-                    }
-
-                    if (!visit.diagnosis.isNullOrBlank()) {
-                        Text(
-                            text = "Диагноз: ${visit.diagnosis}",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = colors.textPrimary
-                        )
-                    }
-                    if (!visit.prescriptionSummary.isNullOrBlank()) {
-                        val shouldClamp = clampPrescription && !prescriptionExpanded
-                        Text(
-                            text = "Назначения: ${visit.prescriptionSummary}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            maxLines = if (shouldClamp) 3 else Int.MAX_VALUE,
-                            overflow = if (shouldClamp) TextOverflow.Ellipsis else TextOverflow.Clip
-                        )
-                        if (clampPrescription && visit.prescriptionSummary.length > 110) {
-                            Text(
-                                text = if (prescriptionExpanded) "Свернуть" else "Показать полностью",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.primary
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary.copy(alpha = 0.6f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-
-                    val metaBadges = buildList {
-                        visit.weightGramsAtVisit?.let { add("Вес: ${WeightFormatter.formatFromGrams(it, pet.weightUnit)}") }
-                        visit.tempCelsiusAtVisit?.let { add("t: ${ChartAxisMath.formatClean(it, 1)} °C") }
-                        visit.costAmount?.let { add("${formatThousandsRu(it)} ₽") }
-                    }
-                    if (metaBadges.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            metaBadges.forEach { badge ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                        .background(colors.secondarySurface)
-                                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        text = badge,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFeatureSettings = "tnum"
-                                        ),
-                                        color = colors.textPrimary
-                                    )
-                                }
-                            }
+                        if (!clinicName.isNullOrBlank()) {
+                            Text(
+                                text = clinicName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                    }
-
-                    if (photoAttachments.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            photoAttachments.forEach { path ->
-                                val file = remember(path) { File(path) }
-                                if (file.exists()) {
-                                    AsyncImage(
-                                        model = file,
-                                        contentDescription = "Фото приёма",
-                                        contentScale = ContentScale.Crop,
+                        if (chips.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                chips.forEach { badge ->
+                                    Box(
                                         modifier = Modifier
-                                            .size(58.dp)
-                                            .clip(RoundedCornerShape(PetPulseRadii.Small))
-                                            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Small))
-                                            .clickable { onPhotoClick(path) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (pdfAttachments.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            pdfAttachments.forEach { path ->
-                                val fileName = remember(path) { File(path).name.take(22) }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                        .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
-                                        .border(
-                                            1.dp,
-                                            colors.terracotta.copy(alpha = 0.4f),
-                                            RoundedCornerShape(PetPulseRadii.Pill)
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .background(colors.secondarySurface)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = badge,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        .clickable { onOpenPdf(path) }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PictureAsPdf,
-                                        contentDescription = null,
-                                        tint = colors.terracotta,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = fileName,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.terracotta
-                                    )
+                                    }
                                 }
                             }
                         }
-                    }
-
-                    if (!visit.note.isNullOrBlank()) {
-                        Text(
-                            text = visit.note,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
-                        )
                     }
                 }
             }
@@ -2024,7 +2022,169 @@ private fun TimelineEntryCard(
     }
 }
 
-private fun openPdfWithFileProvider(
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompactVisitCard(
+    visit: VetVisit,
+    clinicsById: Map<String, VetClinic>,
+    doctorsById: Map<String, VetDoctor>,
+    linkedEpisode: TreatmentEpisode?,
+    onClick: () -> Unit,
+    onEpisodeClick: (TreatmentEpisode) -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    val dt = remember(visit.visitedAt) { epochMillisToLocalDateTime(visit.visitedAt) }
+    val dateText = remember(dt) { formatShortDateRu(dt.toLocalDate()) }
+    val timeText = remember(dt) { formatTimeRu(dt.toLocalTime()) }
+    val clinicName = remember(visit, clinicsById) {
+        DoctorSuggestionHelper.resolveVisitClinicName(visit, clinicsById)
+    }
+    val doctorInfo = remember(visit, doctorsById) {
+        DoctorSuggestionHelper.resolveVisitDoctor(visit, doctorsById)
+    }
+    val subtitleText = remember(dateText, clinicName) {
+        listOfNotNull(dateText, clinicName).joinToString(" · ")
+    }
+    val doctorLine = remember(doctorInfo.shortName, doctorInfo.schedule) {
+        listOfNotNull(doctorInfo.shortName, doctorInfo.schedule?.take(28)).joinToString(" · ")
+    }
+    val photoCount = remember(visit.attachmentPaths) {
+        visit.attachmentPaths.count { !it.endsWith(".pdf", ignoreCase = true) }
+    }
+    val pdfCount = remember(visit.attachmentPaths) {
+        visit.attachmentPaths.count { it.endsWith(".pdf", ignoreCase = true) }
+    }
+
+    GlassSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        cornerRadius = PetPulseRadii.Card
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = CareFormatting.withNbspUnits(visit.reason),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary.copy(alpha = 0.6f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (doctorLine.isNotBlank()) {
+                Text(
+                    text = doctorLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (visit.costAmount != null || photoCount > 0 || pdfCount > 0 || linkedEpisode != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    visit.costAmount?.let {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.secondarySurface)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "${formatThousandsRu(it)}${CareFormatting.NBSP}₽",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                    if (photoCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.secondarySurface)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = CareFormatting.pluralPhotos(photoCount),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    if (pdfCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.secondarySurface)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "${pdfCount}${CareFormatting.NBSP}PDF",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    if (linkedEpisode != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.11f))
+                                .clickable { onEpisodeClick(linkedEpisode) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = linkedEpisode.title,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun openPdfWithFileProvider(
     context: Context,
     path: String,
     toastState: GlassToastState

@@ -8,12 +8,14 @@ import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.database.CustomMetricRepository
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.VitalsRepository
+import com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper
 import com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightAnalysisResult
 import com.petpulse.tracker.core.model.BreathingRecord
 import com.petpulse.tracker.core.model.CustomMetricDefinition
 import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.FoodProfile
+import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PetSpecies
@@ -158,6 +160,7 @@ data class MedcardUiState(
     val customMetrics: List<CustomMetricDefinition> = emptyList(),
     val customMetricRecords: List<CustomMetricRecord> = emptyList(),
     val treatmentEpisodes: List<TreatmentEpisode> = emptyList(),
+    val medicationSchedules: List<MedicationSchedule> = emptyList(),
     val preventatives: List<PreventativeRecord> = emptyList(),
     val foodProfiles: List<FoodProfile> = emptyList(),
     val visits: List<VetVisit> = emptyList(),
@@ -165,6 +168,11 @@ data class MedcardUiState(
     val doctorsById: Map<String, VetDoctor> = emptyMap(),
     val weightAnalysis: WeightAnalysisResult? = null
 ) {
+    val episodesById: Map<String, TreatmentEpisode>
+        get() = treatmentEpisodes.associateBy { it.uuid }
+
+    fun schedulesForEpisode(episodeUuid: String): List<MedicationSchedule> =
+        medicationSchedules.filter { it.episodeUuid == episodeUuid }
     private val modules: Set<PetModule>
         get() = activePet?.enabledModules ?: PetModule.entries.toSet()
 
@@ -272,8 +280,8 @@ data class MedcardUiState(
             val q = visitSearchQuery.trim().lowercase()
             if (q.isEmpty()) return visits
             return visits.filter { visit ->
-                val clinic = visit.clinicUuid?.let { clinicsById[it]?.name }.orEmpty()
-                val doctor = visit.doctorUuid?.let { doctorsById[it]?.fullName }.orEmpty()
+                val clinic = DoctorSuggestionHelper.resolveVisitClinicName(visit, clinicsById).orEmpty()
+                val doctor = DoctorSuggestionHelper.resolveVisitDoctor(visit, doctorsById).fullName.orEmpty()
                 visit.reason.lowercase().contains(q) ||
                     visit.diagnosis.orEmpty().lowercase().contains(q) ||
                     visit.prescriptionSummary.orEmpty().lowercase().contains(q) ||
@@ -379,6 +387,7 @@ class MedcardViewModel @Inject constructor(
 
     private data class AllClinicAndCareData(
         val episodes: List<TreatmentEpisode>,
+        val schedules: List<MedicationSchedule>,
         val preventatives: List<PreventativeRecord>,
         val foodProfiles: List<FoodProfile>,
         val visits: List<VetVisit>,
@@ -407,19 +416,30 @@ class MedcardViewModel @Inject constructor(
         AllVitals(w, t, b, s)
     }
 
+    private val carePartFlow = combine(
+        careRepository.observeAllEpisodes(),
+        careRepository.observeAllMedicationSchedules(),
+        careRepository.observeAllPreventatives(),
+        careRepository.observeAllFoodProfiles()
+    ) { e, s, p, f -> listOf(e, s, p, f) }
+
     private val clinicAndCareFlow = combine(
-        combine(
-            careRepository.observeAllEpisodes(),
-            careRepository.observeAllPreventatives(),
-            careRepository.observeAllFoodProfiles()
-        ) { e, p, f -> Triple(e, p, f) },
+        carePartFlow,
         combine(
             clinicRepository.observeAllVisits(),
             clinicRepository.observeClinics(),
             clinicRepository.observeDoctors()
         ) { v, c, d -> Triple(v, c, d) }
-    ) { (episodes, preventatives, foods), (visits, clinics, doctors) ->
-        AllClinicAndCareData(episodes, preventatives, foods, visits, clinics, doctors)
+    ) { careList, (visits, clinics, doctors) ->
+        @Suppress("UNCHECKED_CAST")
+        val episodes = careList[0] as List<TreatmentEpisode>
+        @Suppress("UNCHECKED_CAST")
+        val schedules = careList[1] as List<MedicationSchedule>
+        @Suppress("UNCHECKED_CAST")
+        val preventatives = careList[2] as List<PreventativeRecord>
+        @Suppress("UNCHECKED_CAST")
+        val foods = careList[3] as List<FoodProfile>
+        AllClinicAndCareData(episodes, schedules, preventatives, foods, visits, clinics, doctors)
     }
 
     private val customMetricsFlow = combine(
@@ -448,6 +468,7 @@ class MedcardViewModel @Inject constructor(
         val petCustomDefs = if (petUuid != null) customData.definitions.filter { it.petUuid == petUuid } else emptyList()
         val petCustomRecs = if (petUuid != null) customData.records.filter { it.petUuid == petUuid } else emptyList()
         val petEpisodes = if (petUuid != null) clinicData.episodes.filter { it.petUuid == petUuid } else emptyList()
+        val petSchedules = if (petUuid != null) clinicData.schedules.filter { it.petUuid == petUuid } else emptyList()
         val petPreventatives = if (petUuid != null) clinicData.preventatives.filter { it.petUuid == petUuid } else emptyList()
         val petFoods = if (petUuid != null) clinicData.foodProfiles.filter { it.petUuid == petUuid } else emptyList()
         val petVisits = if (petUuid != null) clinicData.visits.filter { it.petUuid == petUuid } else emptyList()
@@ -478,6 +499,7 @@ class MedcardViewModel @Inject constructor(
             customMetrics = petCustomDefs,
             customMetricRecords = petCustomRecs,
             treatmentEpisodes = petEpisodes,
+            medicationSchedules = petSchedules,
             preventatives = petPreventatives,
             foodProfiles = petFoods,
             visits = petVisits,

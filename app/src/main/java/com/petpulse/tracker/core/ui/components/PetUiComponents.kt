@@ -206,12 +206,14 @@ fun GlassInputField(
 ) {
     val colors = PetPulseTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (isError) colors.terracotta else colors.textSecondary
-        )
-        Spacer(modifier = Modifier.height(6.dp))
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isError) colors.terracotta else colors.textSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

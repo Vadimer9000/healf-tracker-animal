@@ -139,6 +139,10 @@ class ClinicRepositoryImpl(
         val visitedAt = if (visit.visitedAt > 0L) visit.visitedAt else now
         val entity = visit.copy(
             uuid = resolvedUuid,
+            clinicName = visit.clinicName?.trim()?.takeIf { it.isNotEmpty() },
+            doctorName = visit.doctorName?.trim()?.takeIf { it.isNotEmpty() },
+            doctorSchedule = visit.doctorSchedule?.trim()?.takeIf { it.isNotEmpty() },
+            doctorPhone = visit.doctorPhone?.trim()?.takeIf { it.isNotEmpty() },
             reason = visit.reason.trim(),
             diagnosis = visit.diagnosis?.trim()?.takeIf { it.isNotEmpty() },
             prescriptionSummary = visit.prescriptionSummary?.trim()?.takeIf { it.isNotEmpty() },

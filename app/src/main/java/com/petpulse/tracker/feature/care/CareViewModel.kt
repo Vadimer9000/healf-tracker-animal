@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.CareRepository
+import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
@@ -23,6 +24,8 @@ import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.TaskActionLog
 import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.model.TreatmentEpisode
+import com.petpulse.tracker.core.model.VetClinic
+import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.feature.care.sheets.PreventativeSaveRequest
 import com.petpulse.tracker.feature.care.sheets.TreatmentSaveRequest
@@ -42,8 +45,25 @@ import javax.inject.Inject
 enum class CareSegment(val labelRu: String) {
     TREATMENT("Лечение"),
     PREVENTATIVES("Уход"),
-    FOOD("Корм"),
-    CLINICS("Врачи")
+    FOOD("Корм")
+}
+
+enum class PreventativeFilter(val labelRu: String) {
+    ALL("Все"),
+    VACCINATION("Прививки"),
+    DEWORMING("Глистогонка"),
+    FLEA_TICK("Блохи и клещи"),
+    OTHER("Другое");
+
+    fun matches(type: PreventativeType): Boolean = when (this) {
+        ALL -> true
+        VACCINATION -> type == PreventativeType.VACCINATION
+        DEWORMING -> type == PreventativeType.DEWORMING
+        FLEA_TICK -> type == PreventativeType.FLEA_TICK
+        OTHER -> type != PreventativeType.VACCINATION &&
+            type != PreventativeType.DEWORMING &&
+            type != PreventativeType.FLEA_TICK
+    }
 }
 
 @Immutable
@@ -55,6 +75,8 @@ data class CareUiState(
     val archivedEpisodes: List<TreatmentEpisode> = emptyList(),
     val schedules: List<MedicationSchedule> = emptyList(),
     val preventatives: List<PreventativeRecord> = emptyList(),
+    val visits: List<VetVisit> = emptyList(),
+    val clinicsById: Map<String, VetClinic> = emptyMap(),
     val currentFood: FoodProfile? = null,
     val activeTemporaryFood: FoodProfile? = null,
     val pausedMainFood: FoodProfile? = null,
@@ -82,6 +104,9 @@ data class CareUiState(
 
     fun todayTasksForSchedule(scheduleUuid: String): List<CareTaskItem> =
         todayMedicationTasks.filter { it.sourceUuid == scheduleUuid }
+
+    fun linkedVisitForEpisode(episodeUuid: String): VetVisit? =
+        visits.filter { it.episodeUuid == episodeUuid }.maxByOrNull { it.visitedAt }
 }
 
 @HiltViewModel
@@ -89,6 +114,7 @@ class CareViewModel @Inject constructor(
     petRepository: PetRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val careRepository: CareRepository,
+    private val clinicRepository: ClinicRepository,
     private val photoStorage: PetPhotoStorage
 ) : ViewModel() {
 
@@ -118,12 +144,18 @@ class CareViewModel @Inject constructor(
         AllCareData(first.first, first.second, first.third, second.first, second.second, second.third)
     }
 
+    private val clinicsAndVisitsFlow = combine(
+        clinicRepository.observeAllVisits(),
+        clinicRepository.observeClinics()
+    ) { visits, clinics -> visits to clinics }
+
     val uiState: StateFlow<CareUiState> = combine(
         petRepository.observeActivePets(),
         preferencesRepository.preferences,
         segmentFlow,
-        allCareFlow
-    ) { pets, prefs, segment, care ->
+        allCareFlow,
+        clinicsAndVisitsFlow
+    ) { pets, prefs, segment, care, (allVisits, allClinics) ->
         val activePet = prefs.lastSelectedPetUuid
             ?.let { id -> pets.firstOrNull { it.uuid == id } }
             ?: pets.firstOrNull()
@@ -133,6 +165,7 @@ class CareViewModel @Inject constructor(
         val petEpisodes = if (petUuid != null) care.episodes.filter { it.petUuid == petUuid } else emptyList()
         val petSchedules = if (petUuid != null) care.schedules.filter { it.petUuid == petUuid } else emptyList()
         val petPreventatives = if (petUuid != null) care.preventatives.filter { it.petUuid == petUuid } else emptyList()
+        val petVisits = if (petUuid != null) allVisits.filter { it.petUuid == petUuid } else emptyList()
         val petFoods = if (petUuid != null) care.foods.filter { it.petUuid == petUuid } else emptyList()
         val foodResolution = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay)
         val effectiveFood = foodResolution.effectiveFood
@@ -173,6 +206,8 @@ class CareViewModel @Inject constructor(
             archivedEpisodes = petEpisodes.filter { it.status != EpisodeStatus.ACTIVE },
             schedules = petSchedules,
             preventatives = petPreventatives,
+            visits = petVisits,
+            clinicsById = allClinics.associateBy { it.uuid },
             currentFood = effectiveFood,
             activeTemporaryFood = foodResolution.activeTemporaryFood,
             pausedMainFood = pausedMain,
@@ -352,6 +387,27 @@ class CareViewModel @Inject constructor(
     fun completeEpisode(episodeUuid: String, onDone: () -> Unit) {
         viewModelScope.launch {
             careRepository.completeEpisode(episodeUuid, EpisodeStatus.COMPLETED)
+            onDone()
+        }
+    }
+
+    fun updateEpisode(episode: TreatmentEpisode, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.saveEpisode(episode)
+            onDone()
+        }
+    }
+
+    fun deleteEpisode(episodeUuid: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            careRepository.softDeleteEpisode(episodeUuid)
+            onDone()
+        }
+    }
+
+    fun setVisitEpisodeLink(visit: VetVisit, episodeUuid: String?, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            clinicRepository.saveVisit(visit.copy(episodeUuid = episodeUuid))
             onDone()
         }
     }

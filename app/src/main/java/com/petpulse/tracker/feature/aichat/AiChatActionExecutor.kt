@@ -781,7 +781,14 @@ class AiChatActionExecutor @Inject constructor(
             timesOfDayMinutes = data.intList("timesOfDayMinutes").ifEmpty { existing?.timesOfDayMinutes ?: listOf(540) },
             intervalHours = data.int("intervalHours") ?: existing?.intervalHours,
             intervalDays = data.int("intervalDays") ?: existing?.intervalDays,
-            startDateEpochDay = data.long("startDateEpochDay") ?: existing?.startDateEpochDay ?: LocalDate.now().toEpochDay(),
+            startDateEpochDay = data.long("startDateEpochDay")
+                ?: existing?.startDateEpochDay
+                ?: data.str("episodeUuid")?.let { epId ->
+                    careRepository.observeAllEpisodes().first().firstOrNull { it.uuid == epId }?.startedAt?.let {
+                        java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
+                    }
+                }
+                ?: LocalDate.now().toEpochDay(),
             endDateEpochDay = data.long("endDateEpochDay") ?: existing?.endDateEpochDay,
             priority = data.str("priority")?.let { raw -> runCatching { ReminderPriority.valueOf(raw) }.getOrNull() }
                 ?: existing?.priority ?: ReminderPriority.REGULAR,
@@ -1062,6 +1069,10 @@ class AiChatActionExecutor @Inject constructor(
             episodeUuid = data.str("episodeUuid") ?: existing?.episodeUuid,
             clinicUuid = data.str("clinicUuid") ?: existing?.clinicUuid,
             doctorUuid = data.str("doctorUuid") ?: existing?.doctorUuid,
+            clinicName = data.str("clinicName") ?: existing?.clinicName,
+            doctorName = data.str("doctorName") ?: existing?.doctorName,
+            doctorSchedule = data.str("doctorSchedule") ?: existing?.doctorSchedule,
+            doctorPhone = data.str("doctorPhone") ?: existing?.doctorPhone,
             visitedAt = data.long("visitedAt") ?: existing?.visitedAt ?: now,
             reason = data.str("reason") ?: existing?.reason ?: "Осмотр",
             diagnosis = data.str("diagnosis") ?: existing?.diagnosis,

@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,11 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.TreatmentEpisode
 import com.petpulse.tracker.core.model.VetClinic
@@ -62,11 +67,11 @@ import com.petpulse.tracker.core.ui.components.WheelTimePickerSheet
 import com.petpulse.tracker.feature.clinics.VisitSaveRequest
 import com.petpulse.tracker.feature.vitals.DateTimeChipRow
 import com.petpulse.tracker.feature.vitals.epochMillisToLocalDateTime
+import com.petpulse.tracker.feature.vitals.formatShortDateRu
 import com.petpulse.tracker.feature.vitals.localDateTimeToEpochMillis
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,12 +82,16 @@ fun AddEditVisitSheet(
     editingVisit: VetVisit?,
     clinics: List<VetClinic>,
     doctors: List<VetDoctor>,
+    allVisits: List<VetVisit> = emptyList(),
     episodes: List<TreatmentEpisode>,
     onDismiss: () -> Unit,
     onSave: (VisitSaveRequest) -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+
+    val clinicsById = remember(clinics) { clinics.associateBy { it.uuid } }
+    val doctorsById = remember(doctors) { doctors.associateBy { it.uuid } }
 
     val initialDateTime = remember(visible, editingVisit) {
         editingVisit?.let { epochMillisToLocalDateTime(it.visitedAt) } ?: LocalDateTime.now()
@@ -91,11 +100,30 @@ fun AddEditVisitSheet(
     var selectedTime by remember(visible, editingVisit) { mutableStateOf(initialDateTime.toLocalTime()) }
     var showCalendarOverlay by remember(visible) { mutableStateOf(false) }
     var showTimeOverlay by remember(visible) { mutableStateOf(false) }
-    var linkingExpanded by remember(visible, editingVisit) { mutableStateOf(false) }
     var detailsExpanded by remember(visible, editingVisit) { mutableStateOf(false) }
+    var episodeExpanded by remember(visible, editingVisit) { mutableStateOf(editingVisit?.episodeUuid != null) }
 
+    val resolvedInitialClinic = remember(visible, editingVisit, clinicsById) {
+        editingVisit?.let { DoctorSuggestionHelper.resolveVisitClinicName(it, clinicsById) }.orEmpty()
+    }
+    val resolvedInitialDoctor = remember(visible, editingVisit, doctorsById) {
+        editingVisit?.let { DoctorSuggestionHelper.resolveVisitDoctor(it, doctorsById) }
+    }
+
+    var clinicNameText by remember(visible, editingVisit) { mutableStateOf(resolvedInitialClinic) }
     var selectedClinicUuid by remember(visible, editingVisit) { mutableStateOf(editingVisit?.clinicUuid) }
+
+    var doctorNameText by remember(visible, editingVisit) {
+        mutableStateOf(resolvedInitialDoctor?.fullName.orEmpty())
+    }
     var selectedDoctorUuid by remember(visible, editingVisit) { mutableStateOf(editingVisit?.doctorUuid) }
+    var doctorScheduleText by remember(visible, editingVisit) {
+        mutableStateOf(resolvedInitialDoctor?.schedule.orEmpty())
+    }
+    var doctorPhoneText by remember(visible, editingVisit) {
+        mutableStateOf(resolvedInitialDoctor?.phone.orEmpty())
+    }
+
     var selectedEpisodeUuid by remember(visible, editingVisit) { mutableStateOf(editingVisit?.episodeUuid) }
 
     var reason by remember(visible, editingVisit) { mutableStateOf(editingVisit?.reason.orEmpty()) }
@@ -126,7 +154,12 @@ fun AddEditVisitSheet(
             }.orEmpty()
         )
     }
-    var note by remember(visible, editingVisit) { mutableStateOf(editingVisit?.note.orEmpty()) }
+    var note by remember(visible, editingVisit) {
+        val baseNote = editingVisit?.note.orEmpty().trim()
+        val extracted = resolvedInitialDoctor?.extractedComment.orEmpty().trim()
+        val combined = listOf(extracted, baseNote).filter { it.isNotEmpty() }.distinct().joinToString("\n")
+        mutableStateOf(combined)
+    }
 
     var keptAttachmentPaths by remember(visible, editingVisit) {
         mutableStateOf(editingVisit?.attachmentPaths.orEmpty())
@@ -150,9 +183,33 @@ fun AddEditVisitSheet(
         }
     }
 
-    val availableDoctors = remember(doctors, selectedClinicUuid) {
-        if (selectedClinicUuid == null) doctors
-        else doctors.filter { it.clinicUuid == null || it.clinicUuid == selectedClinicUuid }
+    val clinicSuggestions = remember(allVisits, clinics, pet?.uuid) {
+        DoctorSuggestionHelper.suggestClinics(
+            visits = allVisits,
+            clinics = clinics,
+            currentPetUuid = pet?.uuid
+        )
+    }
+
+    val filteredClinicSuggestions = remember(clinicSuggestions, clinicNameText) {
+        val q = DoctorSuggestionHelper.normalizeKey(clinicNameText)
+        if (q.isEmpty()) clinicSuggestions.take(10)
+        else {
+            val matching = clinicSuggestions.filter { DoctorSuggestionHelper.normalizeKey(it).contains(q) }
+            if (matching.size == 1 && DoctorSuggestionHelper.normalizeKey(matching.first()) == q) emptyList()
+            else matching.take(8)
+        }
+    }
+
+    val doctorSuggestions = remember(clinicNameText, selectedClinicUuid, allVisits, clinics, doctors, pet?.uuid) {
+        DoctorSuggestionHelper.suggestDoctors(
+            selectedClinicName = clinicNameText,
+            selectedClinicUuid = selectedClinicUuid,
+            visits = allVisits,
+            clinics = clinics,
+            doctors = doctors,
+            currentPetUuid = pet?.uuid
+        )
     }
 
     // Sibling overlays pattern: root Box holds GlassBottomSheet + sibling Calendar/Time pickers
@@ -162,7 +219,7 @@ fun AddEditVisitSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 580.dp)
+                    .heightIn(max = 620.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -203,110 +260,208 @@ fun AddEditVisitSheet(
                     placeholder = "Плановый осмотр, прививка, чихание..."
                 )
 
-                val hasLinkingOptions = clinics.isNotEmpty() || availableDoctors.isNotEmpty() || episodes.isNotEmpty()
-                if (hasLinkingOptions) {
-                    val linkedCount = listOf(selectedClinicUuid, selectedDoctorUuid, selectedEpisodeUuid).count { it != null }
-                    CollapsibleGlassSection(
-                        title = "Клиника, врач и курс",
-                        subtitle = buildList {
-                            clinics.firstOrNull { it.uuid == selectedClinicUuid }?.let { add(it.name) }
-                            doctors.firstOrNull { it.uuid == selectedDoctorUuid }?.let { add(it.fullName) }
-                            episodes.firstOrNull { it.uuid == selectedEpisodeUuid }?.let { add(it.title) }
-                        }.joinToString(" · ").ifBlank { "Необязательная привязка" },
-                        badgeText = if (linkedCount > 0) "$linkedCount" else null,
-                        expanded = linkingExpanded,
-                        onToggle = {
-                            haptics.tick()
-                            linkingExpanded = !linkingExpanded
-                        }
+                // Dedicated «Клиника и врач» block
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                        .background(colors.secondarySurface)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (clinics.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Клиника", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    SelectablePillChip(
-                                        label = "Не выбрана",
-                                        selected = selectedClinicUuid == null,
-                                        onClick = {
-                                            haptics.tick()
+                        Icon(
+                            imageVector = Icons.Rounded.LocalHospital,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Клиника и врач",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                    }
+
+                    GlassInputField(
+                        value = clinicNameText,
+                        onValueChange = { next ->
+                            clinicNameText = next
+                            val matched = clinics.firstOrNull {
+                                DoctorSuggestionHelper.normalizeKey(it.name) == DoctorSuggestionHelper.normalizeKey(next)
+                            }
+                            selectedClinicUuid = matched?.uuid
+                        },
+                        label = "Клиника",
+                        placeholder = "Название клиники или участка",
+                        trailingContent = if (clinicNameText.isNotEmpty()) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            clinicNameText = ""
                                             selectedClinicUuid = null
-                                        }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Очистить",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    clinics.forEach { clinic ->
-                                        SelectablePillChip(
-                                            label = clinic.name,
-                                            selected = selectedClinicUuid == clinic.uuid,
-                                            onClick = {
-                                                haptics.tick()
-                                                selectedClinicUuid = clinic.uuid
-                                            }
-                                        )
-                                    }
                                 }
                             }
-                        }
+                        } else null
+                    )
 
-                        if (availableDoctors.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Врач", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    SelectablePillChip(
-                                        label = "Не выбран",
-                                        selected = selectedDoctorUuid == null,
-                                        onClick = {
-                                            haptics.tick()
+                    if (filteredClinicSuggestions.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filteredClinicSuggestions.forEach { suggestion ->
+                                SelectablePillChip(
+                                    label = suggestion,
+                                    selected = DoctorSuggestionHelper.normalizeKey(clinicNameText) ==
+                                        DoctorSuggestionHelper.normalizeKey(suggestion),
+                                    onClick = {
+                                        haptics.tick()
+                                        clinicNameText = suggestion
+                                        selectedClinicUuid = clinics.firstOrNull {
+                                            DoctorSuggestionHelper.normalizeKey(it.name) ==
+                                                DoctorSuggestionHelper.normalizeKey(suggestion)
+                                        }?.uuid
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    GlassInputField(
+                        value = doctorNameText,
+                        onValueChange = { next ->
+                            doctorNameText = next
+                            val match = doctors.firstOrNull {
+                                DoctorSuggestionHelper.normalizeKey(it.fullName) == DoctorSuggestionHelper.normalizeKey(next)
+                            }
+                            selectedDoctorUuid = match?.uuid
+                        },
+                        label = "Врач",
+                        placeholder = "ФИО врача",
+                        trailingContent = if (doctorNameText.isNotEmpty()) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            doctorNameText = ""
                                             selectedDoctorUuid = null
-                                        }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Очистить",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    availableDoctors.forEach { doc ->
-                                        SelectablePillChip(
-                                            label = doc.fullName,
-                                            selected = selectedDoctorUuid == doc.uuid,
-                                            onClick = {
-                                                haptics.tick()
-                                                selectedDoctorUuid = doc.uuid
-                                            }
-                                        )
-                                    }
+                                }
+                            }
+                        } else null
+                    )
+
+                    val onPickDoctor: (DoctorSuggestionHelper.DoctorSuggestion) -> Unit = { doc ->
+                        haptics.tick()
+                        doctorNameText = doc.fullName
+                        selectedDoctorUuid = doc.doctorUuid
+                        doctorScheduleText = doc.schedule.orEmpty()
+                        doctorPhoneText = doc.phone.orEmpty()
+                    }
+
+                    if (doctorSuggestions.inClinic.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Были в этой клинике",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                doctorSuggestions.inClinic.forEach { doc ->
+                                    val dateSuffix = doc.lastVisitedAt?.let { millis ->
+                                        val d = epochMillisToLocalDateTime(millis).toLocalDate()
+                                        " · ${formatShortDateRu(d)}"
+                                    }.orEmpty()
+                                    val isSelected = DoctorSuggestionHelper.normalizeKey(doctorNameText) ==
+                                        DoctorSuggestionHelper.normalizeKey(doc.fullName)
+                                    SelectablePillChip(
+                                        label = doc.shortName + dateSuffix,
+                                        selected = isSelected,
+                                        showSelectedBorder = true,
+                                        onClick = { onPickDoctor(doc) }
+                                    )
                                 }
                             }
                         }
-
-                        if (episodes.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Курс лечения", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                    } else if (doctorSuggestions.fromOtherClinics.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val sectionLabel = if (clinicNameText.isBlank()) {
+                                "Ранее обращались"
+                            } else {
+                                "Ранее из других клиник"
+                            }
+                            Text(
+                                text = sectionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                doctorSuggestions.fromOtherClinics.forEach { doc ->
+                                    val dateSuffix = doc.lastVisitedAt?.let { millis ->
+                                        val d = epochMillisToLocalDateTime(millis).toLocalDate()
+                                        " · ${formatShortDateRu(d)}"
+                                    }.orEmpty()
+                                    val isSelected = DoctorSuggestionHelper.normalizeKey(doctorNameText) ==
+                                        DoctorSuggestionHelper.normalizeKey(doc.fullName)
                                     SelectablePillChip(
-                                        label = "Без привязки",
-                                        selected = selectedEpisodeUuid == null,
-                                        onClick = {
-                                            haptics.tick()
-                                            selectedEpisodeUuid = null
-                                        }
+                                        label = doc.shortName + dateSuffix,
+                                        selected = isSelected,
+                                        showSelectedBorder = true,
+                                        onClick = { onPickDoctor(doc) }
                                     )
-                                    episodes.forEach { ep ->
-                                        SelectablePillChip(
-                                            label = ep.title,
-                                            selected = selectedEpisodeUuid == ep.uuid,
-                                            onClick = {
-                                                haptics.tick()
-                                                selectedEpisodeUuid = ep.uuid
-                                            }
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
+
+                    GlassInputField(
+                        value = doctorScheduleText,
+                        onValueChange = { doctorScheduleText = it },
+                        label = "График работы врача",
+                        placeholder = "Например: Вт/Чт 10:00–20:00, 2/2"
+                    )
+
+                    GlassInputField(
+                        value = doctorPhoneText,
+                        onValueChange = { doctorPhoneText = it },
+                        label = "Телефон / контакт врача",
+                        placeholder = "+7 (999) 000-00-00",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+                    )
                 }
 
                 GlassInputField(
@@ -327,13 +482,60 @@ fun AddEditVisitSheet(
                     maxLines = 4
                 )
 
-                val detailsCount = remember(weightText, tempText, costText, note, keptAttachmentPaths, newPhotoUris, newPdfUris) {
-                    listOf(weightText, tempText, costText, note).count { it.isNotBlank() } +
+                GlassInputField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = "Комментарий врача / заметка",
+                    placeholder = "Рекомендации, контроль анализов, вопросы",
+                    singleLine = false,
+                    maxLines = 4
+                )
+
+                if (episodes.isNotEmpty()) {
+                    CollapsibleGlassSection(
+                        title = "Курс лечения",
+                        subtitle = episodes.firstOrNull { it.uuid == selectedEpisodeUuid }?.title
+                            ?: "Без привязки к курсу",
+                        badgeText = if (selectedEpisodeUuid != null) "1" else null,
+                        expanded = episodeExpanded,
+                        onToggle = {
+                            haptics.tick()
+                            episodeExpanded = !episodeExpanded
+                        }
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SelectablePillChip(
+                                label = "Без привязки",
+                                selected = selectedEpisodeUuid == null,
+                                onClick = {
+                                    haptics.tick()
+                                    selectedEpisodeUuid = null
+                                }
+                            )
+                            episodes.forEach { ep ->
+                                SelectablePillChip(
+                                    label = ep.title,
+                                    selected = selectedEpisodeUuid == ep.uuid,
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedEpisodeUuid = ep.uuid
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val detailsCount = remember(weightText, tempText, costText, keptAttachmentPaths, newPhotoUris, newPdfUris) {
+                    listOf(weightText, tempText, costText).count { it.isNotBlank() } +
                         keptAttachmentPaths.size + newPhotoUris.size + newPdfUris.size
                 }
                 CollapsibleGlassSection(
                     title = "Замеры, цена и вложения",
-                    subtitle = "Вес, температура, стоимость, фото/PDF, заметка",
+                    subtitle = "Вес, температура, стоимость, фото/PDF",
                     badgeText = if (detailsCount > 0) "$detailsCount" else null,
                     expanded = detailsExpanded,
                     onToggle = {
@@ -429,15 +631,6 @@ fun AddEditVisitSheet(
                             }
                         }
                     }
-
-                    GlassInputField(
-                        value = note,
-                        onValueChange = { note = it },
-                        label = "Заметка",
-                        placeholder = "Вопросы к следующему визиту",
-                        singleLine = false,
-                        maxLines = 4
-                    )
                 }
 
                 GlassPrimaryButton(
@@ -452,6 +645,14 @@ fun AddEditVisitSheet(
                         val parsedCost = costText.replace(',', '.').toFloatOrNull()?.takeIf { it >= 0f }
                         val visitedAt = localDateTimeToEpochMillis(LocalDateTime.of(selectedDate, selectedTime))
 
+                        // Keep doctor name cleanly separated from any accidental trailing comment
+                        val (cleanDocName, extraDocComment) = DoctorSuggestionHelper.splitDoctorNameAndComment(doctorNameText)
+                        val mergedNote = listOf(extraDocComment.orEmpty().trim(), note.trim())
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                            .joinToString("\n")
+                            .takeIf { it.isNotEmpty() }
+
                         onSave(
                             VisitSaveRequest(
                                 existingVisit = editingVisit,
@@ -459,6 +660,10 @@ fun AddEditVisitSheet(
                                 episodeUuid = selectedEpisodeUuid,
                                 clinicUuid = selectedClinicUuid,
                                 doctorUuid = selectedDoctorUuid,
+                                clinicName = clinicNameText.trim().takeIf { it.isNotEmpty() },
+                                doctorName = cleanDocName.trim().takeIf { it.isNotEmpty() },
+                                doctorSchedule = doctorScheduleText.trim().takeIf { it.isNotEmpty() },
+                                doctorPhone = doctorPhoneText.trim().takeIf { it.isNotEmpty() },
                                 visitedAt = visitedAt,
                                 reason = reason.trim(),
                                 diagnosis = diagnosis.trim().takeIf { it.isNotEmpty() },
@@ -469,7 +674,7 @@ fun AddEditVisitSheet(
                                 keptAttachmentPaths = keptAttachmentPaths,
                                 newPhotoUris = newPhotoUris,
                                 newPdfUris = newPdfUris,
-                                note = note.trim().takeIf { it.isNotEmpty() }
+                                note = mergedNote
                             )
                         )
                     }

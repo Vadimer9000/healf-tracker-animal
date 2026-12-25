@@ -12,9 +12,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,25 +30,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Medication
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Vaccines
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -69,13 +78,11 @@ import com.petpulse.tracker.core.domain.care.CareFormatting
 import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimate
 import com.petpulse.tracker.core.domain.care.FoodTransitionDayPlan
-import com.petpulse.tracker.core.domain.care.VaccinationReminderPlanner
-import com.petpulse.tracker.feature.care.sheets.MedicationDisplayState
-import com.petpulse.tracker.feature.care.sheets.resolveMedicationDisplayState
-import com.petpulse.tracker.core.model.FoodAmountUnit
+import com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodReaction
 import com.petpulse.tracker.core.model.FoodTransition
+import com.petpulse.tracker.core.model.MedicationRoute
 import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
@@ -85,19 +92,21 @@ import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.SchedulePattern
 import com.petpulse.tracker.core.model.TaskActionLog
 import com.petpulse.tracker.core.model.TreatmentEpisode
-import com.petpulse.tracker.core.model.CachedCityClinic
 import com.petpulse.tracker.core.model.VetClinic
-import com.petpulse.tracker.core.model.VetDoctor
+import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassToastState
 import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.core.ui.components.PetSegmentedControl
+import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.formatThousandsRu
-import com.petpulse.tracker.feature.clinics.ClinicsSubTab
-import com.petpulse.tracker.feature.clinics.ClinicsViewModel
-import com.petpulse.tracker.feature.clinics.clinicsTabItems
+import com.petpulse.tracker.feature.care.sheets.MedicationDisplayState
+import com.petpulse.tracker.feature.care.sheets.preventativeCategoryIcon
+import com.petpulse.tracker.feature.care.sheets.resolveCleanDosageDisplay
+import com.petpulse.tracker.feature.care.sheets.resolveMedicationDisplayState
+import com.petpulse.tracker.feature.vitals.epochMillisToLocalDateTime
 import com.petpulse.tracker.feature.vitals.formatShortDateRu
 import java.io.File
 import java.time.Instant
@@ -109,42 +118,29 @@ import java.util.Locale
 fun CareScreen(
     toastState: GlassToastState,
     onAddPetClick: () -> Unit,
-    onViewPhoto: (String) -> Unit,
     onOpenAddTreatment: (preselectedEpisodeUuid: String?) -> Unit,
     onOpenMedicationDetail: (MedicationSchedule) -> Unit = {},
     onRequestCompleteEpisode: (TreatmentEpisode) -> Unit = {},
-    onRequestDeleteSchedule: (MedicationSchedule) -> Unit = {},
-    onRequestDeletePreventative: (PreventativeRecord) -> Unit = {},
+    onRequestEditEpisode: (TreatmentEpisode) -> Unit = {},
+    onRequestLinkVisitToEpisode: (TreatmentEpisode) -> Unit = {},
+    onRequestDeleteEpisode: (TreatmentEpisode) -> Unit = {},
+    onOpenPreventativeDetail: (PreventativeRecord) -> Unit = {},
     onRequestDeleteFood: (FoodProfile) -> Unit = {},
-    onRequestDeleteClinic: (VetClinic) -> Unit = {},
-    onRequestDeleteDoctor: (VetDoctor) -> Unit = {},
     onOpenAddPreventative: (initialType: PreventativeType?) -> Unit,
-    onEditPreventative: (PreventativeRecord) -> Unit = {},
     onOpenAddFood: (editingProfile: FoodProfile?) -> Unit,
     onOpenStartTransition: () -> Unit,
     onRequestAdjustDayPortion: (profile: FoodProfile, epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _, _ -> },
-    onOpenAddClinic: (VetClinic?) -> Unit = {},
-    onOpenAddDoctor: (editingDoctor: VetDoctor?, preselectedClinicUuid: String?) -> Unit = { _, _ -> },
-    onOpenCityPicker: () -> Unit = {},
-    clinicsViewModel: ClinicsViewModel = hiltViewModel(),
     modifier: Modifier = Modifier,
     viewModel: CareViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val clinicsState by clinicsViewModel.uiState.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val dockClearance = navBarBottom + 132.dp
 
     var showArchivedEpisodes by remember { mutableStateOf(false) }
-    var clinicsSubTab by remember { mutableStateOf(ClinicsSubTab.MY_CLINICS) }
-    var osmSearchQuery by remember { mutableStateOf("") }
-    var osmOnly24Hours by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.segment, clinicsSubTab, clinicsState.selectedCity) {
-        if (state.segment == CareSegment.CLINICS && clinicsSubTab == ClinicsSubTab.CITY_SEARCH) {
-            clinicsViewModel.preloadCachedCityIfNeeded(clinicsState.selectedCity)
-        }
-    }
+    var preventativeFilter by remember { mutableStateOf(PreventativeFilter.ALL) }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -152,25 +148,28 @@ fun CareScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
+                start = 18.dp,
+                end = 18.dp,
                 top = 14.dp,
-                bottom = 122.dp
+                bottom = dockClearance
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Fixed-height header row matching MedcardScreen so pet chips never jump
             item {
-                Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = "Уход и запасы",
                         style = MaterialTheme.typography.displaySmall,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Курсы лечения, прививки, профилактика и корм",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -195,14 +194,15 @@ fun CareScreen(
             } else {
                 val activePet = state.activePet!!
 
-                // Pet switcher bar with mini-avatars & distinct pet accent colors
+                // Pet switcher bar matching MedcardScreen dimensions exactly
                 if (state.pets.size > 1) {
                     item {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             state.pets.forEach { pet ->
                                 val selected = pet.uuid == activePet.uuid
@@ -211,6 +211,17 @@ fun CareScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(PetPulseRadii.Pill))
                                         .background(if (selected) accent.badgeBg else colors.secondarySurface)
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(
+                                                    width = 1.25.dp,
+                                                    color = accent.tint,
+                                                    shape = RoundedCornerShape(PetPulseRadii.Pill)
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .clickable {
                                             haptics.tick()
                                             viewModel.selectPet(pet.uuid)
@@ -219,7 +230,7 @@ fun CareScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
-                                    PetAvatar(pet = pet, size = 22.dp, borderWidth = if (selected) 1.5.dp else 1.dp)
+                                    PetAvatar(pet = pet, size = 24.dp, borderWidth = if (selected) 1.5.dp else 1.dp)
                                     Text(
                                         text = pet.name,
                                         style = MaterialTheme.typography.labelMedium.copy(
@@ -234,7 +245,7 @@ fun CareScreen(
                     }
                 }
 
-                // Unified segmented control
+                // 3-tab segmented control: Лечение · Уход · Корм
                 item {
                     PetSegmentedControl(
                         items = CareSegment.entries,
@@ -250,10 +261,16 @@ fun CareScreen(
                 when (state.segment) {
                     CareSegment.TREATMENT -> {
                         item {
-                            GlassPrimaryButton(
+                            GlassSecondaryButton(
                                 text = "Новый эпизод / лекарство",
                                 leadingIcon = Icons.Rounded.Add,
-                                onClick = { onOpenAddTreatment(null) }
+                                tintColor = colors.primary,
+                                height = 42.dp,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenAddTreatment(null)
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
@@ -271,11 +288,14 @@ fun CareScreen(
                             EpisodeCard(
                                 episode = episode,
                                 schedules = state.schedulesForEpisode(episode.uuid),
+                                linkedVisit = state.linkedVisitForEpisode(episode.uuid),
+                                clinicsById = state.clinicsById,
                                 onAddMedication = { onOpenAddTreatment(episode.uuid) },
                                 onCompleteEpisode = { onRequestCompleteEpisode(episode) },
-                                onOpenScheduleDetail = onOpenMedicationDetail,
-                                onToggleSchedule = viewModel::toggleScheduleActive,
-                                onDeleteSchedule = onRequestDeleteSchedule
+                                onEditEpisode = { onRequestEditEpisode(episode) },
+                                onLinkVisit = { onRequestLinkVisitToEpisode(episode) },
+                                onDeleteEpisode = { onRequestDeleteEpisode(episode) },
+                                onOpenScheduleDetail = onOpenMedicationDetail
                             )
                         }
 
@@ -291,10 +311,9 @@ fun CareScreen(
                                 GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = PetPulseRadii.Card) {
                                     MedicationScheduleRow(
                                         schedule = schedule,
+                                        showStatusBadge = true,
                                         onOpenDetail = { onOpenMedicationDetail(schedule) },
-                                        onToggleActive = { viewModel.toggleScheduleActive(schedule) },
-                                        onDelete = { onRequestDeleteSchedule(schedule) },
-                                        modifier = Modifier.padding(14.dp)
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                                     )
                                 }
                             }
@@ -330,34 +349,34 @@ fun CareScreen(
                             if (showArchivedEpisodes) {
                                 items(state.archivedEpisodes, key = { "arch_${it.uuid}" }) { ep ->
                                     GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = PetPulseRadii.Card) {
-                                        Column(
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
                                                     text = ep.title,
                                                     style = MaterialTheme.typography.titleMedium,
-                                                    color = colors.textSecondary
+                                                    color = colors.textSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
+                                                val epDate = formatShortDateRu(epochMillisToLocalDateTime(ep.startedAt).toLocalDate())
                                                 Text(
-                                                    text = ep.status.labelRu,
+                                                    text = "$epDate · ${ep.status.labelRu}",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.primary
-                                                )
-                                            }
-                                            if (!ep.diagnosisNote.isNullOrBlank()) {
-                                                Text(
-                                                    text = ep.diagnosisNote,
-                                                    style = MaterialTheme.typography.bodySmall,
                                                     color = colors.textSecondary
                                                 )
                                             }
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = null,
+                                                tint = colors.textSecondary.copy(alpha = 0.6f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -366,12 +385,12 @@ fun CareScreen(
                     }
 
                     CareSegment.PREVENTATIVES -> {
-                        // Adaptive quick tiles based on active species modules
+                        // Adaptive quick tiles for species that have them (e.g. guinea pig / rat / parrot)
                         val moduleTiles = buildSpeciesCareTiles(activePet)
                         if (moduleTiles.isNotEmpty()) {
                             item {
                                 Text(
-                                    text = "Быстрые отметки для вида",
+                                    text = "Быстрые отметки",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.textPrimary
                                 )
@@ -400,30 +419,96 @@ fun CareScreen(
                             }
                         }
 
+                        // Compact filter chips: Все, Прививки, Глистогонка, Блохи и клещи, Другое
                         item {
-                            GlassPrimaryButton(
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PreventativeFilter.entries.forEach { filter ->
+                                    SelectablePillChip(
+                                        label = filter.labelRu,
+                                        selected = preventativeFilter == filter,
+                                        showSelectedBorder = true,
+                                        onClick = {
+                                            haptics.tick()
+                                            preventativeFilter = filter
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            GlassSecondaryButton(
                                 text = "Добавить прививку / обработку",
                                 leadingIcon = Icons.Rounded.Add,
-                                onClick = { onOpenAddPreventative(null) }
+                                tintColor = colors.primary,
+                                height = 42.dp,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenAddPreventative(null)
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
-                        if (state.preventatives.isEmpty()) {
+                        val filteredPrevs = state.preventatives.filter { preventativeFilter.matches(it.type) }
+                        if (filteredPrevs.isEmpty()) {
                             item {
                                 EmptyCareCard(
                                     icon = Icons.Rounded.Vaccines,
                                     title = "Записей пока нет",
-                                    body = "Сохраняйте прививки с фото наклейки, серией партии и авто-напоминанием о глистогонке за 10–14 дней."
+                                    body = "Сохраняйте прививки с фото наклейки, серией партии и авто-напоминанием о глистогонке."
                                 )
                             }
                         } else {
-                            items(state.preventatives, key = { it.uuid }) { record ->
-                                PreventativeCard(
-                                    record = record,
-                                    onEdit = { onEditPreventative(record) },
-                                    onViewSticker = { path -> onViewPhoto(path) },
-                                    onDelete = { onRequestDeletePreventative(record) }
-                                )
+                            val todayEpochDay = LocalDate.now().toEpochDay()
+                            val upcoming = filteredPrevs
+                                .filter { it.nextDueDateEpochDay != null && it.nextDueDateEpochDay >= todayEpochDay }
+                                .sortedBy { it.nextDueDateEpochDay }
+                            val pastOrNoDue = filteredPrevs
+                                .filter { it.nextDueDateEpochDay == null || it.nextDueDateEpochDay < todayEpochDay }
+                            val byYear = pastOrNoDue
+                                .groupBy {
+                                    Instant.ofEpochMilli(it.administeredAt).atZone(ZoneId.systemDefault()).toLocalDate().year
+                                }
+                                .toSortedMap(compareByDescending { it })
+
+                            if (upcoming.isNotEmpty()) {
+                                item(key = "prev_header_upcoming") {
+                                    Text(
+                                        text = "Ближайшие сроки",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textSecondary,
+                                        modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+                                    )
+                                }
+                                items(upcoming, key = { "up_${it.uuid}" }) { record ->
+                                    PreventativeCard(
+                                        record = record,
+                                        onOpenDetail = { onOpenPreventativeDetail(record) }
+                                    )
+                                }
+                            }
+
+                            byYear.forEach { (year, recordsInYear) ->
+                                item(key = "prev_header_$year") {
+                                    Text(
+                                        text = year.toString(),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.textSecondary,
+                                        modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+                                    )
+                                }
+                                items(recordsInYear, key = { "yr_${it.uuid}" }) { record ->
+                                    PreventativeCard(
+                                        record = record,
+                                        onOpenDetail = { onOpenPreventativeDetail(record) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -439,7 +524,7 @@ fun CareScreen(
                                     text = if (state.currentFood == null) "Добавить корм" else "Новый корм",
                                     leadingIcon = Icons.Rounded.Add,
                                     tintColor = colors.primary,
-                                    height = 40.dp,
+                                    height = 42.dp,
                                     horizontalPadding = 12.dp,
                                     onClick = { onOpenAddFood(null) },
                                     modifier = Modifier.weight(1f)
@@ -447,7 +532,7 @@ fun CareScreen(
                                 GlassSecondaryButton(
                                     text = "Переход",
                                     leadingIcon = Icons.Rounded.SwapHoriz,
-                                    height = 40.dp,
+                                    height = 42.dp,
                                     horizontalPadding = 12.dp,
                                     onClick = onOpenStartTransition,
                                     modifier = Modifier.weight(1f)
@@ -566,12 +651,20 @@ fun CareScreen(
                                 )
                             }
                             items(state.previousFoods, key = { it.uuid }) { food ->
-                                GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = PetPulseRadii.Card) {
+                                GlassSurface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            haptics.tick()
+                                            onOpenAddFood(food)
+                                        },
+                                    cornerRadius = PetPulseRadii.Card
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
@@ -587,46 +680,15 @@ fun CareScreen(
                                             )
                                         }
                                         Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Удалить",
-                                            tint = colors.textSecondary,
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clickable { onRequestDeleteFood(food) }
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = colors.textSecondary.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-
-                    CareSegment.CLINICS -> {
-                        clinicsTabItems(
-                            state = clinicsState,
-                            subTab = clinicsSubTab,
-                            onSubTabChange = { clinicsSubTab = it },
-                            searchQuery = osmSearchQuery,
-                            onSearchQueryChange = { osmSearchQuery = it },
-                            only24Hours = osmOnly24Hours,
-                            onToggleOnly24Hours = { osmOnly24Hours = !osmOnly24Hours },
-                            onOpenCityPicker = onOpenCityPicker,
-                            onLoadOsmClinics = { force ->
-                                clinicsViewModel.loadOsmClinics(clinicsState.selectedCity, forceRefresh = force)
-                            },
-                            onAddClinicClick = { onOpenAddClinic(null) },
-                            onEditClinicClick = { clinic -> onOpenAddClinic(clinic) },
-                            onToggleFavoriteClinic = clinicsViewModel::toggleClinicFavorite,
-                            onDeleteClinic = onRequestDeleteClinic,
-                            onAddDoctorClick = { clinicUuid -> onOpenAddDoctor(null, clinicUuid) },
-                            onEditDoctorClick = { doctor -> onOpenAddDoctor(doctor, doctor.clinicUuid) },
-                            onDeleteDoctor = onRequestDeleteDoctor,
-                            onSaveOsmClinic = { cached: CachedCityClinic ->
-                                clinicsViewModel.saveCachedClinicToMine(cached, clinicsState.selectedCity) { saved ->
-                                    toastState.show("Сохранено: ${saved.name}")
-                                }
-                            },
-                            toastState = toastState
-                        )
                     }
                 }
             }
@@ -638,14 +700,34 @@ fun CareScreen(
 private fun EpisodeCard(
     episode: TreatmentEpisode,
     schedules: List<MedicationSchedule>,
+    linkedVisit: VetVisit?,
+    clinicsById: Map<String, VetClinic>,
     onAddMedication: () -> Unit,
     onCompleteEpisode: () -> Unit,
-    onOpenScheduleDetail: (MedicationSchedule) -> Unit,
-    onToggleSchedule: (MedicationSchedule) -> Unit,
-    onDeleteSchedule: (MedicationSchedule) -> Unit
+    onEditEpisode: () -> Unit,
+    onLinkVisit: () -> Unit,
+    onDeleteEpisode: () -> Unit,
+    onOpenScheduleDetail: (MedicationSchedule) -> Unit
 ) {
     val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
     val today = remember { LocalDate.now().toEpochDay() }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val startDate = remember(episode.startedAt) {
+        epochMillisToLocalDateTime(episode.startedAt).toLocalDate()
+    }
+    val clinicName = remember(linkedVisit, clinicsById) {
+        linkedVisit?.let { DoctorSuggestionHelper.resolveVisitClinicName(it, clinicsById) }
+    }
+    val subtitleText = remember(startDate, schedules.size, clinicName) {
+        buildList {
+            add("с ${formatShortDateRu(startDate)}")
+            add(CareFormatting.pluralAppointments(schedules.size))
+            if (!clinicName.isNullOrBlank()) add(clinicName)
+        }.joinToString(" · ")
+    }
+
     val progressInfo = remember(schedules, today) {
         val withEnd = schedules.filter { it.endDateEpochDay != null && it.endDateEpochDay >= it.startDateEpochDay }
         if (withEnd.isEmpty()) null
@@ -667,80 +749,194 @@ private fun EpisodeCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
-                        text = episode.title,
+                        text = CareFormatting.withNbspUnits(episode.title),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (!episode.diagnosisNote.isNullOrBlank()) {
-                        Text(
-                            text = episode.diagnosisNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptics.tick()
+                                menuExpanded = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Действия",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.glassSurfaceFallback
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Редактировать эпизод", color = colors.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.textSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditEpisode()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Привязать приём", color = colors.textPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Link, null, tint = colors.textSecondary) },
+                            onClick = {
+                                menuExpanded = false
+                                onLinkVisit()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Удалить", color = colors.terracotta) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = colors.terracotta) },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteEpisode()
+                            }
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = progressInfo?.let { CareFormatting.dayProgress(it.first, it.second) } ?: episode.status.labelRu,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.primary
-                    )
-                }
             }
 
+            // Course duration indicator: neutral chip "1 день" without full bar for single-day courses
             if (progressInfo != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                        .background(colors.secondarySurface)
-                ) {
+                if (progressInfo.second == 1) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(progressInfo.third.coerceIn(0f, 1f))
-                            .height(6.dp)
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.primary)
-                    )
+                            .background(colors.secondarySurface)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "1${CareFormatting.NBSP}день",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.textSecondary
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = CareFormatting.dayProgress(progressInfo.first, progressInfo.second),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colors.primary
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                .background(colors.secondarySurface)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progressInfo.third.coerceIn(0f, 1f))
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.primary)
+                            )
+                        }
+                    }
                 }
             }
 
-            schedules.forEach { sched ->
-                MedicationScheduleRow(
-                    schedule = sched,
-                    onOpenDetail = { onOpenScheduleDetail(sched) },
-                    onToggleActive = { onToggleSchedule(sched) },
-                    onDelete = { onDeleteSchedule(sched) }
-                )
+            if (schedules.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    schedules.forEach { sched ->
+                        MedicationScheduleRow(
+                            schedule = sched,
+                            showStatusBadge = !sched.isActive,
+                            onOpenDetail = { onOpenScheduleDetail(sched) },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.secondarySurface.copy(alpha = 0.72f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                GlassSecondaryButton(
-                    text = "+ Препарат",
-                    onClick = onAddMedication,
-                    modifier = Modifier.weight(1f)
-                )
-                GlassSecondaryButton(
-                    text = "Завершить",
-                    tintColor = colors.primary,
-                    leadingIcon = Icons.Rounded.CheckCircle,
-                    onClick = onCompleteEpisode,
-                    modifier = Modifier.weight(1f)
-                )
+                // Soft tonal fill button (+ Препарат)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .clickable {
+                            haptics.tick()
+                            onAddMedication()
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Препарат",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.primary,
+                        maxLines = 1
+                    )
+                }
+
+                // Quiet outline button (Завершить) without filled blue checkmark
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                        .border(0.75.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Pill))
+                        .clickable {
+                            haptics.tick()
+                            onCompleteEpisode()
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "Завершить",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -749,9 +945,8 @@ private fun EpisodeCard(
 @Composable
 private fun MedicationScheduleRow(
     schedule: MedicationSchedule,
+    showStatusBadge: Boolean,
     onOpenDetail: () -> Unit,
-    onToggleActive: () -> Unit,
-    onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PetPulseTheme.colors
@@ -760,34 +955,41 @@ private fun MedicationScheduleRow(
     val displayState = remember(schedule.isActive, schedule.endDateEpochDay, today) {
         resolveMedicationDisplayState(schedule, today)
     }
-    val timesText = when (schedule.pattern) {
-        SchedulePattern.INTERVAL_HOURS -> CareFormatting.everyHours(schedule.intervalHours ?: 12)
-        SchedulePattern.EVERY_N_DAYS -> CareFormatting.everyDays(schedule.intervalDays ?: 2) + " · " +
-            schedule.timesOfDayMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
-        SchedulePattern.DAILY_FIXED_TIMES -> schedule.timesOfDayMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
+
+    val timesText = remember(schedule.pattern, schedule.intervalHours, schedule.intervalDays, schedule.timesOfDayMinutes) {
+        when (schedule.pattern) {
+            SchedulePattern.INTERVAL_HOURS -> CareFormatting.everyHours(schedule.intervalHours ?: 12)
+            SchedulePattern.EVERY_N_DAYS -> {
+                val base = CareFormatting.everyDays(schedule.intervalDays ?: 2)
+                val t = schedule.timesOfDayMinutes.sorted().joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
+                if (t.isNotBlank()) "$base · $t" else base
+            }
+            SchedulePattern.DAILY_FIXED_TIMES -> schedule.timesOfDayMinutes.sorted().joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) }
+        }
     }
+
+    // Subtitle: only time + informative route / numeric dose (hide "Другое", never duplicate title)
+    val subtitleText = remember(schedule, timesText) {
+        val cleanDose = resolveCleanDosageDisplay(schedule).takeIf {
+            !it.equals("По назначениям", ignoreCase = true)
+        }
+        val routeLabel = schedule.route.takeIf { it != MedicationRoute.OTHER }?.labelRu
+        listOfNotNull(
+            timesText.takeIf { it.isNotBlank() },
+            routeLabel,
+            cleanDose
+        ).joinToString(" · ")
+    }
+
     val isCritical = schedule.priority == ReminderPriority.CRITICAL
-    val statusBg = when (displayState) {
-        MedicationDisplayState.ACTIVE -> colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
-        MedicationDisplayState.PAUSED -> colors.honeyBg
-        MedicationDisplayState.COMPLETED -> colors.surfaceLevel3
-    }
-    val statusFg = when (displayState) {
-        MedicationDisplayState.ACTIVE -> colors.primary
-        MedicationDisplayState.PAUSED -> colors.honeyText
-        MedicationDisplayState.COMPLETED -> colors.textSecondary
-    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(PetPulseRadii.Medium))
-            .background(colors.secondarySurface.copy(alpha = 0.85f))
             .clickable {
                 haptics.tick()
                 onOpenDetail()
-            }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -801,16 +1003,18 @@ private fun MedicationScheduleRow(
             ) {
                 Text(
                     text = CareFormatting.withNbspUnits(schedule.medicationName),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = if (schedule.isActive) colors.textPrimary else colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
                 if (isCritical) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = "Крит.",
@@ -820,34 +1024,43 @@ private fun MedicationScheduleRow(
                     }
                 }
             }
+            if (subtitleText.isNotBlank()) {
+                Text(
+                    text = CareFormatting.withNbspUnits(subtitleText),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (showStatusBadge && displayState != MedicationDisplayState.ACTIVE) {
+            val statusBg = when (displayState) {
+                MedicationDisplayState.PAUSED -> colors.honeyBg
+                else -> colors.surfaceLevel3
+            }
+            val statusFg = when (displayState) {
+                MedicationDisplayState.PAUSED -> colors.honeyText
+                else -> colors.textSecondary
+            }
             Text(
-                text = CareFormatting.withNbspUnits("${schedule.dosageDisplay} · ${schedule.route.labelRu} · $timesText"),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
+                text = if (displayState == MedicationDisplayState.PAUSED) "Пауза" else "Завершён",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = statusFg,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                    .background(statusBg)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
             )
         }
-        Text(
-            text = when (displayState) {
-                MedicationDisplayState.ACTIVE -> "Активен"
-                MedicationDisplayState.PAUSED -> "Пауза"
-                MedicationDisplayState.COMPLETED -> "Завершён"
-            },
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = statusFg,
-            maxLines = 1,
-            modifier = Modifier
-                .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                .background(statusBg)
-                .clickable(onClick = onToggleActive)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+
         Icon(
-            imageVector = Icons.Rounded.DeleteOutline,
-            contentDescription = "Удалить",
-            tint = colors.textSecondary,
-            modifier = Modifier
-                .size(20.dp)
-                .clickable(onClick = onDelete)
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = colors.textSecondary.copy(alpha = 0.6f),
+            modifier = Modifier.size(18.dp)
         )
     }
 }
@@ -856,9 +1069,7 @@ private fun MedicationScheduleRow(
 @Composable
 private fun PreventativeCard(
     record: PreventativeRecord,
-    onEdit: () -> Unit,
-    onViewSticker: (String) -> Unit,
-    onDelete: () -> Unit
+    onOpenDetail: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -868,9 +1079,19 @@ private fun PreventativeCard(
     val nextDate = remember(record.nextDueDateEpochDay) {
         record.nextDueDateEpochDay?.let { LocalDate.ofEpochDay(it) }
     }
-    val plan = remember(record) { VaccinationReminderPlanner.plan(record) }
     val stickerFile = remember(record.stickerPhotoPath) {
         record.stickerPhotoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+    }
+
+    // Line 2: Category · [№ batch ·] date (no duplicate title, no "Внесено из ветпаспорта")
+    val metaLine = remember(record.type, record.batchNumber, adminDate) {
+        buildList {
+            add(record.type.labelRu)
+            if (record.type == PreventativeType.VACCINATION && !record.batchNumber.isNullOrBlank()) {
+                add("№${CareFormatting.NBSP}${record.batchNumber.removePrefix("№").trim()}")
+            }
+            add(formatShortDateRu(adminDate))
+        }.joinToString(" · ")
     }
 
     GlassSurface(
@@ -878,99 +1099,81 @@ private fun PreventativeCard(
             .fillMaxWidth()
             .clickable {
                 haptics.tick()
-                onEdit()
+                onOpenDetail()
             },
         cornerRadius = PetPulseRadii.Card
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (stickerFile != null) {
-                AsyncImage(
-                    model = stickerFile,
-                    contentDescription = "Наклейка вакцины",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                        .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
-                        .clickable { onViewSticker(stickerFile.absolutePath) }
-                )
+            // Fixed 48x48 dp rounded-12 slot so text never shifts left
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.secondarySurface),
+                contentAlignment = Alignment.Center
+            ) {
+                if (stickerFile != null) {
+                    AsyncImage(
+                        model = stickerFile,
+                        contentDescription = "Наклейка вакцины",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = preventativeCategoryIcon(record.type),
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
+
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = CareFormatting.withNbspUnits(record.title),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "Редактировать",
-                        tint = colors.textSecondary,
-                        modifier = Modifier
-                            .size(19.dp)
-                            .clickable {
-                                haptics.tick()
-                                onEdit()
-                            }
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Удалить",
-                        tint = colors.textSecondary,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clickable(onClick = onDelete)
-                    )
-                }
-
-                val meta = listOfNotNull(
-                    record.type.labelRu,
-                    record.brandOrVaccine,
-                    record.batchNumber?.let { "Серия: $it" }
-                ).joinToString(" · ")
-                Text(text = CareFormatting.withNbspUnits(meta), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-
-                if (!record.note.isNullOrBlank()) {
-                    Text(
-                        text = CareFormatting.withNbspUnits(record.note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    TinyChip(text = "Сделано: ${formatShortDateRu(adminDate)}", isAccent = false)
-                    if (nextDate != null) {
-                        TinyChip(text = "След.: ${formatShortDateRu(nextDate)}", isAccent = true)
-                    }
-                    if (record.isRabies) {
-                        TinyChip(text = "Бешенство", isDanger = true)
-                    }
-                    if (plan?.dewormingEpochDay != null) {
-                        TinyChip(
-                            text = "Глистогонка за ${CareFormatting.durationDays(record.autoDewormingDaysBefore?.toLong() ?: 10L)}",
-                            isHoney = true
-                        )
+                Text(
+                    text = CareFormatting.withNbspUnits(record.title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = CareFormatting.withNbspUnits(metaLine),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (nextDate != null || record.isRabies) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (nextDate != null) {
+                            TinyChip(text = "След. ${formatShortDateRu(nextDate)}", isAccent = true)
+                        }
+                        if (record.isRabies) {
+                            TinyChip(text = "Бешенство")
+                        }
                     }
                 }
             }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = colors.textSecondary.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -989,9 +1192,25 @@ private fun CurrentFoodCard(
     onAdjustDay: (epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _ -> }
 ) {
     val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
     val isAllergy = profile.reaction == FoodReaction.ALLERGY_AVOID
     val today = remember { LocalDate.now() }
+    val todayEpochDay = today.toEpochDay()
     val recentDays = remember(today) { (0L..4L).map { today.minusDays(it) } }
+
+    // Check if today's daily norm is already logged (double-deduct protection)
+    val todayDayLog = remember(recentLogs, profile.uuid, todayEpochDay) {
+        recentLogs.firstOrNull { it.occurrenceKey == FoodFeedingLogic.dayOccurrenceKey(profile.uuid, todayEpochDay) }
+    }
+    val todayFeedLogs = remember(recentLogs, profile.uuid, todayEpochDay) {
+        recentLogs.filter { it.occurrenceKey.startsWith("food:${profile.uuid}:$todayEpochDay:") }
+    }
+    val todayLoggedGrams = todayDayLog?.actualAmountGrams
+        ?: todayFeedLogs.takeIf { it.any { l -> l.actualAmountGrams != null } }
+            ?.sumOf { (it.actualAmountGrams ?: 0f).toDouble() }?.toFloat()
+    val isTodayNormLogged = todayLoggedGrams != null && todayLoggedGrams >= profile.dailyAmount * 0.99f
+
+    val hasPackWeight = profile.packWeightGrams != null && profile.packWeightGrams > 0f
 
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
@@ -1014,7 +1233,7 @@ private fun CurrentFoodCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = profile.brandName,
                         style = MaterialTheme.typography.titleLarge,
@@ -1022,9 +1241,13 @@ private fun CurrentFoodCard(
                     )
                     val subtitle = listOfNotNull(
                         profile.flavorOrType,
-                        "${formatShortNum(profile.dailyAmount)} ${profile.amountUnit.symbolRu}/день"
+                        "${formatShortNum(profile.dailyAmount)}${CareFormatting.NBSP}${profile.amountUnit.symbolRu}/день"
                     ).joinToString(" · ")
-                    Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary
+                    )
                 }
                 GlassIconButton(
                     icon = Icons.Rounded.Edit,
@@ -1034,7 +1257,6 @@ private fun CurrentFoodCard(
                 )
             }
 
-            // Separated visual hierarchy: status badge vs muted schedule & auto-deduct metadata
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1050,20 +1272,24 @@ private fun CurrentFoodCard(
                             isHoney = true
                         )
                     }
-                    TinyChip(text = profile.reaction.labelRu, isDanger = isAllergy, isAccent = profile.reaction == FoodReaction.GOOD)
+                    TinyChip(
+                        text = profile.reaction.labelRu,
+                        isDanger = isAllergy,
+                        isAccent = profile.reaction == FoodReaction.GOOD
+                    )
                 }
                 val metaParts = buildList {
                     if (profile.feedingTimesMinutes.isNotEmpty()) {
-                        add(profile.feedingTimesMinutes.joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) })
+                        add(profile.feedingTimesMinutes.sorted().joinToString(", ") { "%02d:%02d".format(it / 60, it % 60) })
                     }
                     if (profile.autoDeductEnabled) {
-                        add("Автосписание вкл.")
+                        add("авто")
                     }
                 }
                 if (metaParts.isNotEmpty()) {
                     Text(
                         text = metaParts.joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.textSecondary
                     )
                 }
@@ -1089,13 +1315,21 @@ private fun CurrentFoodCard(
             }
 
             if (estimate != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    val remainingText = "${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.remainingGrams))}${CareFormatting.NBSP}г"
+                    val stockLabel = if (hasPackWeight) {
+                        val packText = "${formatThousandsRu(FoodFeedingLogic.roundGramsInt(profile.packWeightGrams!!))}${CareFormatting.NBSP}г"
+                        "$remainingText из $packText · ~${estimate.daysLeft}${CareFormatting.NBSP}дн."
+                    } else {
+                        "$remainingText · ~${estimate.daysLeft}${CareFormatting.NBSP}дн."
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Остаток: ${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.remainingGrams))}\u00A0г (~${estimate.daysLeft}\u00A0дн.)",
+                            text = stockLabel,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -1110,52 +1344,70 @@ private fun CurrentFoodCard(
                             )
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                            .background(colors.textSecondary.copy(alpha = 0.14f))
-                    ) {
+
+                    // Show progress bar only when pack weight context is set
+                    if (hasPackWeight) {
+                        val fraction = (estimate.remainingGrams / profile.packWeightGrams!!).coerceIn(0f, 1f)
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(estimate.fillFraction)
-                                .height(7.dp)
+                                .fillMaxWidth()
+                                .height(6.dp)
                                 .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(if (estimate.isLowStock) colors.honey else colors.primary)
-                        )
+                                .background(colors.textSecondary.copy(alpha = 0.14f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(if (estimate.isLowStock) colors.honey else colors.primary)
+                            )
+                        }
                     }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        GlassPrimaryButton(
-                            text = "Списать день (−${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.dailyGrams))}\u00A0г)",
-                            height = 44.dp,
-                            horizontalPadding = 12.dp,
-                            onClick = onDeductDay,
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (isTodayNormLogged) {
+                            // Calm state preventing accidental double deduction; opens portion sheet to adjust/add
+                            GlassSecondaryButton(
+                                text = "Норма списана",
+                                leadingIcon = Icons.Rounded.Check,
+                                tintColor = colors.textSecondary,
+                                height = 44.dp,
+                                horizontalPadding = 12.dp,
+                                onClick = {
+                                    haptics.tick()
+                                    onAdjustDay(todayEpochDay, todayLoggedGrams, todayDayLog?.portionFraction)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            GlassPrimaryButton(
+                                text = "Списать день (−${formatThousandsRu(FoodFeedingLogic.roundGramsInt(estimate.dailyGrams))}${CareFormatting.NBSP}г)",
+                                height = 44.dp,
+                                horizontalPadding = 12.dp,
+                                onClick = onDeductDay,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                         GlassSecondaryButton(
                             text = "Порция",
                             height = 44.dp,
                             horizontalPadding = 14.dp,
                             onClick = {
-                                val todayDay = today.toEpochDay()
-                                val dayLog = recentLogs.firstOrNull {
-                                    it.occurrenceKey == FoodFeedingLogic.dayOccurrenceKey(profile.uuid, todayDay)
-                                }
-                                onAdjustDay(todayDay, dayLog?.actualAmountGrams, dayLog?.portionFraction)
+                                onAdjustDay(todayEpochDay, todayLoggedGrams, todayDayLog?.portionFraction)
                             }
                         )
                     }
                 }
             }
 
-            // Recent days portion history (tap any day to set 0, 1/3, 1/2, 2/3, 1 or custom grams)
+            // Recent days portion tiles: distinct look for full norm vs partial vs empty
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Порция по дням (нажмите, чтобы изменить)",
+                    text = "Порция по дням",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
@@ -1174,7 +1426,8 @@ private fun CurrentFoodCard(
                             ?: feedLogs.takeIf { it.any { l -> l.actualAmountGrams != null } }
                                 ?.sumOf { (it.actualAmountGrams ?: 0f).toDouble() }?.toFloat()
                         val loggedFraction = dayLog?.portionFraction
-                        val isAuto = dayLog?.isAutoLogged == true
+                        val isComplete = loggedGrams != null && loggedGrams >= profile.dailyAmount * 0.99f
+                        val isPartial = loggedGrams != null && !isComplete && loggedGrams > 0f
                         val dayLabel = when (idx) {
                             0 -> "Сегодня"
                             1 -> "Вчера"
@@ -1183,33 +1436,60 @@ private fun CurrentFoodCard(
                         val valueLabel = when {
                             loggedGrams != null -> {
                                 val preset = FoodFeedingLogic.fractionForPreset(loggedFraction)
-                                val gText = "${FoodFeedingLogic.roundGramsInt(loggedGrams)} ${profile.amountUnit.symbolRu}"
+                                val gText = "${FoodFeedingLogic.roundGramsInt(loggedGrams)}${CareFormatting.NBSP}${profile.amountUnit.symbolRu}"
                                 when {
-                                    isAuto -> "Авто · $gText"
-                                    preset != null && preset != "1" -> "$preset · $gText"
+                                    isPartial && preset != null && preset != "1" -> "$preset · $gText"
                                     else -> gText
                                 }
                             }
                             else -> "—"
                         }
+                        val tileBg = when {
+                            isComplete -> colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+                            isPartial -> colors.secondarySurface
+                            else -> colors.secondarySurface.copy(alpha = 0.6f)
+                        }
+                        val tileBorder = when {
+                            isComplete -> colors.primary.copy(alpha = 0.45f)
+                            isPartial -> colors.glassBorder
+                            else -> Color.Transparent
+                        }
+
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                .background(
-                                    if (loggedGrams != null) colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.11f)
-                                    else colors.secondarySurface
+                                .background(tileBg)
+                                .then(
+                                    if (tileBorder != Color.Transparent) {
+                                        Modifier.border(0.75.dp, tileBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                                 .clickable { onAdjustDay(epochDay, loggedGrams, loggedFraction) }
-                                .padding(horizontal = 13.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(
-                                text = dayLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                maxLines = 1
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (isComplete) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = dayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isComplete) colors.primary else colors.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
                             if (loggedGrams != null) {
                                 Text(
                                     text = valueLabel,
@@ -1217,7 +1497,7 @@ private fun CurrentFoodCard(
                                         fontWeight = FontWeight.SemiBold,
                                         fontFeatureSettings = "tnum"
                                     ),
-                                    color = colors.primary,
+                                    color = if (isComplete) colors.primary else colors.textPrimary,
                                     maxLines = 1
                                 )
                             } else {
@@ -1281,7 +1561,7 @@ private fun PausedMainFoodCard(
                     )
                     estimate?.let {
                         Text(
-                            text = "Остаток: ${FoodFeedingLogic.roundGramsInt(it.remainingGrams)} г · на паузе",
+                            text = "Остаток: ${formatThousandsRu(FoodFeedingLogic.roundGramsInt(it.remainingGrams))}${CareFormatting.NBSP}г · на паузе",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary
                         )
@@ -1345,8 +1625,8 @@ private fun FoodTransitionCard(
             )
             if (plan != null) {
                 val ratioText = if (plan.oldGrams != null && plan.newGrams != null) {
-                    "Старый: ${plan.oldPercent}% (${formatShortNum(plan.oldGrams)} г) · " +
-                        "Новый: ${plan.newPercent}% (${formatShortNum(plan.newGrams)} г)"
+                    "Старый: ${plan.oldPercent}% (${formatShortNum(plan.oldGrams)}${CareFormatting.NBSP}г) · " +
+                        "Новый: ${plan.newPercent}% (${formatShortNum(plan.newGrams)}${CareFormatting.NBSP}г)"
                 } else {
                     "Старый: ${plan.oldPercent}% · Новый: ${plan.newPercent}%"
                 }
@@ -1440,7 +1720,7 @@ private fun SpeciesCareTile(
                 )
             }
             Text(
-                text = "След.: $nextLabel",
+                text = "След. $nextLabel",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary
             )
@@ -1448,7 +1728,7 @@ private fun SpeciesCareTile(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
                     .clickable(onClick = onQuickDone)
                     .padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center
@@ -1502,9 +1782,9 @@ private fun TinyChip(
 ) {
     val colors = PetPulseTheme.colors
     val bg = when {
-        isDanger -> colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
+        isDanger -> colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
         isHoney -> colors.honeyBg
-        isAccent -> colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+        isAccent -> colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
         else -> colors.secondarySurface
     }
     val fg = when {

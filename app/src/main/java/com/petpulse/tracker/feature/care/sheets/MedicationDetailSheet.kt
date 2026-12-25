@@ -1,7 +1,6 @@
 package com.petpulse.tracker.feature.care.sheets
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +46,8 @@ import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.care.CareFormatting
 import com.petpulse.tracker.core.domain.care.CareTaskItem
 import com.petpulse.tracker.core.domain.care.MedicationNameSplitter
+import com.petpulse.tracker.core.domain.clinics.DoctorSuggestionHelper
+import com.petpulse.tracker.core.model.MedicationRoute
 import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.SchedulePattern
@@ -58,6 +59,7 @@ import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.StickySheetFooter
+import com.petpulse.tracker.feature.vitals.epochMillisToLocalDateTime
 import com.petpulse.tracker.feature.vitals.formatShortDateRu
 import java.time.LocalDate
 
@@ -74,6 +76,37 @@ fun resolveMedicationDisplayState(
     schedule.isActive -> MedicationDisplayState.ACTIVE
     schedule.endDateEpochDay != null && schedule.endDateEpochDay <= todayEpochDay -> MedicationDisplayState.COMPLETED
     else -> MedicationDisplayState.PAUSED
+}
+
+/**
+ * Returns a clean dosage string without repeating the medication name list.
+ */
+fun resolveCleanDosageDisplay(schedule: MedicationSchedule): String {
+    val raw = schedule.dosageDisplay.trim()
+    val medNorm = DoctorSuggestionHelper.normalizeKey(schedule.medicationName)
+    val dosNorm = DoctorSuggestionHelper.normalizeKey(raw)
+    val looksLikeMedList = raw.contains(',') && raw.length > 24 && !Regex("\\d").containsMatchIn(raw)
+    return when {
+        raw.isBlank() -> "По назначениям"
+        dosNorm == medNorm -> "По назначениям"
+        looksLikeMedList -> "По назначениям"
+        dosNorm.contains(medNorm) && medNorm.length >= 6 -> "По назначениям"
+        else -> CareFormatting.withNbspUnits(raw)
+    }
+}
+
+/**
+ * Hides instruction text if it merely duplicates the medication name or dosage display.
+ */
+fun resolveCleanInstructions(schedule: MedicationSchedule, cleanDosage: String): String? {
+    val raw = schedule.instructions?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val instrNorm = DoctorSuggestionHelper.normalizeKey(raw)
+    val medNorm = DoctorSuggestionHelper.normalizeKey(schedule.medicationName)
+    val dosNorm = DoctorSuggestionHelper.normalizeKey(schedule.dosageDisplay)
+    val cleanDosNorm = DoctorSuggestionHelper.normalizeKey(cleanDosage)
+    if (instrNorm == medNorm || instrNorm == dosNorm || instrNorm == cleanDosNorm) return null
+    if (medNorm.length >= 8 && instrNorm.startsWith(medNorm) && instrNorm.length <= medNorm.length + 4) return null
+    return CareFormatting.withNbspUnits(raw)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -99,9 +132,10 @@ fun MedicationDetailSheet(
     Box(modifier = Modifier.fillMaxSize()) {
         GlassBottomSheet(visible = visible && schedule != null, onDismiss = onDismiss) {
             val item = schedule ?: return@GlassBottomSheet
-            val today = remember { LocalDate.now().toEpochDay() }
-            val displayState = remember(item.isActive, item.endDateEpochDay, today) {
-                resolveMedicationDisplayState(item, today)
+            val today = remember { LocalDate.now() }
+            val todayEpoch = today.toEpochDay()
+            val displayState = remember(item.isActive, item.endDateEpochDay, todayEpoch) {
+                resolveMedicationDisplayState(item, todayEpoch)
             }
             val isCritical = item.priority == ReminderPriority.CRITICAL
             val splitParts = remember(item.medicationName) {
@@ -124,19 +158,43 @@ fun MedicationDetailSheet(
                 }
             }
 
-            val startDate = remember(item.startDateEpochDay) { LocalDate.ofEpochDay(item.startDateEpochDay) }
-            val endDate = remember(item.endDateEpochDay) { item.endDateEpochDay?.let { LocalDate.ofEpochDay(it) } }
-            val progressInfo = remember(item.startDateEpochDay, item.endDateEpochDay, today) {
-                val end = item.endDateEpochDay
-                if (end != null && end >= item.startDateEpochDay) {
-                    val total = (end - item.startDateEpochDay + 1L).toInt().coerceAtLeast(1)
-                    val day = (today - item.startDateEpochDay + 1L).toInt().coerceIn(1, total)
+            val rawStartDate = remember(item.startDateEpochDay) { LocalDate.ofEpochDay(item.startDateEpochDay) }
+            val rawEndDate = remember(item.endDateEpochDay) { item.endDateEpochDay?.let { LocalDate.ofEpochDay(it) } }
+            val episodeStartDate = remember(episode?.startedAt) {
+                episode?.startedAt?.let { epochMillisToLocalDateTime(it).toLocalDate() }
+            }
+            // Avoid misleading "Сегодня — Сегодня" when course was created from an earlier episode date
+            val isFallbackSameDayToday = rawStartDate == today && (rawEndDate == null || rawEndDate == today) &&
+                episodeStartDate != null && episodeStartDate.isBefore(today)
+            val startDate = if (isFallbackSameDayToday && episodeStartDate != null) episodeStartDate else rawStartDate
+            val endDate = if (isFallbackSameDayToday) null else rawEndDate
+
+            val courseDateLabel = remember(startDate, endDate) {
+                when {
+                    endDate == null -> "с ${formatShortDateRu(startDate)}"
+                    startDate == endDate -> "${formatShortDateRu(startDate)} · 1${CareFormatting.NBSP}день"
+                    else -> "${formatShortDateRu(startDate)} — ${formatShortDateRu(endDate)}"
+                }
+            }
+            val progressInfo = remember(startDate, endDate, todayEpoch) {
+                if (endDate != null && endDate.isAfter(startDate)) {
+                    val startEpoch = startDate.toEpochDay()
+                    val endEpoch = endDate.toEpochDay()
+                    val total = (endEpoch - startEpoch + 1L).toInt().coerceAtLeast(1)
+                    val day = (todayEpoch - startEpoch + 1L).toInt().coerceIn(1, total)
                     Triple(day, total, day.toFloat() / total.toFloat())
                 } else null
             }
 
+            val cleanDosage = remember(item.dosageDisplay, item.medicationName) {
+                resolveCleanDosageDisplay(item)
+            }
+            val cleanInstructions = remember(item.instructions, item.medicationName, item.dosageDisplay, cleanDosage) {
+                resolveCleanInstructions(item, cleanDosage)
+            }
+
             val stateBg = when (displayState) {
-                MedicationDisplayState.ACTIVE -> colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+                MedicationDisplayState.ACTIVE -> colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
                 MedicationDisplayState.PAUSED -> colors.honeyBg
                 MedicationDisplayState.COMPLETED -> colors.surfaceLevel3
             }
@@ -163,7 +221,7 @@ fun MedicationDetailSheet(
                             .clip(CircleShape)
                             .background(
                                 if (isCritical) colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
-                                else colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+                                else colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -183,7 +241,9 @@ fun MedicationDetailSheet(
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary
                         )
-                        if (episode != null) {
+                        if (episode != null &&
+                            DoctorSuggestionHelper.normalizeKey(episode.title) != DoctorSuggestionHelper.normalizeKey(item.medicationName)
+                        ) {
                             Text(
                                 text = CareFormatting.withNbspUnits(episode.title),
                                 style = MaterialTheme.typography.labelMedium,
@@ -229,26 +289,13 @@ fun MedicationDetailSheet(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        DetailInfoRow(
-                            label = "Дозировка",
-                            value = CareFormatting.withNbspUnits(item.dosageDisplay)
-                        )
-                        DetailInfoRow(
-                            label = "Способ",
-                            value = item.route.labelRu
-                        )
-                        DetailInfoRow(
-                            label = "Схема",
-                            value = CareFormatting.withNbspUnits(patternText)
-                        )
-                        DetailInfoRow(
-                            label = "Курс",
-                            value = if (endDate != null) {
-                                "${formatShortDateRu(startDate)} — ${formatShortDateRu(endDate)}"
-                            } else {
-                                "с ${formatShortDateRu(startDate)} · бессрочно"
-                            }
-                        )
+                        DetailInfoRow(label = "Дозировка", value = cleanDosage)
+                        if (item.route != MedicationRoute.OTHER) {
+                            DetailInfoRow(label = "Способ", value = item.route.labelRu)
+                        }
+                        DetailInfoRow(label = "Схема", value = CareFormatting.withNbspUnits(patternText))
+                        DetailInfoRow(label = "Курс", value = courseDateLabel)
+
                         if (progressInfo != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(
@@ -276,7 +323,8 @@ fun MedicationDetailSheet(
                                 }
                             }
                         }
-                        if (!item.instructions.isNullOrBlank()) {
+
+                        if (cleanInstructions != null) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -291,7 +339,7 @@ fun MedicationDetailSheet(
                                     color = colors.textSecondary
                                 )
                                 Text(
-                                    text = CareFormatting.withNbspUnits(item.instructions),
+                                    text = cleanInstructions,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textPrimary
                                 )
@@ -299,43 +347,42 @@ fun MedicationDetailSheet(
                         }
                     }
 
-                    // Split suggestion card if multiple comma-separated medications are in the title
+                    // Calm tonal split suggestion card (no alarming yellow border, no № prefixes)
                     if (splitParts.size >= 2) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                .background(colors.honeyBg)
-                                .border(1.dp, colors.honey.copy(alpha = 0.45f), RoundedCornerShape(PetPulseRadii.Medium))
-                                .padding(12.dp),
+                                .background(colors.secondarySurface)
+                                .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "Несколько препаратов в одной записи",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.honeyText
+                                color = colors.textPrimary
                             )
                             Text(
-                                text = "Можно разделить на ${splitParts.size}\u00A0отдельных препарата, чтобы отслеживать и редактировать каждый независимо.",
+                                text = "Можно разделить на ${CareFormatting.pluralMedications(splitParts.size)}, чтобы отслеживать каждый независимо.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.honeyText
+                                color = colors.textSecondary
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                splitParts.forEachIndexed { idx, part ->
+                                splitParts.forEach { part ->
                                     DetailBadge(
-                                        text = "№${CareFormatting.NBSP}${idx + 1}: $part",
+                                        text = part,
                                         bg = colors.canvas.copy(alpha = 0.72f),
                                         fg = colors.textPrimary
                                     )
                                 }
                             }
                             GlassSecondaryButton(
-                                text = "Разделить на отдельные (${splitParts.size})",
+                                text = "Разделить (${splitParts.size})",
                                 leadingIcon = Icons.Rounded.CallSplit,
-                                tintColor = colors.honeyText,
+                                tintColor = colors.primary,
                                 onClick = {
                                     haptics.tick()
                                     onSplitClick(item, splitParts)
@@ -391,7 +438,7 @@ fun MedicationDetailSheet(
                         }
                     }
 
-                    // Actions
+                    // Compact actions: Primary Edit + row with Pause & Complete
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassPrimaryButton(
                             text = "Редактировать",
@@ -402,27 +449,31 @@ fun MedicationDetailSheet(
                             }
                         )
 
-                        // Full-width actions guarantee zero truncation on 360dp and large font scales
-                        GlassSecondaryButton(
-                            text = if (item.isActive) "Поставить на паузу" else "Возобновить приём",
-                            leadingIcon = if (item.isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            onClick = {
-                                haptics.tick()
-                                onTogglePauseClick(item)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (displayState != MedicationDisplayState.COMPLETED) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             GlassSecondaryButton(
-                                text = "Завершить препарат",
-                                leadingIcon = Icons.Rounded.CheckCircle,
-                                tintColor = colors.primary,
+                                text = if (item.isActive) "Пауза" else "Возобновить",
+                                leadingIcon = if (item.isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 onClick = {
                                     haptics.tick()
-                                    onCompleteClick(item)
+                                    onTogglePauseClick(item)
                                 },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.weight(1f)
                             )
+                            if (displayState != MedicationDisplayState.COMPLETED) {
+                                GlassSecondaryButton(
+                                    text = "Завершить",
+                                    leadingIcon = Icons.Rounded.CheckCircle,
+                                    tintColor = colors.primary,
+                                    onClick = {
+                                        haptics.tick()
+                                        onCompleteClick(item)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
