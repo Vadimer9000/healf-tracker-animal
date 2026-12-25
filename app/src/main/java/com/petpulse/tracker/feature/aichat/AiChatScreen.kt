@@ -56,16 +56,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowLeft
@@ -75,11 +79,11 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -88,7 +92,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -109,6 +112,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -127,11 +131,16 @@ import com.petpulse.tracker.core.model.AiChatMessage
 import com.petpulse.tracker.core.model.AiChatRole
 import com.petpulse.tracker.core.model.AiChatThread
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.network.api.AiChatVerificationDto
 import com.petpulse.tracker.core.network.api.ApiJson
 import com.petpulse.tracker.core.network.api.ProposedChatActionDto
+import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
+import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
+import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
+import com.petpulse.tracker.core.ui.components.GlassSwitchRow
 import com.petpulse.tracker.core.ui.components.HeaderNewButton
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import androidx.compose.ui.graphics.Brush
@@ -152,23 +161,27 @@ fun AiChatScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    var editingTarget by remember {
+        mutableStateOf<Triple<AiChatMessage, ProposedChatActionDto, AiChatVerificationDto?>?>(null)
+    }
 
     BackHandler {
-        if (state.activeThreadUuid != null) {
-            viewModel.closeActiveThread()
-        } else {
-            onBack()
+        when {
+            editingTarget != null -> editingTarget = null
+            state.activeThreadUuid != null -> viewModel.closeActiveThread()
+            else -> onBack()
         }
     }
 
     OrganicMeshBackground(accentColorIndex = null) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
             // Top bar
             Row(
                 modifier = Modifier
@@ -283,10 +296,33 @@ fun AiChatScreen(
                     onCancelRecording = viewModel::cancelRecording,
                     onStopAndSendRecording = { viewModel.stopRecordingAndSend(activePetUuid) },
                     onToggleAudio = { path -> viewModel.voicePlayer.toggle(path) },
+                    onOpenEditAction = { msg, act, ver -> editingTarget = Triple(msg, act, ver) },
                     onUpdateAction = viewModel::updateProposedAction,
-                    onApplyActions = viewModel::applySelectedActions
+                    onApplyActions = viewModel::applySelectedActions,
+                    onSendCorrectionFeedback = { feedback ->
+                        viewModel.sendCorrectionFeedback(feedback, activePetUuid)
+                    },
+                    onRequestReverify = { viewModel.requestReverify(activePetUuid) }
                 )
             }
+            }
+
+            val currentEdit = editingTarget
+            EditProposedActionSheet(
+                visible = currentEdit != null,
+                action = currentEdit?.second,
+                verification = currentEdit?.third,
+                pets = state.pets,
+                onDismiss = { editingTarget = null },
+                onSave = { updated ->
+                    currentEdit?.first?.let { msg -> viewModel.updateProposedAction(msg, updated) }
+                    editingTarget = null
+                },
+                onAskAiToCorrect = { feedback ->
+                    editingTarget = null
+                    viewModel.sendCorrectionFeedback(feedback, activePetUuid)
+                }
+            )
         }
     }
 }
@@ -669,15 +705,17 @@ private fun DialogConversationView(
     onCancelRecording: () -> Unit,
     onStopAndSendRecording: () -> Unit,
     onToggleAudio: (String) -> Unit,
+    onOpenEditAction: (AiChatMessage, ProposedChatActionDto, AiChatVerificationDto?) -> Unit,
     onUpdateAction: (AiChatMessage, ProposedChatActionDto) -> Unit,
-    onApplyActions: (AiChatMessage, List<ProposedChatActionDto>) -> Unit
+    onApplyActions: (AiChatMessage, List<ProposedChatActionDto>) -> Unit,
+    onSendCorrectionFeedback: (String) -> Unit,
+    onRequestReverify: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
     var draftText by remember { mutableStateOf("") }
     var showAttachMenu by remember { mutableStateOf(false) }
-    var editingTarget by remember { mutableStateOf<Pair<AiChatMessage, ProposedChatActionDto>?>(null) }
 
     val listState = rememberLazyListState()
     LaunchedEffect(state.messages.size, state.isSending) {
@@ -775,10 +813,13 @@ private fun DialogConversationView(
                         pets = state.pets,
                         playbackState = state.playbackState,
                         isApplying = state.isApplying,
+                        isSending = state.isSending,
                         onToggleAudio = onToggleAudio,
-                        onEditAction = { act -> editingTarget = msg to act },
+                        onEditAction = { act, ver -> onOpenEditAction(msg, act, ver) },
                         onUpdateAction = { act -> onUpdateAction(msg, act) },
-                        onApplyActions = { selected -> onApplyActions(msg, selected) }
+                        onApplyActions = { selected -> onApplyActions(msg, selected) },
+                        onSendCorrectionFeedback = onSendCorrectionFeedback,
+                        onRequestReverify = onRequestReverify
                     )
                 }
             }
@@ -1233,18 +1274,6 @@ private fun DialogConversationView(
             }
         }
     }
-
-    editingTarget?.let { (msg, act) ->
-        EditProposedActionDialog(
-            action = act,
-            pets = state.pets,
-            onDismiss = { editingTarget = null },
-            onSave = { updated ->
-                onUpdateAction(msg, updated)
-                editingTarget = null
-            }
-        )
-    }
 }
 
 @Composable
@@ -1253,17 +1282,24 @@ private fun ChatMessageBubble(
     pets: List<Pet>,
     playbackState: VoicePlaybackState,
     isApplying: Boolean,
+    isSending: Boolean,
     onToggleAudio: (String) -> Unit,
-    onEditAction: (ProposedChatActionDto) -> Unit,
+    onEditAction: (ProposedChatActionDto, AiChatVerificationDto?) -> Unit,
     onUpdateAction: (ProposedChatActionDto) -> Unit,
-    onApplyActions: (List<ProposedChatActionDto>) -> Unit
+    onApplyActions: (List<ProposedChatActionDto>) -> Unit,
+    onSendCorrectionFeedback: (String) -> Unit,
+    onRequestReverify: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
     val isUser = message.role == AiChatRole.USER
     val actions = remember(message.proposedActionsJson) { AiChatViewModel.decodeActions(message.proposedActionsJson) }
     val appliedIds = remember(message.appliedActionIdsJson) { AiChatViewModel.decodeAppliedIds(message.appliedActionIdsJson) }
     val warnings = remember(message.warningsJson) { AiChatViewModel.decodeWarnings(message.warningsJson) }
     val questions = remember(message.questionsJson) { AiChatViewModel.decodeQuestions(message.questionsJson) }
+    val verification = remember(message.verificationJson) { AiChatViewModel.decodeVerification(message.verificationJson) }
+    var showInlineCorrection by remember(message.uuid) { mutableStateOf(false) }
+    var inlineCorrectionText by remember(message.uuid) { mutableStateOf("") }
     val selectedMap = remember(message.uuid, actions.size) {
         mutableStateMapOf<String, Boolean>().apply {
             actions.forEach { put(it.actionId, it.actionId !in appliedIds) }
@@ -1413,7 +1449,16 @@ private fun ChatMessageBubble(
                     }
                 }
 
-                // Proposed action draft cards
+                // Verification report & proposed action confirmation cards
+                val hasUnapplied = actions.any { it.actionId !in appliedIds }
+                if (verification != null && actions.isNotEmpty()) {
+                    VerificationStatusCard(
+                        verification = verification,
+                        showReverify = verification.status.uppercase() == "SKIPPED" && hasUnapplied && !isSending,
+                        onReverify = onRequestReverify
+                    )
+                }
+
                 if (actions.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         actions.forEach { act ->
@@ -1424,10 +1469,23 @@ private fun ChatMessageBubble(
                                 "UPDATE" -> colors.honey
                                 else -> colors.primary
                             }
-                            val opLabel = when (act.operation.uppercase()) {
-                                "DELETE" -> "Удалено"
-                                "UPDATE" -> "Обновлено"
-                                else -> if (act.entityType == "pets") "Создан профиль" else "Добавлено"
+                            val opLabel = if (isApplied) {
+                                when (act.operation.uppercase()) {
+                                    "DELETE" -> "Удалено"
+                                    "UPDATE" -> "Обновлено"
+                                    else -> if (act.entityType == "pets") "Создан профиль" else "Добавлено"
+                                }
+                            } else {
+                                AiChatActionFieldFormatter.operationLabelRu(act.operation, act.entityType)
+                            }
+                            val previewFields = remember(act.entityType, act.data) {
+                                AiChatActionFieldFormatter.formatPreviewFields(act.entityType, act.data)
+                            }
+                            val actionCorrections = remember(verification, act.actionId) {
+                                verification?.corrections?.filter { it.actionId == act.actionId }.orEmpty()
+                            }
+                            val actionIssues = remember(verification, act.actionId) {
+                                verification?.issues?.filter { it.actionId == act.actionId }.orEmpty()
                             }
                             Column(
                                 modifier = Modifier
@@ -1435,7 +1493,7 @@ private fun ChatMessageBubble(
                                     .clip(RoundedCornerShape(PetPulseRadii.Medium))
                                     .background(colors.secondarySurface)
                                     .padding(11.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1469,14 +1527,24 @@ private fun ChatMessageBubble(
                                         )
                                     }
                                     if (!isApplied) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Edit,
-                                            contentDescription = "Изменить",
-                                            tint = colors.textSecondary,
+                                        Box(
                                             modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable { onEditAction(act) }
-                                        )
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.canvas.copy(alpha = 0.65f))
+                                                .clickable {
+                                                    haptics.tick()
+                                                    onEditAction(act, verification)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Корректировать",
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -1485,6 +1553,58 @@ private fun ChatMessageBubble(
                                         text = act.summary,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary
+                                    )
+                                }
+
+                                // Human-readable field-by-field preview of what will be saved
+                                if (previewFields.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                            .background(colors.canvas.copy(alpha = if (colors.isDark) 0.45f else 0.65f))
+                                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        previewFields.forEach { field ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Text(
+                                                    text = field.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary,
+                                                    modifier = Modifier.padding(end = 8.dp)
+                                                )
+                                                Text(
+                                                    text = field.value,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = colors.textPrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Per-action verification corrections & issues
+                                actionCorrections.forEach { corr ->
+                                    Text(
+                                        text = "✓ ${AiChatActionFieldFormatter.fieldLabelRu(corr.field)}: ${corr.before} → ${corr.after}" +
+                                            if (corr.reason.isNotBlank()) " (${corr.reason})" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.primary
+                                    )
+                                }
+                                actionIssues.forEach { issue ->
+                                    val issueColor = if (issue.severity == "CRITICAL") colors.terracotta else colors.honey
+                                    Text(
+                                        text = "⚠ ${AiChatActionFieldFormatter.issueCategoryLabelRu(issue.category)}: ${issue.message}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = issueColor
                                     )
                                 }
 
@@ -1537,6 +1657,68 @@ private fun ChatMessageBubble(
                                 onClick = { onApplyActions(toApply) }
                             )
                         }
+
+                        if (hasUnapplied) {
+                            AnimatedVisibility(
+                                visible = showInlineCorrection,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(colors.secondarySurface)
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GlassInputField(
+                                        value = inlineCorrectionText,
+                                        onValueChange = { inlineCorrectionText = it },
+                                        label = "Что поправить или уточнить",
+                                        placeholder = "Напр.: это было вчера, доза 0.05 мл",
+                                        singleLine = false,
+                                        maxLines = 3
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        GlassSecondaryButton(
+                                            text = "Отмена",
+                                            onClick = { showInlineCorrection = false },
+                                            height = 38.dp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        GlassPrimaryButton(
+                                            text = "Отправить",
+                                            enabled = inlineCorrectionText.isNotBlank() && !isSending,
+                                            height = 38.dp,
+                                            onClick = {
+                                                val txt = inlineCorrectionText
+                                                inlineCorrectionText = ""
+                                                showInlineCorrection = false
+                                                onSendCorrectionFeedback(txt)
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!showInlineCorrection) {
+                                GlassSecondaryButton(
+                                    text = "Уточнить / исправить с ИИ",
+                                    leadingIcon = Icons.Rounded.Edit,
+                                    height = 38.dp,
+                                    onClick = {
+                                        haptics.tick()
+                                        showInlineCorrection = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1545,41 +1727,337 @@ private fun ChatMessageBubble(
 }
 
 @Composable
-private fun EditProposedActionDialog(
-    action: ProposedChatActionDto,
-    pets: List<Pet>,
-    onDismiss: () -> Unit,
-    onSave: (ProposedChatActionDto) -> Unit
+private fun VerificationStatusCard(
+    verification: AiChatVerificationDto,
+    showReverify: Boolean,
+    onReverify: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
-    var title by remember(action.actionId) { mutableStateOf(action.title) }
-    var summary by remember(action.actionId) { mutableStateOf(action.summary) }
-    var selectedPetUuid by remember(action.actionId) { mutableStateOf(action.targetPetUuid) }
-    var selectedPetName by remember(action.actionId) { mutableStateOf(action.targetPetName) }
-    var dataJson by remember(action.actionId) {
-        mutableStateOf(ApiJson.instance.encodeToString(JsonObject.serializer(), action.data))
+    val haptics = currentAppHaptics()
+    val statusUpper = verification.status.uppercase()
+    val tint = when (statusUpper) {
+        "PASSED", "CORRECTED" -> colors.primary
+        "NEEDS_ATTENTION" -> if (verification.issues.any { it.severity == "CRITICAL" }) colors.terracotta else colors.honey
+        else -> colors.textSecondary
     }
-    var jsonError by remember { mutableStateOf<String?>(null) }
+    val icon = when (statusUpper) {
+        "PASSED" -> Icons.Rounded.CheckCircle
+        "CORRECTED" -> Icons.Rounded.FactCheck
+        "NEEDS_ATTENTION" -> Icons.Rounded.Warning
+        else -> Icons.Rounded.Refresh
+    }
+    val hasDetails = verification.corrections.isNotEmpty() || verification.issues.isNotEmpty()
+    var expanded by remember(verification) {
+        mutableStateOf(
+            statusUpper == "NEEDS_ATTENTION" ||
+                (statusUpper == "CORRECTED" && verification.corrections.size <= 3)
+        )
+    }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Правка черновика") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassInputField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = "Заголовок",
-                    placeholder = "Например, Вес: 4.2 кг"
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+            .background(tint.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+            .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(PetPulseRadii.Medium))
+            .clickable(enabled = hasDetails) { expanded = !expanded }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = AiChatActionFieldFormatter.verificationStatusLabel(statusUpper),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = tint,
+                modifier = Modifier.weight(1f)
+            )
+            if (hasDetails) {
+                Text(
+                    text = if (expanded) "Скрыть" else "Детали",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tint.copy(alpha = 0.85f)
                 )
-                GlassInputField(
-                    value = summary,
-                    onValueChange = { summary = it },
-                    label = "Описание",
-                    placeholder = "Что именно изменить",
-                    singleLine = false,
-                    maxLines = 3
+            }
+        }
+
+        if (verification.summary.isNotBlank()) {
+            Text(
+                text = verification.summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textPrimary.copy(alpha = 0.88f)
+            )
+        }
+
+        if (verification.checkedSources.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                verification.checkedSources.distinct().forEach { src ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                            .background(colors.canvas.copy(alpha = if (colors.isDark) 0.45f else 0.72f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = AiChatActionFieldFormatter.sourceLabelRu(src),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = expanded && hasDetails) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                verification.corrections.forEach { corr ->
+                    Text(
+                        text = "• ${AiChatActionFieldFormatter.fieldLabelRu(corr.field)}: ${corr.before} → ${corr.after}" +
+                            if (corr.reason.isNotBlank()) " — ${corr.reason}" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary
+                    )
+                }
+                verification.issues.forEach { issue ->
+                    val issueTint = if (issue.severity == "CRITICAL") colors.terracotta else colors.honey
+                    Text(
+                        text = "• ${AiChatActionFieldFormatter.issueCategoryLabelRu(issue.category)}: ${issue.message}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = issueTint
+                    )
+                }
+            }
+        }
+
+        if (showReverify) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                    .background(colors.secondarySurface)
+                    .clickable {
+                        haptics.tick()
+                        onReverify()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Перепроверить",
+                    tint = colors.primary,
+                    modifier = Modifier.size(13.dp)
                 )
+                Text(
+                    text = "Перепроверить",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditProposedActionSheet(
+    visible: Boolean,
+    action: ProposedChatActionDto?,
+    verification: AiChatVerificationDto?,
+    pets: List<Pet>,
+    onDismiss: () -> Unit,
+    onSave: (ProposedChatActionDto) -> Unit,
+    onAskAiToCorrect: (String) -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    val haptics = currentAppHaptics()
+
+    GlassBottomSheet(visible = visible && action != null, onDismiss = onDismiss) {
+        if (action == null) return@GlassBottomSheet
+        val fieldSpecs = remember(action.actionId, action.entityType, action.data) {
+            AiChatActionFieldFormatter.buildEditableFields(action.entityType, action.data)
+        }
+        val editedFieldValues = remember(action.actionId, action.data) {
+            mutableStateMapOf<String, String>().apply {
+                fieldSpecs.forEach { put(it.key, it.initialValue) }
+            }
+        }
+        var title by remember(action.actionId) { mutableStateOf(action.title) }
+        var summary by remember(action.actionId) { mutableStateOf(action.summary) }
+        var selectedPetUuid by remember(action.actionId) { mutableStateOf(action.targetPetUuid) }
+        var selectedPetName by remember(action.actionId) { mutableStateOf(action.targetPetName) }
+        var showRawJson by remember(action.actionId) { mutableStateOf(fieldSpecs.isEmpty()) }
+        var rawJsonDirty by remember(action.actionId) { mutableStateOf(false) }
+        var dataJson by remember(action.actionId) {
+            mutableStateOf(ApiJson.instance.encodeToString(JsonObject.serializer(), action.data))
+        }
+        var aiFeedbackText by remember(action.actionId) { mutableStateOf("") }
+        var validationError by remember(action.actionId) { mutableStateOf<String?>(null) }
+
+        val actionCorrections = remember(verification, action.actionId) {
+            verification?.corrections?.filter { it.actionId == action.actionId }.orEmpty()
+        }
+        val actionIssues = remember(verification, action.actionId) {
+            verification?.issues?.filter { it.actionId == action.actionId }.orEmpty()
+        }
+        val opLabel = AiChatActionFieldFormatter.operationLabelRu(action.operation, action.entityType)
+        val opColor = when (action.operation.uppercase()) {
+            "DELETE" -> colors.terracotta
+            "UPDATE" -> colors.honey
+            else -> colors.primary
+        }
+
+        val saveAction = {
+            val resolvedData: JsonObject? = if (rawJsonDirty) {
+                val parsed = runCatching {
+                    ApiJson.instance.decodeFromString(JsonObject.serializer(), dataJson)
+                }.getOrNull()
+                if (parsed == null) {
+                    validationError = "Некорректный JSON"
+                    null
+                } else parsed
+            } else {
+                val (merged, err) = AiChatActionFieldFormatter.applyEditableFields(
+                    baseData = action.data,
+                    specs = fieldSpecs,
+                    editedValues = editedFieldValues
+                )
+                if (err != null) {
+                    validationError = err
+                    null
+                } else merged
+            }
+
+            if (resolvedData != null) {
+                haptics.confirm()
+                onSave(
+                    action.copy(
+                        title = title.trim().ifBlank { action.title },
+                        summary = summary.trim(),
+                        targetPetUuid = selectedPetUuid,
+                        targetPetName = selectedPetName,
+                        petResolutionConfidence = "HIGH",
+                        data = resolvedData
+                    )
+                )
+            }
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Header with top-right Save/Done action
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Закрыть",
+                    size = 36.dp,
+                    onClick = onDismiss
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Корректировка ответа",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$opLabel · ${AiChatActionExecutor.entityLabelRu(action.entityType)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = opColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                        .background(colors.primary)
+                        .clickable { saveAction() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Готово",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.onPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            validationError?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.terracotta,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+
+            // Scrollable form body
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (actionCorrections.isNotEmpty() || actionIssues.isNotEmpty() || action.missingFields.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                            .background(colors.secondarySurface)
+                            .border(1.dp, colors.honey.copy(alpha = 0.45f), RoundedCornerShape(PetPulseRadii.Medium))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Результаты проверки",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        actionCorrections.forEach { corr ->
+                            Text(
+                                text = "✓ ${AiChatActionFieldFormatter.fieldLabelRu(corr.field)}: ${corr.before} → ${corr.after}" +
+                                    if (corr.reason.isNotBlank()) " (${corr.reason})" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.primary
+                            )
+                        }
+                        actionIssues.forEach { issue ->
+                            Text(
+                                text = "⚠ ${AiChatActionFieldFormatter.issueCategoryLabelRu(issue.category)}: ${issue.message}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (issue.severity == "CRITICAL") colors.terracotta else colors.honey
+                            )
+                        }
+                        if (action.missingFields.isNotEmpty()) {
+                            Text(
+                                text = "Не хватает: ${action.missingFields.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.honey
+                            )
+                        }
+                    }
+                }
+
                 if (pets.isNotEmpty() && action.entityType !in setOf("vetClinics", "vetDoctors")) {
                     Text(
                         text = "Питомец",
@@ -1602,54 +2080,190 @@ private fun EditProposedActionDialog(
                         }
                     }
                 }
+
                 GlassInputField(
-                    value = dataJson,
-                    onValueChange = {
-                        dataJson = it
-                        jsonError = null
-                    },
-                    label = "Поля записи (JSON)",
-                    placeholder = "{}",
-                    singleLine = false,
-                    maxLines = 6,
-                    isError = jsonError != null
+                    value = title,
+                    onValueChange = { title = it },
+                    label = "Заголовок карточки",
+                    placeholder = "Например, Вес: 4.2 кг"
                 )
-                jsonError?.let {
-                    Text(text = it, style = MaterialTheme.typography.labelSmall, color = colors.terracotta)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val parsed = runCatching {
-                        ApiJson.instance.decodeFromString(JsonObject.serializer(), dataJson)
-                    }.getOrNull()
-                    if (parsed == null) {
-                        jsonError = "Некорректный JSON"
-                    } else {
-                        onSave(
-                            action.copy(
-                                title = title.trim().ifBlank { action.title },
-                                summary = summary.trim(),
-                                targetPetUuid = selectedPetUuid,
-                                targetPetName = selectedPetName,
-                                petResolutionConfidence = "HIGH",
-                                data = parsed
+                GlassInputField(
+                    value = summary,
+                    onValueChange = { summary = it },
+                    label = "Описание",
+                    placeholder = "Что именно будет внесено",
+                    singleLine = false,
+                    maxLines = 3
+                )
+
+                if (fieldSpecs.isNotEmpty()) {
+                    Text(
+                        text = "Данные записи",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    fieldSpecs.forEach { spec ->
+                        val curVal = editedFieldValues[spec.key].orEmpty()
+                        when (spec.kind) {
+                            EditableFieldKind.TEXT -> GlassInputField(
+                                value = curVal,
+                                onValueChange = {
+                                    editedFieldValues[spec.key] = it
+                                    rawJsonDirty = false
+                                    validationError = null
+                                },
+                                label = spec.label,
+                                placeholder = spec.placeholder
                             )
-                        )
+                            EditableFieldKind.MULTILINE -> GlassInputField(
+                                value = curVal,
+                                onValueChange = {
+                                    editedFieldValues[spec.key] = it
+                                    rawJsonDirty = false
+                                    validationError = null
+                                },
+                                label = spec.label,
+                                placeholder = spec.placeholder,
+                                singleLine = false,
+                                maxLines = 3
+                            )
+                            EditableFieldKind.DECIMAL -> GlassInputField(
+                                value = curVal,
+                                onValueChange = {
+                                    editedFieldValues[spec.key] = it
+                                    rawJsonDirty = false
+                                    validationError = null
+                                },
+                                label = spec.label,
+                                placeholder = spec.placeholder,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                            )
+                            EditableFieldKind.INTEGER -> GlassInputField(
+                                value = curVal,
+                                onValueChange = {
+                                    editedFieldValues[spec.key] = it
+                                    rawJsonDirty = false
+                                    validationError = null
+                                },
+                                label = spec.label,
+                                placeholder = spec.placeholder,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            )
+                            EditableFieldKind.TIME_LIST -> GlassInputField(
+                                value = curVal,
+                                onValueChange = {
+                                    editedFieldValues[spec.key] = it
+                                    rawJsonDirty = false
+                                    validationError = null
+                                },
+                                label = spec.label,
+                                placeholder = spec.placeholder
+                            )
+                            EditableFieldKind.BOOLEAN -> GlassSwitchRow(
+                                title = spec.label,
+                                checked = curVal.equals("true", ignoreCase = true),
+                                onCheckedChange = {
+                                    editedFieldValues[spec.key] = it.toString()
+                                    rawJsonDirty = false
+                                    validationError = null
+                                }
+                            )
+                            EditableFieldKind.ENUM_CHIPS -> Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = spec.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    spec.options.forEach { (code, label) ->
+                                        SelectablePillChip(
+                                            label = label,
+                                            selected = curVal.equals(code, ignoreCase = true),
+                                            onClick = {
+                                                editedFieldValues[spec.key] = code
+                                                rawJsonDirty = false
+                                                validationError = null
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            ) {
-                Text("Сохранить")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Отмена")
+
+                // Advanced raw JSON fallback
+                CollapsibleGlassSection(
+                    title = "Расширенные поля (JSON)",
+                    expanded = showRawJson,
+                    onToggle = {
+                        if (!showRawJson && !rawJsonDirty && fieldSpecs.isNotEmpty()) {
+                            val (previewMerged, _) = AiChatActionFieldFormatter.applyEditableFields(
+                                action.data,
+                                fieldSpecs,
+                                editedFieldValues
+                            )
+                            if (previewMerged != null) {
+                                dataJson = ApiJson.instance.encodeToString(JsonObject.serializer(), previewMerged)
+                            }
+                        }
+                        showRawJson = !showRawJson
+                    }
+                ) {
+                    GlassInputField(
+                        value = dataJson,
+                        onValueChange = {
+                            dataJson = it
+                            rawJsonDirty = true
+                            validationError = null
+                        },
+                        label = "JSON",
+                        placeholder = "{}",
+                        singleLine = false,
+                        maxLines = 6,
+                        isError = validationError != null && rawJsonDirty
+                    )
+                }
+
+                // Free-text correction sent back to AI for re-checking
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                        .background(colors.secondarySurface)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassInputField(
+                        value = aiFeedbackText,
+                        onValueChange = { aiFeedbackText = it },
+                        label = "Попросить ИИ поправить и перепроверить",
+                        placeholder = "Напр.: проверь дозу по фото, это было вчера вечером",
+                        singleLine = false,
+                        maxLines = 3
+                    )
+                    GlassSecondaryButton(
+                        text = "Отправить ИИ на правку",
+                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        height = 38.dp,
+                        onClick = {
+                            if (aiFeedbackText.isNotBlank()) {
+                                haptics.confirm()
+                                onAskAiToCorrect(aiFeedbackText)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
-    )
+    }
 }
 
 @Composable

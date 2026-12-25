@@ -448,6 +448,32 @@ data class ProposedChatActionDto(
 )
 
 @Serializable
+data class ChatVerificationCorrectionDto(
+    val actionId: String? = null,
+    val field: String = "",
+    val before: String = "",
+    val after: String = "",
+    val reason: String = ""
+)
+
+@Serializable
+data class ChatVerificationIssueDto(
+    val actionId: String? = null,
+    val severity: String = "WARNING",
+    val category: String = "LOGIC",
+    val message: String = ""
+)
+
+@Serializable
+data class AiChatVerificationDto(
+    val status: String = "PASSED",
+    val summary: String = "",
+    val checkedSources: List<String> = emptyList(),
+    val corrections: List<ChatVerificationCorrectionDto> = emptyList(),
+    val issues: List<ChatVerificationIssueDto> = emptyList()
+)
+
+@Serializable
 data class AiChatResponseDto(
     val threadTitle: String? = null,
     val replyText: String = "",
@@ -455,6 +481,7 @@ data class AiChatResponseDto(
     val proposedActions: List<ProposedChatActionDto> = emptyList(),
     val warnings: List<ChatActionWarningDto> = emptyList(),
     val questions: List<String> = emptyList(),
+    val verification: AiChatVerificationDto? = null,
     val disclaimer: String = "",
     val quotaRemaining: Int = 0
 )

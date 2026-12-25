@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 from app.ai.providers import AIProvider, ChatProviderInput, DocumentAttachment, get_ai_provider
 from app.ai.schemas import (
     AiChatResult,
+    AiChatVerificationReport,
     AnamnesisRequest,
     AnamnesisResult,
     AnalyzeDocumentResult,
@@ -134,6 +135,20 @@ class MockAIProvider(AIProvider):
                 )
             ],
             questions=["Это сегодняшний замер?"],
+            verification=AiChatVerificationReport(
+                status="PASSED",
+                summary="Орфография и логика проверены — расхождений не найдено.",
+                checkedSources=[
+                    src
+                    for src, present in (
+                        ("TEXT", bool(payload.message_text.strip())),
+                        ("AUDIO", payload.audio is not None),
+                        ("IMAGE", any(f.mime_type.startswith("image/") for f in payload.files)),
+                        ("PDF", any(f.mime_type == "application/pdf" for f in payload.files)),
+                    )
+                    if present
+                ],
+            ),
         )
 
 

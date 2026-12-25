@@ -50,6 +50,7 @@ data class AiChatMessage(
     val appliedActionIdsJson: String? = null,
     val warningsJson: String? = null,
     val questionsJson: String? = null,
+    val verificationJson: String? = null,
     val disclaimer: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,

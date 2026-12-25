@@ -637,3 +637,9 @@ val MIGRATION_9_10: Migration = object : Migration(9, 10) {
         db.execSQL("ALTER TABLE `vet_visits` ADD COLUMN `doctorPhone` TEXT")
     }
 }
+
+val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `ai_chat_messages` ADD COLUMN `verificationJson` TEXT")
+    }
+}

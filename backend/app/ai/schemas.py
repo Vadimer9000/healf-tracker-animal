@@ -11,6 +11,15 @@ DEFAULT_DISCLAIMER = (
 )
 
 ChatActionOperation = Literal["CREATE", "UPDATE", "DELETE"]
+VerificationStatus = Literal["PASSED", "CORRECTED", "NEEDS_ATTENTION", "SKIPPED"]
+VerificationSource = Literal["TEXT", "AUDIO", "IMAGE", "PDF"]
+VerificationIssueCategory = Literal[
+    "SPELLING",
+    "LOGIC",
+    "SOURCE_MISMATCH",
+    "SAFETY",
+    "MISSING_DATA",
+]
 ChatEntityType = Literal[
     "pets",
     "weightRecords",
@@ -169,6 +178,29 @@ class ChatActionWarning(BaseModel):
     detail: str
 
 
+class ChatVerificationCorrection(BaseModel):
+    actionId: str | None = None
+    field: str = Field(..., min_length=1, max_length=100)
+    before: str = Field(default="", max_length=500)
+    after: str = Field(default="", max_length=500)
+    reason: str = Field(default="", max_length=500)
+
+
+class ChatVerificationIssue(BaseModel):
+    actionId: str | None = None
+    severity: RiskSeverity = "WARNING"
+    category: VerificationIssueCategory = "LOGIC"
+    message: str = Field(..., min_length=1, max_length=500)
+
+
+class AiChatVerificationReport(BaseModel):
+    status: VerificationStatus = "PASSED"
+    summary: str = Field(default="", max_length=1000)
+    checkedSources: list[VerificationSource] = Field(default_factory=list)
+    corrections: list[ChatVerificationCorrection] = Field(default_factory=list)
+    issues: list[ChatVerificationIssue] = Field(default_factory=list)
+
+
 class ProposedChatAction(BaseModel):
     actionId: str = Field(..., min_length=1, max_length=64)
     operation: ChatActionOperation = "CREATE"
@@ -192,6 +224,7 @@ class AiChatResult(BaseModel):
     proposedActions: list[ProposedChatAction] = Field(default_factory=list)
     warnings: list[ChatActionWarning] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
+    verification: AiChatVerificationReport | None = None
     disclaimer: str = DEFAULT_DISCLAIMER
 
     @field_validator("disclaimer")
@@ -199,6 +232,14 @@ class AiChatResult(BaseModel):
     def ensure_chat_disclaimer(cls, v: str) -> str:
         text = (v or "").strip()
         return text if text else DEFAULT_DISCLAIMER
+
+
+class AiChatVerificationOutput(BaseModel):
+    verification: AiChatVerificationReport
+    replyText: str | None = None
+    proposedActions: list[ProposedChatAction] = Field(default_factory=list)
+    warnings: list[ChatActionWarning] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)
 
 
 class AiChatResponse(AiChatResult):

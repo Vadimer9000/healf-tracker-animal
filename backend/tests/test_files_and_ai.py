@@ -334,6 +334,8 @@ async def test_ai_chat_audio_text_files_and_quota(
     assert body["transcript"] == "Рекс весит 18.5 килограмм"
     assert body["proposedActions"][0]["entityType"] == "weightRecords"
     assert body["proposedActions"][0]["attachUploadedIndices"] == [0]
+    assert body["verification"]["status"] == "PASSED"
+    assert set(body["verification"]["checkedSources"]) == {"AUDIO", "IMAGE"}
     assert body["quotaRemaining"] == 2
     assert mock_ai.chat_calls == 1
 
@@ -505,3 +507,284 @@ async def test_openai_compat_uses_high_image_detail(monkeypatch):
     assert len(image_blocks) == 1
     assert image_blocks[0]["image_url"]["detail"] == "high"
     assert captured[0]["temperature"] == 0.1
+
+
+@pytest.mark.asyncio
+async def test_gemini_chat_runs_post_proposal_verification_pass(monkeypatch):
+    import copy
+    import httpx
+    from app.ai.providers import ChatProviderInput, DocumentAttachment, GeminiProvider
+    from app.config import Settings
+
+    settings = Settings(
+        ai_provider="gemini",
+        ai_api_key="dummy-test-key",
+        ai_model="gemini-2.5-flash",
+    )
+    provider = GeminiProvider(settings)
+    captured_bodies: list[dict] = []
+
+    class FakeClient:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            captured_bodies.append(copy.deepcopy(json))
+            return self._responses.pop(0)
+
+    draft_json = json.dumps({
+        "threadTitle": "Вес Рекса",
+        "replyText": "Запишу вес 420 г.",
+        "transcript": None,
+        "proposedActions": [
+            {
+                "actionId": "act_1",
+                "operation": "CREATE",
+                "entityType": "weightRecords",
+                "targetPetUuid": "pet-1",
+                "targetPetName": "Рекс",
+                "petResolutionConfidence": "HIGH",
+                "title": "Вес: 420 г",
+                "summary": "Добавить вес Рексу",
+                "data": {"weightGrams": 420.0},
+            }
+        ],
+        "warnings": [],
+        "questions": [],
+    }, ensure_ascii=False)
+
+    verify_json = json.dumps({
+        "verification": {
+            "status": "PASSED",  # intentionally wrong: should be upgraded to CORRECTED
+            "summary": "",
+            "checkedSources": ["TEXT"],
+            "corrections": [
+                {
+                    "actionId": "act_1",
+                    "field": "weightGrams",
+                    "before": "420",
+                    "after": "4200",
+                    "reason": "В тексте 4.2 кг — перевод в граммы",
+                }
+            ],
+            "issues": [],
+        },
+        "replyText": "Запишу вес 4.2 кг (исправил ошибку единиц).",
+        "proposedActions": [
+            {
+                "actionId": "act_1",
+                "operation": "CREATE",
+                "entityType": "weightRecords",
+                "targetPetUuid": "pet-1",
+                "targetPetName": "Рекс",
+                "petResolutionConfidence": "HIGH",
+                "title": "Вес: 4.2 кг",
+                "summary": "Добавить вес 4200 г Рексу",
+                "data": {"weightGrams": 4200.0},
+            }
+        ],
+        "warnings": [],
+        "questions": [],
+    }, ensure_ascii=False)
+
+    # 1. With proposedActions + photo + PDF: runs 2nd pass with temp=0.0, high res, and all media
+    monkeypatch.setattr(
+        provider,
+        "_make_client",
+        lambda: FakeClient([
+            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": draft_json}]}}]}),
+            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": verify_json}]}}]}),
+        ]),
+    )
+    payload = ChatProviderInput(
+        household_context_json='{"pets":[{"uuid":"pet-1","name":"Рекс","species":"DOG"}]}',
+        history_json="[]",
+        pending_drafts_json="[]",
+        message_text="Рекс весит 4.2 кг",
+        audio=None,
+        files=[
+            DocumentAttachment(filename="scale.jpg", mime_type="image/jpeg", data=MINIMAL_JPEG),
+            DocumentAttachment(filename="visit.pdf", mime_type="application/pdf", data=MINIMAL_PDF),
+        ],
+    )
+    res = await provider.chat(payload)
+    assert len(captured_bodies) == 2
+    assert captured_bodies[1]["generationConfig"]["temperature"] == 0.0
+    assert captured_bodies[1]["generationConfig"]["mediaResolution"] == "MEDIA_RESOLUTION_HIGH"
+    verify_parts = captured_bodies[1]["contents"][0]["parts"]
+    assert sum(1 for p in verify_parts if "inline_data" in p) == 2
+    assert res.proposedActions[0].data["weightGrams"] == 4200.0
+    assert res.replyText == "Запишу вес 4.2 кг (исправил ошибку единиц)."
+    assert res.verification is not None
+    assert res.verification.status == "CORRECTED"
+    assert set(res.verification.checkedSources) == {"TEXT", "IMAGE", "PDF"}
+    assert len(res.verification.corrections) == 1
+
+    # 2. Pure Q&A without proposedActions: skips 2nd pass
+    captured_bodies.clear()
+    qa_json = json.dumps({
+        "replyText": "Сегодня синулокс уже давали в 09:00.",
+        "proposedActions": [],
+    }, ensure_ascii=False)
+    monkeypatch.setattr(
+        provider,
+        "_make_client",
+        lambda: FakeClient([
+            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": qa_json}]}}]}),
+        ]),
+    )
+    qa_res = await provider.chat(
+        ChatProviderInput(
+            household_context_json="{}",
+            history_json="[]",
+            pending_drafts_json="[]",
+            message_text="Дали ли сегодня синулокс?",
+            audio=None,
+            files=[],
+        )
+    )
+    assert len(captured_bodies) == 1
+    assert qa_res.verification is None
+
+    # 3. Verification pass failure degrades gracefully to SKIPPED without losing draft
+    captured_bodies.clear()
+    monkeypatch.setattr(
+        provider,
+        "_make_client",
+        lambda: FakeClient([
+            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": draft_json}]}}]}),
+            httpx.Response(503),
+        ]),
+    )
+    skip_res = await provider.chat(payload)
+    assert len(skip_res.proposedActions) == 1
+    assert skip_res.verification is not None
+    assert skip_res.verification.status == "SKIPPED"
+    assert set(skip_res.verification.checkedSources) == {"TEXT", "IMAGE", "PDF"}
+
+
+def test_merge_verified_chat_result_guards():
+    from app.ai.providers import _merge_verified_chat_result
+    from app.ai.schemas import (
+        AiChatResult,
+        AiChatVerificationOutput,
+        AiChatVerificationReport,
+        ChatVerificationIssue,
+        ProposedChatAction,
+    )
+
+    draft = AiChatResult(
+        replyText="Черновик",
+        proposedActions=[
+            ProposedChatAction(
+                actionId="act_1",
+                operation="CREATE",
+                entityType="weightRecords",
+                title="Вес: 4.2 кг",
+                data={"weightGrams": 4200.0},
+            )
+        ],
+    )
+    verified = AiChatVerificationOutput(
+        verification=AiChatVerificationReport(
+            status="PASSED",
+            issues=[
+                ChatVerificationIssue(
+                    actionId="act_1",
+                    severity="WARNING",
+                    category="SAFETY",
+                    message="Проверьте дозировку с врачом",
+                )
+            ],
+        ),
+        proposedActions=[],  # simulate buggy verifier dropping actions
+    )
+    merged = _merge_verified_chat_result(draft, verified, ["TEXT", "IMAGE"])
+    assert len(merged.proposedActions) == 1
+    assert merged.verification is not None
+    assert merged.verification.status == "NEEDS_ATTENTION"
+    assert merged.verification.checkedSources == ["TEXT", "IMAGE"]
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_chat_runs_verification_pass(monkeypatch):
+    import httpx
+    from app.ai.providers import ChatProviderInput, DocumentAttachment, OpenAICompatibleProvider
+    from app.config import Settings
+
+    settings = Settings(
+        ai_provider="openai_compatible",
+        ai_api_key="dummy-key",
+        ai_model="gpt-4o-mini",
+    )
+    provider = OpenAICompatibleProvider(settings)
+    captured: list[dict] = []
+    responses = [
+        json.dumps({
+            "replyText": "Добавлю вес",
+            "proposedActions": [{
+                "actionId": "act_1",
+                "operation": "CREATE",
+                "entityType": "weightRecords",
+                "title": "Вес: 4.2 кг",
+                "data": {"weightGrams": 4200.0},
+            }],
+        }, ensure_ascii=False),
+        json.dumps({
+            "verification": {
+                "status": "PASSED",
+                "summary": "Всё корректно.",
+                "checkedSources": ["TEXT", "IMAGE"],
+                "corrections": [],
+                "issues": [],
+            },
+            "proposedActions": [{
+                "actionId": "act_1",
+                "operation": "CREATE",
+                "entityType": "weightRecords",
+                "title": "Вес: 4.2 кг",
+                "data": {"weightGrams": 4200.0},
+            }],
+        }, ensure_ascii=False),
+    ]
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json=None, headers=None):
+            captured.append(json)
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": responses.pop(0)}}]},
+            )
+
+    monkeypatch.setattr(provider, "_make_client", lambda: FakeClient())
+    res = await provider.chat(
+        ChatProviderInput(
+            household_context_json="{}",
+            history_json="[]",
+            pending_drafts_json="[]",
+            message_text="4.2 кг",
+            audio=None,
+            files=[DocumentAttachment(filename="w.jpg", mime_type="image/jpeg", data=MINIMAL_JPEG)],
+        )
+    )
+    assert len(captured) == 2
+    assert captured[1]["temperature"] == 0.0
+    assert res.verification is not None
+    assert res.verification.status == "PASSED"
+    image_blocks = [
+        part for part in captured[1]["messages"][1]["content"] if part.get("type") == "image_url"
+    ]
+    assert len(image_blocks) == 1
+    assert image_blocks[0]["image_url"]["detail"] == "high"

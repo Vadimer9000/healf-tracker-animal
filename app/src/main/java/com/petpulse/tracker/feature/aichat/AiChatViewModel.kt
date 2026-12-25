@@ -16,6 +16,7 @@ import com.petpulse.tracker.core.model.AiChatThread
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.network.api.AccountSession
 import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.network.api.AiChatVerificationDto
 import com.petpulse.tracker.core.network.api.AiUploadFile
 import com.petpulse.tracker.core.network.api.ApiJson
 import com.petpulse.tracker.core.network.api.ApiResult
@@ -446,6 +447,7 @@ class AiChatViewModel @Inject constructor(
                 if (audioFile != null) add("Слушаю голосовое...")
                 if (attachments.isNotEmpty()) add("Анализирую вложения...")
                 add("Проверяю данные и дозировки...")
+                add("Проверяю орфографию и логику...")
                 add("Формирую карточки...")
             }
             sendingStageLabel.value = stages.first()
@@ -538,6 +540,9 @@ class AiChatViewModel @Inject constructor(
                                     dto.questions
                                 )
                             } else null,
+                            verificationJson = dto.verification?.let { ver ->
+                                ApiJson.instance.encodeToString(AiChatVerificationDto.serializer(), ver)
+                            },
                             disclaimer = dto.disclaimer
                         )
                     )
@@ -581,6 +586,22 @@ class AiChatViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    fun sendCorrectionFeedback(feedbackText: String, activePetUuid: String?) {
+        val trimmed = feedbackText.trim()
+        if (trimmed.isEmpty()) return
+        sendMessage(
+            text = "Поправь черновик и перепроверь орфографию/логику: $trimmed",
+            activePetUuid = activePetUuid
+        )
+    }
+
+    fun requestReverify(activePetUuid: String?) {
+        sendMessage(
+            text = "Перепроверь орфографию, единицы измерения, даты и логику текущих неподтверждённых черновиков по моим предыдущим данным.",
+            activePetUuid = activePetUuid
+        )
     }
 
     fun applySelectedActions(
@@ -730,5 +751,11 @@ class AiChatViewModel @Inject constructor(
             else runCatching {
                 ApiJson.instance.decodeFromString(ListSerializer(String.serializer()), json)
             }.getOrDefault(emptyList())
+
+        fun decodeVerification(json: String?): AiChatVerificationDto? =
+            if (json.isNullOrBlank()) null
+            else runCatching {
+                ApiJson.instance.decodeFromString(AiChatVerificationDto.serializer(), json)
+            }.getOrNull()
     }
 }

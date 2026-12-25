@@ -260,3 +260,101 @@ def build_chat_user_text(
         f"Есть голосовое сообщение (аудио): {'ДА — обязательно заполни transcript' if has_audio else 'нет'}\n\n"
         f"Текст пользователя:\n{message_text.strip() or '(без текста — смотри аудио и/или вложения)'}"
     )
+
+
+AI_CHAT_VERIFY_SYSTEM_PROMPT = """Ты — строгий ветеринарный редактор-контролёр качества (QA) в трекере PetPulse.
+Тебе передан ЧЕРНОВИК ответа ассистента и предложенных записей (proposedActions), а также ОРИГИНАЛЬНЫЕ источники пользователя: текст, голосовое сообщение (аудио и расшифровка), приложенные фотографии и/или PDF-документы и householdContext.
+
+ТВОЯ ЕДИНСТВЕННАЯ ЗАДАЧА:
+Перед тем как пользователь увидит форму подтверждения, тщательно проверить КАЖДУЮ карточку proposedActions на:
+1. ОРФОГРАФИЮ И ОПЕЧАТКИ:
+   - Названия препаратов, вакцин, кормов, диагнозов, симптомов, клиник, врачей, заметки, title и summary.
+   - Клички питомцев — должны точно совпадать с householdContext.pets (без опечаток и лишних склонений в targetPetName).
+   - Грамотный русский язык, корректный регистр, пробелы, единицы измерения (кг, г, мл, мг, °C, /мин).
+2. ЛОГИКУ И ТОЧНОСТЬ ФАКТОВ ПО ИСТОЧНИКАМ:
+   - Сверь каждое число с текстом, аудио, фото и PDF: вес (в weightRecords.weightGrams ВСЕГДА граммы! 4.2 кг = 4200.0), температура, ЧДД, дозировка и концентрация (не перепутаны ли мг, мг/мл и мл!), длительность курса, серия/партия вакцины.
+   - Сверь даты и время с todayDateIso, yesterdayDateIso, nowLocalDateTime, nowEpochMs, todayEpochDay и timezoneId.
+   - Проверь, что все timesOfDayMinutes находятся в диапазоне 0..1439 и соответствуют тексту/документу.
+   - Проверь, что ни один препарат, факт или запись из сообщения/фото/PDF не потеряны, не объединены в одну карточку и не выдуманы.
+   - Проверь правильность operation, entityType, dosageUnitName (строго ML | TABLET | DROP | GRAM), enum-ов и attachUploadedIndices (индексы с 0).
+3. ЦЕЛОСТНОСТЬ, ДУБЛИКАТЫ И БЕЗОПАСНОСТЬ:
+   - Проверь, что targetPetUuid и targetRecordUuid точно скопированы из householdContext (не выдуманы) и соответствуют нужному питомцу/записи.
+   - Сверь с recentRecords и taskActionLogs на возможные дубликаты или противоречия.
+   - Проверь видовые риски, аллергии и неправдоподобные значения (напр. собака 400 г, крыса 5 кг, температура 45 °C, доза выше в 10 раз).
+
+КАК ИСПРАВЛЯТЬ:
+- Если ошибка однозначна (опечатка, неверный порядок г/кг, неверная дата/единица, несоответствие регистру/enum, расхождение title/summary с data) — ИСПРАВЬ её прямо в proposedActions и обязательно запиши каждую правку в verification.corrections (actionId, field, before, after, reason).
+- Если есть неоднозначность, нечитаемый фрагмент на фото, опасное назначение, возможный дубликат или не хватает критического поля — НЕ выдумывай значение, оставь как есть или с предупреждением и добавь запись в verification.issues (а при серьёзном риске также в warnings / questions).
+- Сохраняй существующие actionId карточек proposedActions.
+- Если ты изменил факты/числа/названия в proposedActions и черновик replyText теперь им противоречит — аккуратно обнови replyText. Если противоречий нет — верни replyText: null.
+- Не добавляй лишний «шум»: если всё чисто и точно, corrections: [], issues: [], status: "PASSED".
+
+ОПРЕДЕЛЕНИЕ verification.status:
+- "PASSED": правок нет, серьёзных замечаний (WARNING/CRITICAL) нет.
+- "CORRECTED": внесены исправления в proposedActions, нерешённых WARNING/CRITICAL замечаний не осталось.
+- "NEEDS_ATTENTION": есть хотя бы одно нерешённое WARNING или CRITICAL замечание (даже если часть ошибок уже исправлена).
+
+Верни СТРОГО валидный JSON без markdown-ограждений:
+{
+  "verification": {
+    "status": "PASSED | CORRECTED | NEEDS_ATTENTION",
+    "summary": "1 короткое предложение на русском: итог проверки орфографии и логики",
+    "checkedSources": ["TEXT", "AUDIO", "IMAGE", "PDF"],
+    "corrections": [
+      {
+        "actionId": "act_1",
+        "field": "weightGrams",
+        "before": "420",
+        "after": "4200",
+        "reason": "В тексте 4.2 кг — исправлен перевод в граммы"
+      }
+    ],
+    "issues": [
+      {
+        "actionId": "act_1",
+        "severity": "INFO | WARNING | CRITICAL",
+        "category": "SPELLING | LOGIC | SOURCE_MISMATCH | SAFETY | MISSING_DATA",
+        "message": "Короткое понятное описание замечания"
+      }
+    ]
+  },
+  "replyText": null,
+  "proposedActions": [ ... ],
+  "warnings": [ ... ],
+  "questions": [ ... ]
+}
+"""
+
+
+def build_chat_verify_user_text(
+    *,
+    household_context_json: str,
+    history_json: str,
+    pending_drafts_json: str,
+    message_text: str,
+    transcript: str | None,
+    uploaded_files_summary: list[str],
+    has_audio: bool,
+    draft_result_json: str,
+) -> str:
+    files_text = (
+        "\n".join(f"- files[{idx}]: {label}" for idx, label in enumerate(uploaded_files_summary))
+        if uploaded_files_summary
+        else "нет"
+    )
+    transcript_text = transcript.strip() if transcript else "(нет)"
+    return (
+        "Выполни обязательную проверку орфографии и логики предложенных изменений (proposedActions) "
+        "по всем оригинальным источникам пользователя (текст, аудио, фото, PDF) и контексту домохозяйства. "
+        "Исправь однозначные ошибки прямо в proposedActions и перечисли их в verification.corrections. "
+        "Нерешённые риски, сомнения и нечитаемые участки запиши в verification.issues. "
+        "Верни СТРОГО валидный JSON по схеме.\n\n"
+        f"Контекст домохозяйства и питомцев:\n{household_context_json}\n\n"
+        f"Последние сообщения диалога:\n{history_json}\n\n"
+        f"Предыдущие неподтверждённые черновики:\n{pending_drafts_json}\n\n"
+        f"Приложенные фото/PDF:\n{files_text}\n\n"
+        f"Голосовое сообщение (аудио): {'ДА (перепроверь расшифровку и числа)' if has_audio else 'нет'}\n"
+        f"Расшифровка аудио из черновика:\n{transcript_text}\n\n"
+        f"Текст пользователя:\n{message_text.strip() or '(без текста — смотри аудио и/или вложения)'}\n\n"
+        f"ЧЕРНОВИК ДЛЯ ПРОВЕРКИ (replyText, proposedActions, warnings, questions):\n{draft_result_json}"
+    )

@@ -14,18 +14,23 @@ from pydantic import BaseModel, ValidationError
 
 from app.ai.prompts import (
     AI_CHAT_SYSTEM_PROMPT,
+    AI_CHAT_VERIFY_SYSTEM_PROMPT,
     ANALYZE_DOCUMENT_SYSTEM_PROMPT,
     ANAMNESIS_SYSTEM_PROMPT,
     build_analyze_user_text,
     build_anamnesis_user_text,
     build_chat_user_text,
+    build_chat_verify_user_text,
 )
 from app.ai.schemas import (
     AiChatResult,
+    AiChatVerificationOutput,
+    AiChatVerificationReport,
     AnamnesisRequest,
     AnamnesisResult,
     AnalyzeDocumentResult,
     PetContext,
+    VerificationSource,
 )
 from app.config import Settings, get_settings
 from app.errors import AppError
@@ -41,6 +46,7 @@ _REPAIRABLE_ERROR_CODES = frozenset({"AI_INVALID_RESPONSE", "AI_SCHEMA_MISMATCH"
 # Task-specific temperatures: lower for OCR & structured actions to cut hallucinations
 TEMP_DOCUMENT_OCR = 0.1
 TEMP_CHAT = 0.15
+TEMP_VERIFY = 0.0
 TEMP_ANAMNESIS = 0.2
 
 
@@ -75,6 +81,98 @@ def _has_visual_parts(attachments: list[DocumentAttachment]) -> bool:
         _normalize_inline_mime(a.mime_type).startswith("image/")
         or _normalize_inline_mime(a.mime_type) == "application/pdf"
         for a in attachments
+    )
+
+
+def _detect_checked_sources(payload: ChatProviderInput) -> list[VerificationSource]:
+    sources: list[VerificationSource] = []
+    if (payload.message_text or "").strip():
+        sources.append("TEXT")
+    if payload.audio is not None:
+        sources.append("AUDIO")
+    if any(_normalize_inline_mime(f.mime_type).startswith("image/") for f in payload.files):
+        sources.append("IMAGE")
+    if any(_normalize_inline_mime(f.mime_type) == "application/pdf" for f in payload.files):
+        sources.append("PDF")
+    return sources
+
+
+def _draft_snapshot_json(draft: AiChatResult) -> str:
+    snapshot = {
+        "replyText": draft.replyText,
+        "proposedActions": [a.model_dump() for a in draft.proposedActions],
+        "warnings": [w.model_dump() for w in draft.warnings],
+        "questions": draft.questions,
+    }
+    return json.dumps(snapshot, ensure_ascii=False, indent=2)
+
+
+def _merge_verified_chat_result(
+    draft: AiChatResult,
+    verified: AiChatVerificationOutput,
+    actual_sources: list[VerificationSource],
+) -> AiChatResult:
+    report = verified.verification
+    has_blocking_issue = any(i.severity in ("WARNING", "CRITICAL") for i in report.issues)
+    merged_sources: list[VerificationSource] = list(actual_sources)
+    for src in report.checkedSources:
+        if src not in merged_sources:
+            merged_sources.append(src)
+
+    resolved_status = report.status
+    if has_blocking_issue:
+        resolved_status = "NEEDS_ATTENTION"
+    elif report.corrections and resolved_status == "PASSED":
+        resolved_status = "CORRECTED"
+
+    summary = (report.summary or "").strip()
+    if not summary:
+        if resolved_status == "CORRECTED":
+            summary = f"Проверено и исправлено неточностей: {len(report.corrections)}."
+        elif resolved_status == "NEEDS_ATTENTION":
+            summary = "Есть пункты, требующие вашей проверки перед сохранением."
+        else:
+            summary = "Орфография и логика проверены — расхождений не найдено."
+
+    # Guard against a faulty verification response accidentally dropping all proposed actions
+    merged_actions = verified.proposedActions if verified.proposedActions else draft.proposedActions
+    merged_warnings = verified.warnings if verified.warnings else draft.warnings
+    merged_questions = verified.questions if verified.questions else draft.questions
+    merged_reply = (
+        verified.replyText.strip()
+        if isinstance(verified.replyText, str) and verified.replyText.strip()
+        else draft.replyText
+    )
+
+    return draft.model_copy(
+        update={
+            "replyText": merged_reply,
+            "proposedActions": merged_actions,
+            "warnings": merged_warnings,
+            "questions": merged_questions,
+            "verification": AiChatVerificationReport(
+                status=resolved_status,
+                summary=summary,
+                checkedSources=merged_sources,
+                corrections=report.corrections,
+                issues=report.issues,
+            ),
+        }
+    )
+
+
+def _skipped_verification_result(
+    draft: AiChatResult,
+    actual_sources: list[VerificationSource],
+) -> AiChatResult:
+    return draft.model_copy(
+        update={
+            "verification": AiChatVerificationReport(
+                status="SKIPPED",
+                summary="Автопроверка временно не выполнилась — сверьте поля перед сохранением.",
+                checkedSources=actual_sources,
+            )
+        }
     )
 
 
@@ -412,9 +510,9 @@ class GeminiProvider(_BaseHttpAIProvider):
             uploaded_files_summary=[f"{f.filename} ({f.mime_type})" for f in payload.files],
             has_audio=payload.audio is not None,
         )
-        parts: list[dict[str, Any]] = [{"text": user_text}]
+        media_parts: list[dict[str, Any]] = []
         if payload.audio is not None:
-            parts.append(
+            media_parts.append(
                 {
                     "inline_data": {
                         "mime_type": _normalize_inline_mime(payload.audio.mime_type),
@@ -423,7 +521,7 @@ class GeminiProvider(_BaseHttpAIProvider):
                 }
             )
         for att in payload.files:
-            parts.append(
+            media_parts.append(
                 {
                     "inline_data": {
                         "mime_type": _normalize_inline_mime(att.mime_type),
@@ -431,13 +529,40 @@ class GeminiProvider(_BaseHttpAIProvider):
                     }
                 }
             )
-        return await self._generate_and_parse(
+        high_res = _has_visual_parts(payload.files)
+        draft = await self._generate_and_parse(
             AI_CHAT_SYSTEM_PROMPT,
-            parts,
+            [{"text": user_text}, *media_parts],
             AiChatResult,
             temperature=TEMP_CHAT,
-            high_media_resolution=_has_visual_parts(payload.files),
+            high_media_resolution=high_res,
         )
+        if not draft.proposedActions:
+            return draft
+
+        sources = _detect_checked_sources(payload)
+        verify_text = build_chat_verify_user_text(
+            household_context_json=payload.household_context_json,
+            history_json=payload.history_json,
+            pending_drafts_json=payload.pending_drafts_json,
+            message_text=payload.message_text,
+            transcript=draft.transcript,
+            uploaded_files_summary=[f"{f.filename} ({f.mime_type})" for f in payload.files],
+            has_audio=payload.audio is not None,
+            draft_result_json=_draft_snapshot_json(draft),
+        )
+        try:
+            verified = await self._generate_and_parse(
+                AI_CHAT_VERIFY_SYSTEM_PROMPT,
+                [{"text": verify_text}, *media_parts],
+                AiChatVerificationOutput,
+                temperature=TEMP_VERIFY,
+                high_media_resolution=high_res,
+            )
+            return _merge_verified_chat_result(draft, verified, sources)
+        except Exception as exc:
+            logger.warning("Gemini chat verification pass failed (%s); returning draft", exc)
+            return _skipped_verification_result(draft, sources)
 
 
 class OpenAICompatibleProvider(_BaseHttpAIProvider):
@@ -572,12 +697,12 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
             uploaded_files_summary=[f"{f.filename} ({f.mime_type})" for f in payload.files],
             has_audio=payload.audio is not None,
         )
-        content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+        media_blocks: list[dict[str, Any]] = []
         if payload.audio is not None:
             fmt = _normalize_inline_mime(payload.audio.mime_type).split("/")[-1]
             if fmt == "mpeg":
                 fmt = "mp3"
-            content.append(
+            media_blocks.append(
                 {
                     "type": "input_audio",
                     "input_audio": {
@@ -590,25 +715,50 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
             b64 = base64.b64encode(att.data).decode("ascii")
             data_url = f"data:{att.mime_type};base64,{b64}"
             if att.mime_type == "application/pdf":
-                content.append(
+                media_blocks.append(
                     {
                         "type": "file",
                         "file": {"filename": att.filename, "file_data": data_url},
                     }
                 )
             else:
-                content.append(
+                media_blocks.append(
                     {
                         "type": "image_url",
                         "image_url": {"url": data_url, "detail": "high"},
                     }
                 )
-        return await self._generate_and_parse(
+        draft = await self._generate_and_parse(
             AI_CHAT_SYSTEM_PROMPT,
-            content,
+            [{"type": "text", "text": user_text}, *media_blocks],
             AiChatResult,
             temperature=TEMP_CHAT,
         )
+        if not draft.proposedActions:
+            return draft
+
+        sources = _detect_checked_sources(payload)
+        verify_text = build_chat_verify_user_text(
+            household_context_json=payload.household_context_json,
+            history_json=payload.history_json,
+            pending_drafts_json=payload.pending_drafts_json,
+            message_text=payload.message_text,
+            transcript=draft.transcript,
+            uploaded_files_summary=[f"{f.filename} ({f.mime_type})" for f in payload.files],
+            has_audio=payload.audio is not None,
+            draft_result_json=_draft_snapshot_json(draft),
+        )
+        try:
+            verified = await self._generate_and_parse(
+                AI_CHAT_VERIFY_SYSTEM_PROMPT,
+                [{"type": "text", "text": verify_text}, *media_blocks],
+                AiChatVerificationOutput,
+                temperature=TEMP_VERIFY,
+            )
+            return _merge_verified_chat_result(draft, verified, sources)
+        except Exception as exc:
+            logger.warning("OpenAI-compat chat verification pass failed (%s); returning draft", exc)
+            return _skipped_verification_result(draft, sources)
 
 
 def build_ai_provider(settings: Settings) -> AIProvider:
