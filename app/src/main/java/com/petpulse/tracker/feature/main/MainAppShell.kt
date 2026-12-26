@@ -927,10 +927,10 @@ fun MainAppShell(
                 onSave = { weightGrams, recordedAt, note ->
                     val target = vitalTargetPet ?: return@AddWeightSheet
                     val editId = editingWeightRecord?.uuid
-                    viewModel.saveWeight(target.uuid, weightGrams, recordedAt, note, existingUuid = editId) {
+                    viewModel.saveWeight(target.uuid, weightGrams, recordedAt, note, existingUuid = editId) { alertMsg ->
                         activeVitalSheet = null
                         editingWeightRecord = null
-                        toastState.show(if (editId != null) "Вес обновлён" else "Вес сохранён")
+                        toastState.show(alertMsg ?: if (editId != null) "Вес обновлён" else "Вес сохранён")
                     }
                 }
             )

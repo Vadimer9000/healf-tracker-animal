@@ -511,13 +511,13 @@ fun MedcardScreen(
                         )
                     }
 
-                    // Weight alert banner when ALERT_DROP or WATCH_DROP
+                    // Weight alert banner when out of normal range, ALERT_DROP or WATCH_DROP
                     val weightAnalysis = state.weightAnalysis
                     if (effectiveMetric == VitalsMetric.WEIGHT && weightAnalysis != null &&
-                        (weightAnalysis.status == WeightTrendStatus.ALERT_DROP || weightAnalysis.status == WeightTrendStatus.WATCH_DROP)
+                        (weightAnalysis.isCriticalAlert || weightAnalysis.status == WeightTrendStatus.WATCH_DROP)
                     ) {
                         item {
-                            val isAlert = weightAnalysis.status == WeightTrendStatus.ALERT_DROP
+                            val isAlert = weightAnalysis.isCriticalAlert
                             val bannerColor = if (isAlert) colors.terracotta else colors.honey
                             val bannerBg = if (isAlert) {
                                 colors.terracotta.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
@@ -525,6 +525,19 @@ fun MedcardScreen(
                                 colors.honeyBg
                             }
                             val bannerText = if (isAlert) colors.terracotta else colors.honeyText
+                            val bannerTitle = when {
+                                weightAnalysis.status == WeightTrendStatus.ALERT_DROP -> "Тревога снижения веса"
+                                weightAnalysis.isBelowTarget -> "Вес ниже нижней границы"
+                                weightAnalysis.isAboveTarget -> "Вес выше верхней границы"
+                                else -> "Внимание: снижение веса"
+                            }
+                            val bannerBody = when {
+                                weightAnalysis.isOutOfTargetRange -> {
+                                    com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer.buildAlertMessage(activePet, weightAnalysis)
+                                        ?: "Вес вышел за установленные границы нормы"
+                                }
+                                else -> "Вес снизился на ${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% за ${weightAnalysis.windowDays} дн от пика (${weightAnalysis.windowPeakGrams?.let { WeightFormatter.formatFromGrams(it, activePet.weightUnit) } ?: "—"})"
+                            }
                             GlassSurface(
                                 modifier = Modifier.fillMaxWidth(),
                                 cornerRadius = PetPulseRadii.Card,
@@ -546,12 +559,12 @@ fun MedcardScreen(
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (isAlert) "Тревога снижения веса" else "Внимание: снижение веса",
+                                            text = bannerTitle,
                                             style = MaterialTheme.typography.labelLarge,
                                             color = bannerText
                                         )
                                         Text(
-                                            text = "Вес снизился на ${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% за ${weightAnalysis.windowDays} дн от пика (${weightAnalysis.windowPeakGrams?.let { WeightFormatter.formatFromGrams(it, activePet.weightUnit) } ?: "—"})",
+                                            text = bannerBody,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.textPrimary
                                         )

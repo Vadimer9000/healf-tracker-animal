@@ -180,7 +180,9 @@ object AiChatActionFieldFormatter {
             "isBirthDateApproximate",
             "customTempMin",
             "customTempMax",
-            "customWeightDropPercent"
+            "customWeightDropPercent",
+            "targetWeightMinGrams",
+            "targetWeightMaxGrams"
         )
         val orderedKeys = priorityOrder(entityType).filter { it in data.keys } +
             data.keys.filterNot { it in priorityOrder(entityType) || it in hiddenKeys }

@@ -115,21 +115,21 @@ fun formatSignedDelta(deltaValue: Float, deltaPercent: Float?, unitSymbol: Strin
 }
 
 fun weightStatusColor(status: WeightTrendStatus, colors: PetPulseColors): Color = when (status) {
-    WeightTrendStatus.ALERT_DROP -> colors.terracotta
+    WeightTrendStatus.ALERT_DROP, WeightTrendStatus.BELOW_RANGE, WeightTrendStatus.ABOVE_RANGE -> colors.terracotta
     WeightTrendStatus.WATCH_DROP -> colors.honey
     WeightTrendStatus.GAINING, WeightTrendStatus.STABLE -> colors.primary
     WeightTrendStatus.SINGLE, WeightTrendStatus.NO_DATA -> colors.textSecondary
 }
 
 fun weightStatusBg(status: WeightTrendStatus, colors: PetPulseColors): Color = when (status) {
-    WeightTrendStatus.ALERT_DROP -> colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
+    WeightTrendStatus.ALERT_DROP, WeightTrendStatus.BELOW_RANGE, WeightTrendStatus.ABOVE_RANGE -> colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f)
     WeightTrendStatus.WATCH_DROP -> colors.honeyBg
     WeightTrendStatus.GAINING, WeightTrendStatus.STABLE -> colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
     WeightTrendStatus.SINGLE, WeightTrendStatus.NO_DATA -> colors.secondarySurface
 }
 
 fun weightStatusText(status: WeightTrendStatus, colors: PetPulseColors): Color = when (status) {
-    WeightTrendStatus.ALERT_DROP -> colors.terracotta
+    WeightTrendStatus.ALERT_DROP, WeightTrendStatus.BELOW_RANGE, WeightTrendStatus.ABOVE_RANGE -> colors.terracotta
     WeightTrendStatus.WATCH_DROP -> colors.honeyText
     WeightTrendStatus.GAINING, WeightTrendStatus.STABLE -> colors.primary
     WeightTrendStatus.SINGLE, WeightTrendStatus.NO_DATA -> colors.textSecondary

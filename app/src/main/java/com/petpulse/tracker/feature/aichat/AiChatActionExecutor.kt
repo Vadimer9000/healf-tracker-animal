@@ -32,6 +32,9 @@ import com.petpulse.tracker.core.model.SkipReason
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.SymptomLog
 import com.petpulse.tracker.core.model.SymptomSeverity
+import android.content.Context
+import com.petpulse.tracker.core.notifications.WeightAlertNotifier
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.petpulse.tracker.core.model.SymptomTag
 import com.petpulse.tracker.core.model.SyncStatus
 import com.petpulse.tracker.core.model.TaskActionLog
@@ -78,6 +81,7 @@ import javax.inject.Singleton
 
 @Singleton
 class AiChatActionExecutor @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
     private val careRepository: CareRepository,
@@ -182,6 +186,8 @@ class AiChatActionExecutor @Inject constructor(
                         p.customTempMin?.let { put("customTempMin", it) }
                         p.customTempMax?.let { put("customTempMax", it) }
                         p.customWeightDropPercent?.let { put("customWeightDropPercent", it) }
+                        p.targetWeightMinGrams?.let { put("targetWeightMinGrams", it) }
+                        p.targetWeightMaxGrams?.let { put("targetWeightMaxGrams", it) }
                         p.microchipNumber?.let { put("microchipNumber", it) }
                         p.bloodType?.let { put("bloodType", it) }
                         p.allergies?.let { put("allergies", it) }
@@ -411,7 +417,8 @@ class AiChatActionExecutor @Inject constructor(
         messageUuid: String,
         sourceAttachmentPaths: List<String>,
         authorUserId: String?,
-        authorName: String?
+        authorName: String?,
+        onAlert: (String) -> Unit = {}
     ): Result<AiChangeLogEntry> = runCatching {
         val now = System.currentTimeMillis()
         val op = runCatching { AiChangeOperation.valueOf(action.operation.uppercase()) }
@@ -428,7 +435,7 @@ class AiChatActionExecutor @Inject constructor(
 
         val (recordUuid, prevJson, appliedJson) = when (action.entityType) {
             SyncPayloadHelper.ENTITY_PETS -> applyPet(op, action, data, now)
-            SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> applyWeight(op, action, data, targetPetUuid, now)
+            SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> applyWeight(op, action, data, targetPetUuid, now, onAlert)
             SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> applyTemperature(op, action, data, targetPetUuid, now)
             SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> applyBreathing(op, action, data, targetPetUuid, now)
             SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> applySymptom(op, action, data, targetPetUuid, selectedFiles, now)
@@ -600,6 +607,8 @@ class AiChatActionExecutor @Inject constructor(
             customTempMin = data.float("customTempMin") ?: existing?.customTempMin,
             customTempMax = data.float("customTempMax") ?: existing?.customTempMax,
             customWeightDropPercent = data.float("customWeightDropPercent") ?: existing?.customWeightDropPercent,
+            targetWeightMinGrams = data.float("targetWeightMinGrams") ?: existing?.targetWeightMinGrams,
+            targetWeightMaxGrams = data.float("targetWeightMaxGrams") ?: existing?.targetWeightMaxGrams,
             enabledModules = existing?.enabledModules ?: preset.defaultModules,
             latestWeightGrams = existing?.latestWeightGrams,
             latestTempCelsius = existing?.latestTempCelsius,
@@ -615,7 +624,8 @@ class AiChatActionExecutor @Inject constructor(
         action: ProposedChatActionDto,
         data: JsonObject,
         petUuid: String?,
-        now: Long
+        now: Long,
+        onAlert: (String) -> Unit = {}
     ): Triple<String, String?, String?> {
         val existing = action.targetRecordUuid?.let { id ->
             vitalsRepository.observeAllWeights().first().firstOrNull { it.uuid == id }
@@ -638,6 +648,11 @@ class AiChatActionExecutor @Inject constructor(
             updatedAt = now
         )
         val saved = vitalsRepository.saveWeight(model)
+        val pet = petRepository.getPetById(resolvedPet)
+        if (pet != null) {
+            val allWeights = vitalsRepository.observeWeightsForPet(resolvedPet).first()
+            WeightAlertNotifier.checkAndNotify(context, pet, allWeights)?.let(onAlert)
+        }
         return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(WeightRecord.serializer(), saved))
     }
 

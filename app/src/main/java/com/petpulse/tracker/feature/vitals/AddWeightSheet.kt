@@ -160,23 +160,45 @@ fun AddWeightSheet(
         }
     }
 
-    val previewAnalysis = remember(weightHistory, candidateGrams, recordedAt, preset, pet.customWeightDropPercent) {
+    val previewAnalysis = remember(
+        weightHistory,
+        candidateGrams,
+        recordedAt,
+        preset,
+        pet.customWeightDropPercent,
+        pet.targetWeightMinGrams,
+        pet.targetWeightMaxGrams
+    ) {
         WeightAlertAnalyzer.simulateWithCandidate(
             history = weightHistory,
             candidateGrams = candidateGrams,
             candidateRecordedAt = recordedAt,
             preset = preset,
-            customWeightDropPercent = pet.customWeightDropPercent
+            customWeightDropPercent = pet.customWeightDropPercent,
+            targetMinGrams = pet.targetWeightMinGrams,
+            targetMaxGrams = pet.targetWeightMaxGrams
         )
     }
 
-    val normalRange = remember(latestGrams, rulerConfig, pet.effectiveWeightDropPercent) {
-        val center = latestGrams?.let { WeightFormatter.fromGrams(it, rulerConfig.unit) }
-            ?: rulerConfig.defaultValue
-        val dropFrac = (pet.effectiveWeightDropPercent / 100f).coerceIn(0.02f, 0.25f)
-        val minNormal = (center * (1f - dropFrac)).coerceAtLeast(rulerConfig.min)
-        val maxNormal = (center * (1f + dropFrac * 2f)).coerceAtMost(rulerConfig.max)
-        if (minNormal < maxNormal) minNormal..maxNormal else rulerConfig.min..rulerConfig.max
+    val normalRange = remember(
+        latestGrams,
+        rulerConfig,
+        pet.effectiveWeightDropPercent,
+        pet.targetWeightMinGrams,
+        pet.targetWeightMaxGrams
+    ) {
+        val explicitMin = pet.targetWeightMinGrams?.let { WeightFormatter.fromGrams(it, rulerConfig.unit) }
+        val explicitMax = pet.targetWeightMaxGrams?.let { WeightFormatter.fromGrams(it, rulerConfig.unit) }
+        if (explicitMin != null && explicitMax != null && explicitMin < explicitMax) {
+            explicitMin.coerceAtLeast(rulerConfig.min)..explicitMax.coerceAtMost(rulerConfig.max)
+        } else {
+            val center = latestGrams?.let { WeightFormatter.fromGrams(it, rulerConfig.unit) }
+                ?: rulerConfig.defaultValue
+            val dropFrac = (pet.effectiveWeightDropPercent / 100f).coerceIn(0.02f, 0.25f)
+            val minNormal = (explicitMin ?: (center * (1f - dropFrac))).coerceAtLeast(rulerConfig.min)
+            val maxNormal = (explicitMax ?: (center * (1f + dropFrac * 2f))).coerceAtMost(rulerConfig.max)
+            if (minNormal < maxNormal) minNormal..maxNormal else rulerConfig.min..rulerConfig.max
+        }
     }
 
     val formattedEffectiveWeight = remember(effectiveWeightInUnit, rulerConfig, decimals) {
@@ -260,22 +282,25 @@ fun AddWeightSheet(
                     )
                 }
 
-                // Real-time delta & alert preview
+                // Real-time delta & bounds alert preview
                 val deltaGrams = previewAnalysis.deltaGrams
-                if (deltaGrams != null) {
-                    val deltaInUnit = WeightFormatter.fromGrams(deltaGrams, rulerConfig.unit)
-                    val deltaText = formatSignedDelta(
-                        deltaValue = deltaInUnit,
-                        deltaPercent = previewAnalysis.deltaPercent,
-                        unitSymbol = rulerConfig.unit.symbolRu,
-                        isGrams = rulerConfig.unit == WeightUnit.GRAMS
-                    )
+                val rangeAlertMsg = WeightAlertAnalyzer.buildAlertMessage(pet, previewAnalysis)
+                    ?.takeIf { previewAnalysis.isOutOfTargetRange }
+                if (deltaGrams != null || rangeAlertMsg != null) {
+                    val deltaText = deltaGrams?.let {
+                        formatSignedDelta(
+                            deltaValue = WeightFormatter.fromGrams(it, rulerConfig.unit),
+                            deltaPercent = previewAnalysis.deltaPercent,
+                            unitSymbol = rulerConfig.unit.symbolRu,
+                            isGrams = rulerConfig.unit == WeightUnit.GRAMS
+                        )
+                    }
                     val chipBg = weightStatusBg(previewAnalysis.status, colors)
                     val chipText = weightStatusText(previewAnalysis.status, colors)
                     val chipIcon = when {
-                        previewAnalysis.status == WeightTrendStatus.ALERT_DROP -> Icons.Rounded.Warning
-                        deltaGrams < -0.01f -> Icons.AutoMirrored.Rounded.TrendingDown
-                        deltaGrams > 0.01f -> Icons.AutoMirrored.Rounded.TrendingUp
+                        previewAnalysis.isCriticalAlert -> Icons.Rounded.Warning
+                        deltaGrams != null && deltaGrams < -0.01f -> Icons.AutoMirrored.Rounded.TrendingDown
+                        deltaGrams != null && deltaGrams > 0.01f -> Icons.AutoMirrored.Rounded.TrendingUp
                         else -> null
                     }
 
@@ -302,12 +327,20 @@ fun AddWeightSheet(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "От прошлого замера: $deltaText",
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                color = chipText
-                            )
-                            if (previewAnalysis.status == WeightTrendStatus.ALERT_DROP) {
+                            if (deltaText != null) {
+                                Text(
+                                    text = "От прошлого замера: $deltaText",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = chipText
+                                )
+                            }
+                            if (rangeAlertMsg != null) {
+                                Text(
+                                    text = rangeAlertMsg,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = chipText
+                                )
+                            } else if (previewAnalysis.status == WeightTrendStatus.ALERT_DROP) {
                                 Text(
                                     text = "Тревога: снижение на ${String.format(Locale.US, "%.1f", previewAnalysis.dropFromPeakPercent)}%\u00A0от пика за ${previewAnalysis.windowDays}\u00A0дн.",
                                     style = MaterialTheme.typography.labelSmall,

@@ -653,3 +653,10 @@ val MIGRATION_11_12: Migration = object : Migration(11, 12) {
         db.execSQL("ALTER TABLE `vet_visits` ADD COLUMN `reminderTimeMinutes` INTEGER")
     }
 }
+
+val MIGRATION_12_13: Migration = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `pets` ADD COLUMN `targetWeightMinGrams` REAL")
+        db.execSQL("ALTER TABLE `pets` ADD COLUMN `targetWeightMaxGrams` REAL")
+    }
+}

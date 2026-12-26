@@ -479,7 +479,9 @@ class MedcardViewModel @Inject constructor(
             WeightAlertAnalyzer.analyze(
                 records = petWeights,
                 preset = SpeciesPresets.forSpecies(pet.species),
-                customWeightDropPercent = pet.customWeightDropPercent
+                customWeightDropPercent = pet.customWeightDropPercent,
+                targetMinGrams = pet.targetWeightMinGrams,
+                targetMaxGrams = pet.targetWeightMaxGrams
             )
         }
 

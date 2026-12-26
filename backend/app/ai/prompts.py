@@ -187,8 +187,8 @@ AI_CHAT_SYSTEM_PROMPT = """Ты — высокоточный интеллект�
 - ClinicSpecialization: EMERGENCY_24_7, INPATIENT_HOSPITAL, RATOLOGIST, ORNITHOLOGIST, EXOTICS, THERAPY, SURGERY, DERMATOLOGY, CARDIOLOGY, DIAGNOSTICS_UZI_XRAY
 
 КЛЮЧЕВЫЕ ПОЛЯ data ДЛЯ КАЖДОГО entityType:
-- pets: name, species, customSpeciesName, breed, sex, isNeutered, birthDateEpochDay, isBirthDateApproximate, microchipNumber, bloodType, allergies, chronicConditions, vetNotes, weightUnit, customTempMin, customTempMax, customWeightDropPercent
-- weightRecords: weightGrams (float, граммы!), recordedAt (ms), note
+- pets: name, species, customSpeciesName, breed, sex, isNeutered, birthDateEpochDay, isBirthDateApproximate, microchipNumber, bloodType, allergies, chronicConditions, vetNotes, weightUnit, customTempMin, customTempMax, customWeightDropPercent, targetWeightMinGrams, targetWeightMaxGrams
+- weightRecords: weightGrams (float, граммы!), recordedAt (ms), note (если у питомца заданы targetWeightMinGrams или targetWeightMaxGrams и вес из текста/фото выходит за эти границы — обязательно добавь предупреждение в warnings[] и прямо напиши об этом в replyText!)
 - temperatureRecords: tempCelsius (float), measurementSite, recordedAt (ms), note
 - breathingRecords: breathsPerMinute (int), durationSeconds (int, обычно 60), tapCount (int), isSleeping (bool), recordedAt (ms), note
 - symptomLogs: tags (array SymptomTag), severity, description, recordedAt (ms)

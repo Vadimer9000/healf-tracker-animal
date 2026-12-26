@@ -210,6 +210,10 @@ fun VetEmergencyCardSheet(
                 when {
                     wa.status == WeightTrendStatus.ALERT_DROP ->
                         "Тревога: −${String.format(Locale.US, "%.1f", wa.dropFromPeakPercent)}% / ${wa.windowDays} дн"
+                    wa.isBelowTarget && wa.targetMinGrams != null ->
+                        "Ниже нормы (${WeightFormatter.formatFromGrams(wa.targetMinGrams, pet.weightUnit)})"
+                    wa.isAboveTarget && wa.targetMaxGrams != null ->
+                        "Выше нормы (${WeightFormatter.formatFromGrams(wa.targetMaxGrams, pet.weightUnit)})"
                     wa.deltaGrams != null -> formatSignedDelta(
                         deltaValue = WeightFormatter.fromGrams(wa.deltaGrams, pet.weightUnit),
                         deltaPercent = wa.deltaPercent,
@@ -228,10 +232,16 @@ fun VetEmergencyCardSheet(
                     value = pet.formattedLatestWeight ?: "Не указан",
                     subtitle = weightSubtitle,
                     highlightBg = weightAnalysis?.status?.takeIf {
-                        it == WeightTrendStatus.ALERT_DROP || it == WeightTrendStatus.WATCH_DROP
+                        it == WeightTrendStatus.ALERT_DROP ||
+                            it == WeightTrendStatus.BELOW_RANGE ||
+                            it == WeightTrendStatus.ABOVE_RANGE ||
+                            it == WeightTrendStatus.WATCH_DROP
                     }?.let { weightStatusBg(it, colors) },
                     highlightColor = weightAnalysis?.status?.takeIf {
-                        it == WeightTrendStatus.ALERT_DROP || it == WeightTrendStatus.WATCH_DROP
+                        it == WeightTrendStatus.ALERT_DROP ||
+                            it == WeightTrendStatus.BELOW_RANGE ||
+                            it == WeightTrendStatus.ABOVE_RANGE ||
+                            it == WeightTrendStatus.WATCH_DROP
                     }?.let { weightStatusText(it, colors) },
                     modifier = Modifier.weight(1f)
                 )

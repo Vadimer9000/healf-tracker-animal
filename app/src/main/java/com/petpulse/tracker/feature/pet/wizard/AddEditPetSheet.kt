@@ -75,6 +75,7 @@ import com.petpulse.tracker.core.model.PetModuleGroup
 import com.petpulse.tracker.core.model.PetSex
 import com.petpulse.tracker.core.model.PetSpecies
 import com.petpulse.tracker.core.model.SpeciesPresets
+import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
@@ -137,6 +138,20 @@ fun AddEditPetSheet(
     val initialHasCustomTemp = editingPet?.customTempMin != null || editingPet?.customTempMax != null
     val initialWeightDrop = editingPet?.customWeightDropPercent ?: initialPreset.weightDropAlertPercent
     val initialHasCustomWeightDrop = editingPet?.customWeightDropPercent != null
+    val initialTargetMinText = remember(sessionKey) {
+        editingPet?.targetWeightMinGrams?.let { g ->
+            val v = WeightFormatter.fromGrams(g, initialUnit)
+            if (initialUnit == WeightUnit.GRAMS) String.format(Locale.US, "%.0f", v)
+            else String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+        }.orEmpty()
+    }
+    val initialTargetMaxText = remember(sessionKey) {
+        editingPet?.targetWeightMaxGrams?.let { g ->
+            val v = WeightFormatter.fromGrams(g, initialUnit)
+            if (initialUnit == WeightUnit.GRAMS) String.format(Locale.US, "%.0f", v)
+            else String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+        }.orEmpty()
+    }
 
     val initialPeriod = remember(sessionKey, editingPet?.birthDateEpochDay) {
         editingPet?.birthDateEpochDay?.let {
@@ -191,6 +206,9 @@ fun AddEditPetSheet(
     var hasCustomTempNorm by remember(sessionKey) { mutableStateOf(initialHasCustomTemp) }
     var customWeightDropPercent by remember(sessionKey) { mutableFloatStateOf(initialWeightDrop) }
     var hasCustomWeightDrop by remember(sessionKey) { mutableStateOf(initialHasCustomWeightDrop) }
+    var targetWeightMinText by remember(sessionKey) { mutableStateOf(initialTargetMinText) }
+    var targetWeightMaxText by remember(sessionKey) { mutableStateOf(initialTargetMaxText) }
+    var showWeightRangeError by remember(sessionKey) { mutableStateOf(false) }
     var enabledModules by remember(sessionKey) { mutableStateOf(initialModules) }
 
     var passportExpanded by remember(sessionKey) { mutableStateOf(false) }
@@ -210,7 +228,8 @@ fun AddEditPetSheet(
         pickedPhotoUri, removeExistingPhoto, sex, isNeutered, breed,
         birthDateEpochDay, isBirthDateApproximate, weightUnit, hasStartWeight,
         microchipNumber, bloodType, allergies, chronicConditions, vetNotes,
-        customTempMin, customTempMax, hasCustomTempNorm, customWeightDropPercent, hasCustomWeightDrop, enabledModules
+        customTempMin, customTempMax, hasCustomTempNorm, customWeightDropPercent, hasCustomWeightDrop,
+        targetWeightMinText, targetWeightMaxText, enabledModules
     ) {
         if (editingPet == null) {
             name.isNotBlank() ||
@@ -247,6 +266,8 @@ fun AddEditPetSheet(
                 hasCustomTempNorm != initialHasCustomTemp ||
                 customWeightDropPercent != initialWeightDrop ||
                 hasCustomWeightDrop != initialHasCustomWeightDrop ||
+                targetWeightMinText.trim() != initialTargetMinText ||
+                targetWeightMaxText.trim() != initialTargetMaxText ||
                 enabledModules != editingPet.enabledModules
         }
     }
@@ -341,6 +362,19 @@ fun AddEditPetSheet(
             scope.launch { scrollState.animateScrollTo(0) }
             return@submitPet
         }
+        val parsedMinInUnit = targetWeightMinText.trim().replace(',', '.').takeIf { it.isNotEmpty() }?.toFloatOrNull()
+        val parsedMaxInUnit = targetWeightMaxText.trim().replace(',', '.').takeIf { it.isNotEmpty() }?.toFloatOrNull()
+        val minBad = targetWeightMinText.isNotBlank() && (parsedMinInUnit == null || parsedMinInUnit <= 0f || !parsedMinInUnit.isFinite())
+        val maxBad = targetWeightMaxText.isNotBlank() && (parsedMaxInUnit == null || parsedMaxInUnit <= 0f || !parsedMaxInUnit.isFinite())
+        val boundsInverted = parsedMinInUnit != null && parsedMaxInUnit != null && parsedMinInUnit > parsedMaxInUnit
+        if (minBad || maxBad || boundsInverted) {
+            showWeightRangeError = true
+            advancedExpanded = true
+            haptics.warning()
+            return@submitPet
+        }
+        val targetMinGrams = parsedMinInUnit?.let { WeightFormatter.toGrams(it, weightUnit) }
+        val targetMaxGrams = parsedMaxInUnit?.let { WeightFormatter.toGrams(it, weightUnit) }
 
         val draft = PetDraft(
             existingPet = editingPet,
@@ -363,6 +397,8 @@ fun AddEditPetSheet(
             customTempMin = if (hasCustomTempNorm || species == PetSpecies.CUSTOM) customTempMin else null,
             customTempMax = if (hasCustomTempNorm || species == PetSpecies.CUSTOM) customTempMax else null,
             customWeightDropPercent = if (hasCustomWeightDrop) customWeightDropPercent else null,
+            targetWeightMinGrams = targetMinGrams,
+            targetWeightMaxGrams = targetMaxGrams,
             enabledModules = enabledModules.ifEmpty { currentPreset.defaultModules },
             removeExistingPhoto = removeExistingPhoto
         )
@@ -1210,6 +1246,74 @@ fun AddEditPetSheet(
                                     Icon(Icons.Rounded.Add, contentDescription = "Увеличить порог", tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Границы нормы веса (${weightUnit.symbolRu})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textSecondary
+                                )
+                                if (targetWeightMinText.isNotBlank() || targetWeightMaxText.isNotBlank()) {
+                                    Text(
+                                        text = "Очистить",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .clickable {
+                                                targetWeightMinText = ""
+                                                targetWeightMaxText = ""
+                                                showWeightRangeError = false
+                                                haptics.tick()
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassInputField(
+                                    value = targetWeightMinText,
+                                    onValueChange = {
+                                        targetWeightMinText = it
+                                        showWeightRangeError = false
+                                    },
+                                    label = "Нижний предел",
+                                    placeholder = if (weightUnit == WeightUnit.GRAMS) "Напр. 350" else "Напр. 3.8",
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    isError = showWeightRangeError,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                GlassInputField(
+                                    value = targetWeightMaxText,
+                                    onValueChange = {
+                                        targetWeightMaxText = it
+                                        showWeightRangeError = false
+                                    },
+                                    label = "Верхний предел",
+                                    placeholder = if (weightUnit == WeightUnit.GRAMS) "Напр. 480" else "Напр. 5.2",
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    isError = showWeightRangeError,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Text(
+                                text = if (showWeightRangeError) {
+                                    "Укажите положительные числа, где минимум ≤ максимума."
+                                } else {
+                                    "Если вес при ручном вводе или через ИИ выйдет за пределы — придёт уведомление."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (showWeightRangeError) colors.terracotta else colors.textSecondary
+                            )
                         }
 
                         // Group 1: Numeric metrics (shown in Medcard -> Graphs)

@@ -23,8 +23,10 @@ import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.network.osm.OsmSearchResult
 import com.petpulse.tracker.core.network.osm.OsmVetClinicService
+import com.petpulse.tracker.core.notifications.WeightAlertNotifier
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -101,6 +103,7 @@ data class VisitSaveRequest(
 
 @HiltViewModel
 class ClinicsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val clinicRepository: ClinicRepository,
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
@@ -335,6 +338,10 @@ class ClinicsViewModel @Inject constructor(
                                 updatedAt = now
                             )
                         )
+                        petRepository.getPetById(request.petUuid)?.let { pet ->
+                            val allWeights = vitalsRepository.observeWeightsForPet(request.petUuid).first()
+                            WeightAlertNotifier.checkAndNotify(context, pet, allWeights)
+                        }
                     }
                     request.tempCelsiusAtVisit?.let { temp ->
                         vitalsRepository.saveTemperature(

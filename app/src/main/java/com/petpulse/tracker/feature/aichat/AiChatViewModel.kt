@@ -705,6 +705,7 @@ class AiChatViewModel @Inject constructor(
             val appliedIds = decodeAppliedIds(assistantMessage.appliedActionIdsJson).toMutableSet()
             var successCount = 0
             val failures = mutableListOf<String>()
+            val weightAlerts = mutableListOf<String>()
 
             selectedActions.forEach { act ->
                 val result = actionExecutor.applyAction(
@@ -713,7 +714,8 @@ class AiChatViewModel @Inject constructor(
                     messageUuid = assistantMessage.uuid,
                     sourceAttachmentPaths = sourceAttachments,
                     authorUserId = session.userId,
-                    authorName = authorName
+                    authorName = authorName,
+                    onAlert = { alertMsg -> weightAlerts.add(alertMsg) }
                 )
                 result.fold(
                     onSuccess = {
@@ -738,8 +740,9 @@ class AiChatViewModel @Inject constructor(
             if (successCount > 0) {
                 infoMessage.value = "Применено: $successCount (добавлено в «Историю изменений»)"
             }
-            if (failures.isNotEmpty()) {
-                errorMessage.value = failures.joinToString("\n")
+            val combinedAlerts = (weightAlerts + failures)
+            if (combinedAlerts.isNotEmpty()) {
+                errorMessage.value = combinedAlerts.joinToString("\n")
             }
             isApplying.value = false
         }

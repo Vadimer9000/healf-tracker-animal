@@ -180,7 +180,7 @@ fun TodayScreen(
         if (selectedFilterPetUuid == null) pets else pets.filter { it.uuid == selectedFilterPetUuid }
     }
     val weightDropAlertCount = remember(visiblePets, weightAnalysesByPet) {
-        visiblePets.count { pet -> weightAnalysesByPet[pet.uuid]?.status == WeightTrendStatus.ALERT_DROP }
+        visiblePets.count { pet -> weightAnalysesByPet[pet.uuid]?.isCriticalAlert == true }
     }
     val lowStockCount = remember(careState, selectedFilterPetUuid) {
         careState.lowStockCountForFilter(selectedFilterPetUuid)

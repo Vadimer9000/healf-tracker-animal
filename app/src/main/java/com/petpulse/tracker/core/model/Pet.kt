@@ -34,6 +34,8 @@ data class Pet(
     val customTempMin: Float? = null,
     val customTempMax: Float? = null,
     val customWeightDropPercent: Float? = null,
+    val targetWeightMinGrams: Float? = null,
+    val targetWeightMaxGrams: Float? = null,
     val enabledModules: Set<PetModule>,
     val latestWeightGrams: Float? = null,
     val latestTempCelsius: Float? = null,
@@ -57,6 +59,13 @@ data class Pet(
 
     val effectiveWeightDropPercent: Float
         get() = customWeightDropPercent ?: SpeciesPresets.forSpecies(species).weightDropAlertPercent
+
+    val effectiveWeightRangeGrams: ClosedFloatingPointRange<Float>?
+        get() = if (targetWeightMinGrams != null && targetWeightMaxGrams != null && targetWeightMinGrams <= targetWeightMaxGrams) {
+            targetWeightMinGrams..targetWeightMaxGrams
+        } else {
+            null
+        }
 
     val latestWeightInUnit: Float?
         get() = latestWeightGrams?.let { grams ->

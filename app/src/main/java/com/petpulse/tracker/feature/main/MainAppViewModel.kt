@@ -14,6 +14,7 @@ import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.VitalsRepository
 import com.petpulse.tracker.core.network.api.AccountSessionStore
 import com.petpulse.tracker.core.notifications.ReminderScheduler
+import com.petpulse.tracker.core.notifications.WeightAlertNotifier
 import com.petpulse.tracker.core.preferences.ColorPalette
 import com.petpulse.tracker.core.sync.AutoSyncScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -83,6 +84,8 @@ data class PetDraft(
     val customTempMin: Float?,
     val customTempMax: Float?,
     val customWeightDropPercent: Float?,
+    val targetWeightMinGrams: Float? = null,
+    val targetWeightMaxGrams: Float? = null,
     val enabledModules: Set<PetModule>,
     val removeExistingPhoto: Boolean = false
 )
@@ -197,7 +200,9 @@ class MainAppViewModel @Inject constructor(
             pet.uuid to WeightAlertAnalyzer.analyze(
                 records = petWeights,
                 preset = SpeciesPresets.forSpecies(pet.species),
-                customWeightDropPercent = pet.customWeightDropPercent
+                customWeightDropPercent = pet.customWeightDropPercent,
+                targetMinGrams = pet.targetWeightMinGrams,
+                targetMaxGrams = pet.targetWeightMaxGrams
             )
         }
         val latestBreathingByPet = vitals.breathings
@@ -331,6 +336,8 @@ class MainAppViewModel @Inject constructor(
                 customTempMin = draft.customTempMin,
                 customTempMax = draft.customTempMax,
                 customWeightDropPercent = draft.customWeightDropPercent,
+                targetWeightMinGrams = draft.targetWeightMinGrams,
+                targetWeightMaxGrams = draft.targetWeightMaxGrams,
                 enabledModules = draft.enabledModules,
                 latestWeightGrams = if (isNew) initialWeightGrams else draft.existingPet?.latestWeightGrams,
                 latestTempCelsius = draft.existingPet?.latestTempCelsius,
@@ -362,7 +369,7 @@ class MainAppViewModel @Inject constructor(
         recordedAt: Long,
         note: String?,
         existingUuid: String? = null,
-        onSaved: () -> Unit
+        onSaved: (alertMessage: String?) -> Unit
     ) {
         viewModelScope.launch {
             vitalsRepository.saveWeight(
@@ -374,7 +381,14 @@ class MainAppViewModel @Inject constructor(
                     note = note
                 )
             )
-            onSaved()
+            val pet = petRepository.getPetById(petUuid)
+            val alertMessage = if (pet != null) {
+                val allWeights = vitalsRepository.observeWeightsForPet(petUuid).first()
+                WeightAlertNotifier.checkAndNotify(context, pet, allWeights)
+            } else {
+                null
+            }
+            onSaved(alertMessage)
         }
     }
 

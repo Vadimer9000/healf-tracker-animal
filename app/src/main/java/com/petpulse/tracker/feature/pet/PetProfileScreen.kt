@@ -544,8 +544,16 @@ private fun SinglePetPage(
                                         )
                                         val wStatus = weightAnalysis?.status
                                         val deltaG = weightAnalysis?.deltaGrams
-                                        if (wStatus == WeightTrendStatus.ALERT_DROP) {
+                                        if (wStatus == WeightTrendStatus.ALERT_DROP ||
+                                            wStatus == WeightTrendStatus.BELOW_RANGE ||
+                                            wStatus == WeightTrendStatus.ABOVE_RANGE
+                                        ) {
                                             Spacer(modifier = Modifier.height(3.dp))
+                                            val badgeLabel = when (wStatus) {
+                                                WeightTrendStatus.ALERT_DROP -> "−${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% тревога"
+                                                WeightTrendStatus.BELOW_RANGE -> "Ниже нормы"
+                                                else -> "Выше нормы"
+                                            }
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(PetPulseRadii.Pill))
@@ -553,7 +561,7 @@ private fun SinglePetPage(
                                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                                             ) {
                                                 Text(
-                                                    text = "−${String.format(Locale.US, "%.1f", weightAnalysis.dropFromPeakPercent)}% тревога",
+                                                    text = badgeLabel,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                     color = weightStatusText(wStatus, colors),
                                                     maxLines = 1

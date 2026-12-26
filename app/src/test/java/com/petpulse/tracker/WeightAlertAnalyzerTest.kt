@@ -2,10 +2,15 @@ package com.petpulse.tracker
 
 import com.petpulse.tracker.core.domain.vitals.WeightAlertAnalyzer
 import com.petpulse.tracker.core.domain.vitals.WeightTrendStatus
+import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.model.PetSpecies
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.WeightRecord
+import com.petpulse.tracker.core.model.WeightUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WeightAlertAnalyzerTest {
@@ -104,5 +109,55 @@ class WeightAlertAnalyzerTest {
         assertEquals(12f, result.deltaGrams)
         assertEquals(3.0f, result.deltaPercent!!, 0.01f)
         assertEquals(0f, result.dropFromPeakPercent, 0.001f)
+    }
+
+    @Test
+    fun targetWeightBoundsTriggerBelowAndAboveAlerts() {
+        val pet = Pet(
+            uuid = "pet-1",
+            createdAt = 1L,
+            updatedAt = 1L,
+            name = "Барсик",
+            species = PetSpecies.CAT,
+            weightUnit = WeightUnit.KILOGRAMS,
+            targetWeightMinGrams = 4000f,
+            targetWeightMaxGrams = 5000f,
+            enabledModules = SpeciesPresets.cat.defaultModules
+        )
+
+        val low = WeightAlertAnalyzer.analyze(
+            records = listOf(rec("w1", 3800f, 10)),
+            preset = SpeciesPresets.cat,
+            targetMinGrams = pet.targetWeightMinGrams,
+            targetMaxGrams = pet.targetWeightMaxGrams
+        )
+        assertEquals(WeightTrendStatus.BELOW_RANGE, low.status)
+        assertTrue(low.isBelowTarget)
+        assertTrue(low.isCriticalAlert)
+        val lowMsg = WeightAlertAnalyzer.buildAlertMessage(pet, low)
+        assertNotNull(lowMsg)
+        assertTrue(lowMsg!!.contains("ниже нижней границы"))
+
+        val high = WeightAlertAnalyzer.analyze(
+            records = listOf(rec("w1", 5300f, 10)),
+            preset = SpeciesPresets.cat,
+            targetMinGrams = pet.targetWeightMinGrams,
+            targetMaxGrams = pet.targetWeightMaxGrams
+        )
+        assertEquals(WeightTrendStatus.ABOVE_RANGE, high.status)
+        assertTrue(high.isAboveTarget)
+        assertTrue(high.isCriticalAlert)
+        val highMsg = WeightAlertAnalyzer.buildAlertMessage(pet, high)
+        assertNotNull(highMsg)
+        assertTrue(highMsg!!.contains("выше верхней границы"))
+
+        val inRange = WeightAlertAnalyzer.analyze(
+            records = listOf(rec("w1", 4500f, 10)),
+            preset = SpeciesPresets.cat,
+            targetMinGrams = pet.targetWeightMinGrams,
+            targetMaxGrams = pet.targetWeightMaxGrams
+        )
+        assertEquals(WeightTrendStatus.SINGLE, inRange.status)
+        assertNull(WeightAlertAnalyzer.buildAlertMessage(pet, inRange))
     }
 }

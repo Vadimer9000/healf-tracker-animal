@@ -1,6 +1,8 @@
 package com.petpulse.tracker.core.domain.vitals
 
+import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.SpeciesPreset
+import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightRecord
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -14,6 +16,8 @@ enum class WeightTrendStatus {
     GAINING,
     STABLE,
     WATCH_DROP,
+    BELOW_RANGE,
+    ABOVE_RANGE,
     ALERT_DROP
 }
 
@@ -25,15 +29,25 @@ data class WeightAnalysisResult(
     val windowPeakGrams: Float?,
     val dropFromPeakPercent: Float,
     val status: WeightTrendStatus,
-    val windowDays: Int
-)
+    val windowDays: Int,
+    val targetMinGrams: Float? = null,
+    val targetMaxGrams: Float? = null,
+    val isBelowTarget: Boolean = false,
+    val isAboveTarget: Boolean = false
+) {
+    val isOutOfTargetRange: Boolean get() = isBelowTarget || isAboveTarget
+    val isCriticalAlert: Boolean
+        get() = status == WeightTrendStatus.ALERT_DROP || isOutOfTargetRange
+}
 
 object WeightAlertAnalyzer {
 
     fun analyze(
         records: List<WeightRecord>,
         preset: SpeciesPreset,
-        customWeightDropPercent: Float? = null
+        customWeightDropPercent: Float? = null,
+        targetMinGrams: Float? = null,
+        targetMaxGrams: Float? = null
     ): WeightAnalysisResult {
         val windowDays = preset.weightDropWindowDays
         val active = records
@@ -42,6 +56,10 @@ object WeightAlertAnalyzer {
                 compareByDescending<WeightRecord> { it.recordedAt }
                     .thenByDescending { it.createdAt }
             )
+
+        val validBounds = targetMinGrams == null || targetMaxGrams == null || targetMinGrams <= targetMaxGrams
+        val effMin = if (validBounds) targetMinGrams else null
+        val effMax = if (validBounds) targetMaxGrams else null
 
         if (active.isEmpty()) {
             return WeightAnalysisResult(
@@ -52,7 +70,9 @@ object WeightAlertAnalyzer {
                 windowPeakGrams = null,
                 dropFromPeakPercent = 0f,
                 status = WeightTrendStatus.NO_DATA,
-                windowDays = windowDays
+                windowDays = windowDays,
+                targetMinGrams = effMin,
+                targetMaxGrams = effMax
             )
         }
 
@@ -75,9 +95,13 @@ object WeightAlertAnalyzer {
 
         val alertThreshold = (customWeightDropPercent ?: preset.weightDropAlertPercent).coerceAtLeast(0.5f)
         val watchThreshold = alertThreshold * 0.6f
+        val isBelow = effMin != null && latest.weightGrams < effMin - EPS
+        val isAbove = effMax != null && latest.weightGrams > effMax + EPS
 
         val status = when {
             dropFromPeakPercent >= alertThreshold - EPS -> WeightTrendStatus.ALERT_DROP
+            isBelow -> WeightTrendStatus.BELOW_RANGE
+            isAbove -> WeightTrendStatus.ABOVE_RANGE
             dropFromPeakPercent >= watchThreshold - EPS -> WeightTrendStatus.WATCH_DROP
             previous == null -> WeightTrendStatus.SINGLE
             (deltaGrams ?: 0f) > 0.01f -> WeightTrendStatus.GAINING
@@ -92,7 +116,11 @@ object WeightAlertAnalyzer {
             windowPeakGrams = peak,
             dropFromPeakPercent = dropFromPeakPercent,
             status = status,
-            windowDays = windowDays
+            windowDays = windowDays,
+            targetMinGrams = effMin,
+            targetMaxGrams = effMax,
+            isBelowTarget = isBelow,
+            isAboveTarget = isAbove
         )
     }
 
@@ -101,7 +129,9 @@ object WeightAlertAnalyzer {
         candidateGrams: Float,
         candidateRecordedAt: Long,
         preset: SpeciesPreset,
-        customWeightDropPercent: Float? = null
+        customWeightDropPercent: Float? = null,
+        targetMinGrams: Float? = null,
+        targetMaxGrams: Float? = null
     ): WeightAnalysisResult {
         val candidate = WeightRecord(
             uuid = "__candidate__",
@@ -113,8 +143,30 @@ object WeightAlertAnalyzer {
         return analyze(
             records = history + candidate,
             preset = preset,
-            customWeightDropPercent = customWeightDropPercent
+            customWeightDropPercent = customWeightDropPercent,
+            targetMinGrams = targetMinGrams,
+            targetMaxGrams = targetMaxGrams
         )
+    }
+
+    fun buildAlertMessage(pet: Pet, analysis: WeightAnalysisResult): String? {
+        val latest = analysis.latestGrams ?: return null
+        val actualText = WeightFormatter.formatFromGrams(latest, pet.weightUnit)
+        return when {
+            analysis.isBelowTarget && analysis.targetMinGrams != null -> {
+                val minText = WeightFormatter.formatFromGrams(analysis.targetMinGrams, pet.weightUnit)
+                "Тревожный вес у ${pet.name}: $actualText ниже нижней границы нормы ($minText)."
+            }
+            analysis.isAboveTarget && analysis.targetMaxGrams != null -> {
+                val maxText = WeightFormatter.formatFromGrams(analysis.targetMaxGrams, pet.weightUnit)
+                "Тревожный вес у ${pet.name}: $actualText выше верхней границы нормы ($maxText)."
+            }
+            analysis.status == WeightTrendStatus.ALERT_DROP -> {
+                val pct = String.format(java.util.Locale.US, "%.1f", analysis.dropFromPeakPercent)
+                "Тревожное снижение веса у ${pet.name}: $actualText (−$pct% от пика за ${analysis.windowDays} дн.)."
+            }
+            else -> null
+        }
     }
 }
 
