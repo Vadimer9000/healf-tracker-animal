@@ -3,6 +3,7 @@ package com.petpulse.tracker.core.network.api
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -21,19 +22,26 @@ class TokenCrypto @Inject constructor() {
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
         return runCatching {
-            val key = getOrCreateKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            val iv = cipher.iv
-            val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(1 + iv.size + cipherBytes.size)
-            combined[0] = iv.size.toByte()
-            System.arraycopy(iv, 0, combined, 1, iv.size)
-            System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
-            PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse {
+            encryptWithKeystore(plainText, recreateKey = false)
+        }.recoverCatching {
+            encryptWithKeystore(plainText, recreateKey = true)
+        }.getOrElse { err ->
+            Log.w(TAG, "Android Keystore unavailable (${err.javaClass.simpleName}); using fallback encoding")
             PREFIX_FALLBACK + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         }
+    }
+
+    private fun encryptWithKeystore(plainText: String, recreateKey: Boolean): String {
+        val key = if (recreateKey) recreateKey() else getOrCreateKey()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + cipherBytes.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(cipherBytes, 0, combined, 1 + iv.size, cipherBytes.size)
+        return PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
     fun decrypt(storedValue: String): String {
@@ -79,7 +87,26 @@ class TokenCrypto @Inject constructor() {
         return generator.generateKey()
     }
 
+    private fun recreateKey(): SecretKey {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) keyStore.deleteEntry(KEY_ALIAS)
+        }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
     companion object {
+        private const val TAG = "TokenCrypto"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "petpulse_auth_tokens_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

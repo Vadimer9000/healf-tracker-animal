@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import aiosqlite
 from fastapi import APIRouter, Depends, status
@@ -180,10 +181,9 @@ async def join_household(
 
 @router.post("/leave", response_model=HouseholdSummary)
 async def leave_household(
-    ctx: AccessContext = Depends(require_premium),
+    user: dict[str, Any] = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> HouseholdSummary:
-    user = ctx.user
     current_hh_id = user["household_id"]
     ts = now_ms()
 

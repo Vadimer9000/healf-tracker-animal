@@ -462,11 +462,19 @@ fun VetEmergencyCardSheet(
             val latestRabies = remember(preventatives) {
                 preventatives.filter { it.isRabies && !it.isDeleted }.maxByOrNull { it.administeredAt }
             }
-            val latestVaccination = remember(preventatives) {
-                preventatives.filter { it.type == PreventativeType.VACCINATION && !it.isDeleted }
+            val latestCoreVaccine = remember(preventatives, latestRabies?.uuid) {
+                preventatives
+                    .filter { it.type == PreventativeType.VACCINATION && !it.isDeleted && it.uuid != latestRabies?.uuid }
                     .maxByOrNull { it.administeredAt }
             }
-            val shownVaccine = latestRabies ?: latestVaccination
+            val todayEpochDay = remember { LocalDate.now().toEpochDay() }
+            val isRabiesExpired = latestRabies?.nextDueDateEpochDay?.let { it < todayEpochDay } == true
+            val shownVaccines = remember(latestRabies, latestCoreVaccine) {
+                listOfNotNull(
+                    latestRabies?.let { "Бешенство" to it },
+                    latestCoreVaccine?.let { "Вакцинация" to it }
+                )
+            }
             val ruDateFmt = remember {
                 DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.forLanguageTag("ru"))
             }
@@ -538,70 +546,78 @@ fun VetEmergencyCardSheet(
                 }
             }
 
-            // Rabies / latest vaccination block
+            // Rabies + latest core vaccination block (expired rabies never masks another vaccine)
+            val rabiesBg = when {
+                latestRabies != null && isRabiesExpired -> colors.honeyBg
+                latestRabies != null -> colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.09f)
+                else -> colors.secondarySurface.copy(alpha = 0.78f)
+            }
+            val rabiesBorder = when {
+                latestRabies != null && isRabiesExpired -> colors.honey.copy(alpha = 0.55f)
+                latestRabies != null -> colors.primary.copy(alpha = 0.4f)
+                else -> colors.glassBorder
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                    .background(
-                        if (latestRabies != null) colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.09f)
-                        else colors.secondarySurface.copy(alpha = 0.78f)
-                    )
-                    .border(
-                        1.dp,
-                        if (latestRabies != null) colors.primary.copy(alpha = 0.4f) else colors.glassBorder,
-                        RoundedCornerShape(PetPulseRadii.Medium)
-                    )
+                    .background(rabiesBg)
+                    .border(1.dp, rabiesBorder, RoundedCornerShape(PetPulseRadii.Medium))
                     .padding(14.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = if (shownVaccine != null) Icons.Rounded.Vaccines else Icons.Rounded.Info,
+                    imageVector = if (shownVaccines.isNotEmpty()) Icons.Rounded.Vaccines else Icons.Rounded.Info,
                     contentDescription = null,
-                    tint = if (shownVaccine != null) colors.primary else colors.textSecondary,
+                    tint = when {
+                        isRabiesExpired -> colors.honeyText
+                        shownVaccines.isNotEmpty() -> colors.primary
+                        else -> colors.textSecondary
+                    },
                     modifier = Modifier.size(18.dp)
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = if (latestRabies != null) "Последняя прививка от бешенства" else "Последняя вакцинация",
+                        text = if (shownVaccines.size > 1) "Вакцинация и бешенство" else if (latestRabies != null) "Прививка от бешенства" else "Последняя вакцинация",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary
                     )
-                    if (shownVaccine != null) {
-                        val dateStr = Instant.ofEpochMilli(shownVaccine.administeredAt)
-                            .atZone(ZoneId.systemDefault())
-                            .toLocalDate()
-                            .format(ruDateFmt)
-                        val titleStr = buildString {
-                            append(shownVaccine.brandOrVaccine?.takeIf { it.isNotBlank() } ?: shownVaccine.title)
-                            append(" · ")
-                            append(dateStr)
-                        }
-                        Text(
-                            text = titleStr,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.textPrimary
-                        )
-                        val meta = buildList {
-                            shownVaccine.batchNumber?.takeIf { it.isNotBlank() }?.let { add("Серия: $it") }
-                            shownVaccine.nextDueDateEpochDay?.let {
-                                add("След.: ${LocalDate.ofEpochDay(it).format(ruDateFmt)}")
-                            }
-                        }.joinToString(" · ")
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                        }
-                    } else {
+                    if (shownVaccines.isEmpty()) {
                         Text(
                             text = "Прививки ещё не добавлены.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
                         )
+                    } else {
+                        shownVaccines.forEach { (kindLabel, rec) ->
+                            val dateStr = Instant.ofEpochMilli(rec.administeredAt)
+                                .atZone(ZoneId.systemDefault())
+                                .toLocalDate()
+                                .format(ruDateFmt)
+                            val expired = rec.nextDueDateEpochDay?.let { it < todayEpochDay } == true
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "$kindLabel: ${rec.brandOrVaccine?.takeIf { it.isNotBlank() } ?: rec.title} · $dateStr",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (expired) colors.terracotta else colors.textPrimary
+                                )
+                                val meta = buildList {
+                                    rec.batchNumber?.takeIf { it.isNotBlank() }?.let { add("Серия: $it") }
+                                    rec.nextDueDateEpochDay?.let {
+                                        val nextStr = LocalDate.ofEpochDay(it).format(ruDateFmt)
+                                        add(if (expired) "Просрочено (срок $nextStr)" else "След.: $nextStr")
+                                    }
+                                }.joinToString(" · ")
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (expired) colors.terracotta else colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -12,6 +12,11 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
+import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
+import com.petpulse.tracker.core.model.FoodProfile
+import com.petpulse.tracker.core.model.FoodReaction
 import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
@@ -27,6 +32,7 @@ import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightRecord
+import com.petpulse.tracker.core.model.formatCustomMetricNumber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,6 +63,10 @@ data class VetReportInput(
     val visits: List<VetVisit>,
     val clinicsById: Map<String, VetClinic>,
     val doctorsById: Map<String, VetDoctor>,
+    val breathings: List<BreathingRecord> = emptyList(),
+    val foodProfiles: List<FoodProfile> = emptyList(),
+    val customMetrics: List<CustomMetricDefinition> = emptyList(),
+    val customMetricRecords: List<CustomMetricRecord> = emptyList(),
     val generatedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -136,8 +146,10 @@ object VetReportPdfGenerator {
 
         val periodWeights = input.weights.filter { it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
         val periodTemps = input.temperatures.filter { it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
+        val periodBreathings = input.breathings.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
         val periodSymptoms = input.symptoms.filter { it.recordedAt >= cutoff }.sortedByDescending { it.recordedAt }
         val periodVisits = input.visits.filter { it.visitedAt >= cutoff }.sortedByDescending { it.visitedAt }
+        val periodCustomRecords = input.customMetricRecords.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
 
         val generatedStr = formatDateTime(input.generatedAtMillis)
 
@@ -169,8 +181,8 @@ object VetReportPdfGenerator {
             )
         }
 
-        // 2. Weight & Temperature dynamics
-        writer.drawSectionTitle("2. Динамика веса и температуры (${input.period.labelRu})")
+        // 2. Weight, Temperature & Breathing dynamics
+        writer.drawSectionTitle("2. Динамика веса, температуры и ЧДД (${input.period.labelRu})")
         val weightSummary = if (periodWeights.isEmpty()) {
             "Вес: нет замеров за выбранный период."
         } else {
@@ -202,7 +214,21 @@ object VetReportPdfGenerator {
                 "мин ${formatTemp(minT)}, макс ${formatTemp(maxT)} " +
                 "(норма вида: ${formatTemp(tempRange.start)}–${formatTemp(tempRange.endInclusive)})."
         }
-        writer.drawParagraphLines(listOf(weightSummary, tempSummary))
+        val breathingSummary = if (periodBreathings.isEmpty()) {
+            "ЧДД: нет замеров за выбранный период (норма во сне: ${preset.sleepingRrMin}–${preset.sleepingRrMax}/мин)."
+        } else {
+            val latest = periodBreathings.last()
+            val sleeping = periodBreathings.filter { it.isSleeping }
+            val minRr = periodBreathings.minOf { it.breathsPerMinute }
+            val maxRr = periodBreathings.maxOf { it.breathsPerMinute }
+            val aboveMax = sleeping.count { it.breathsPerMinute > preset.sleepingRrMax }
+            val stateLabel = if (latest.isSleeping) "во сне" else "бодрствование"
+            val warnSuffix = if (aboveMax > 0) " Выше нормы во сне: $aboveMax зам." else ""
+            "ЧДД (${periodBreathings.size} зам.): последний ${latest.breathsPerMinute}/мин " +
+                "(${formatDate(latest.recordedAt)}, $stateLabel), мин $minRr, макс $maxRr " +
+                "(норма во сне: ${preset.sleepingRrMin}–${preset.sleepingRrMax}/мин).$warnSuffix"
+        }
+        writer.drawParagraphLines(listOf(weightSummary, tempSummary, breathingSummary))
 
         // 3. Active treatments & medications
         writer.drawSectionTitle("3. Активные курсы лечения и препараты")
@@ -309,6 +335,55 @@ object VetReportPdfGenerator {
             if (periodVisits.size > 20) {
                 writer.drawMutedLine("…и ещё ${periodVisits.size - 20} визитов.")
             }
+        }
+
+        // 7. Diet & forbidden foods
+        val activeFoods = input.foodProfiles.filter { !it.isDeleted }
+        if (activeFoods.isNotEmpty()) {
+            writer.drawSectionTitle("7. Рацион и непереносимости")
+            val currentFoods = activeFoods.filter { it.isCurrent }
+            val avoidedFoods = activeFoods.filter { it.reaction == FoodReaction.ALLERGY_AVOID }
+            val dietLines = buildList {
+                currentFoods.forEach { f ->
+                    val kind = if (f.isTemporary) " [временный]" else ""
+                    val flavor = f.flavorOrType?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    add("• ${f.brandName}$flavor$kind — ${String.format(Locale.US, "%.0f", f.dailyAmount)} ${f.amountUnit.symbolRu}/день, реакция: ${f.reaction.labelRu}")
+                    f.forbiddenFoodsNote?.takeIf { it.isNotBlank() }?.let { add("  Запрещено: $it") }
+                }
+                avoidedFoods.filter { !it.isCurrent }.forEach { f ->
+                    add("• Нельзя / аллергия: ${f.brandName}${f.flavorOrType?.let { " ($it)" }.orEmpty()}")
+                }
+            }
+            if (dietLines.isNotEmpty()) {
+                writer.drawParagraphLines(dietLines)
+            } else {
+                writer.drawMutedLine("Текущий корм не отмечен.")
+            }
+        }
+
+        // 8. Custom metrics
+        val enabledMetrics = input.customMetrics.filter { !it.isDeleted && it.isEnabled }
+        if (enabledMetrics.isNotEmpty()) {
+            val sectionNum = if (activeFoods.isNotEmpty()) 8 else 7
+            writer.drawSectionTitle("$sectionNum. Дополнительные показатели (${input.period.labelRu})")
+            val metricLines = enabledMetrics.map { m ->
+                val recs = periodCustomRecords.filter { it.metricUuid == m.uuid }
+                val unitSuffix = m.unit.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+                val rangeText = m.effectiveNormalRange?.let {
+                    " (норма ${formatCustomMetricNumber(it.start, m.decimals)}–${formatCustomMetricNumber(it.endInclusive, m.decimals)}$unitSuffix)"
+                }.orEmpty()
+                if (recs.isEmpty()) {
+                    "• ${m.name}: нет замеров за период$rangeText"
+                } else {
+                    val last = recs.last()
+                    val minV = recs.minOf { it.value }
+                    val maxV = recs.maxOf { it.value }
+                    "• ${m.name} (${recs.size} зам.): последний ${formatCustomMetricNumber(last.value, m.decimals)}$unitSuffix " +
+                        "(${formatDate(last.recordedAt)}), мин ${formatCustomMetricNumber(minV, m.decimals)}, " +
+                        "макс ${formatCustomMetricNumber(maxV, m.decimals)}$rangeText"
+                }
+            }
+            writer.drawParagraphLines(metricLines)
         }
 
         // Footer disclaimer

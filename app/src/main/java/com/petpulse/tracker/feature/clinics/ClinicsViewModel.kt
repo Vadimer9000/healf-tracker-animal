@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.ClinicRepository
+import com.petpulse.tracker.core.database.CustomMetricRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.ReminderRescheduler
@@ -104,6 +105,7 @@ class ClinicsViewModel @Inject constructor(
     private val petRepository: PetRepository,
     private val vitalsRepository: VitalsRepository,
     private val careRepository: CareRepository,
+    private val customMetricRepository: CustomMetricRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val osmService: OsmVetClinicService,
     private val photoStorage: PetPhotoStorage,
@@ -387,12 +389,16 @@ class ClinicsViewModel @Inject constructor(
             try {
                 val weights = vitalsRepository.observeWeightsForPet(pet.uuid).first()
                 val temps = vitalsRepository.observeTemperaturesForPet(pet.uuid).first()
+                val breathings = vitalsRepository.observeBreathingsForPet(pet.uuid).first()
                 val symptoms = vitalsRepository.observeSymptomsForPet(pet.uuid).first()
                 val episodes = careRepository.observeEpisodesForPet(pet.uuid).first()
                     .filter { it.status == EpisodeStatus.ACTIVE }
                 val schedules = careRepository.observeMedicationSchedulesForPet(pet.uuid).first()
                     .filter { it.isActive }
                 val preventatives = careRepository.observePreventativesForPet(pet.uuid).first()
+                val foodProfiles = careRepository.observeFoodProfilesForPet(pet.uuid).first()
+                val customMetrics = customMetricRepository.observeMetricsForPet(pet.uuid).first()
+                val customMetricRecords = customMetricRepository.observeRecordsForPet(pet.uuid).first()
                 val visits = clinicRepository.observeVisitsForPet(pet.uuid).first()
                 val clinicsById = uiState.value.clinicsById
                 val doctorsById = uiState.value.doctorsById
@@ -408,7 +414,11 @@ class ClinicsViewModel @Inject constructor(
                     preventatives = preventatives,
                     visits = visits,
                     clinicsById = clinicsById,
-                    doctorsById = doctorsById
+                    doctorsById = doctorsById,
+                    breathings = breathings,
+                    foodProfiles = foodProfiles,
+                    customMetrics = customMetrics,
+                    customMetricRecords = customMetricRecords
                 )
                 val result = VetReportPdfGenerator.generate(context, input)
                 result.fold(

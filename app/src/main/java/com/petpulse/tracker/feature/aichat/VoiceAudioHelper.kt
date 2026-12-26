@@ -1,9 +1,16 @@
 package com.petpulse.tracker.feature.aichat
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,12 +51,12 @@ class VoiceRecorderHelper(private val context: Context) {
         r.start()
         recorder = r
         currentFile = outputFile
-        startedAtMs = System.currentTimeMillis()
+        startedAtMs = SystemClock.elapsedRealtime()
     }
 
     fun stopAndGetFile(): Pair<File, Long>? {
         val file = currentFile
-        val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+        val elapsed = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(0L)
         return try {
             recorder?.stop()
             recorder?.release()
@@ -98,76 +105,229 @@ class VoiceRecorderHelper(private val context: Context) {
 }
 
 @Singleton
-class VoicePlayerHelper @Inject constructor() {
+class VoicePlayerHelper @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    private val audioManager by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    private val playerThread by lazy {
+        HandlerThread("PetPulseVoicePlayer").apply { start() }
+    }
+    private val handler by lazy { Handler(playerThread.looper) }
+    private val lock = Any()
     private var mediaPlayer: MediaPlayer? = null
+    private var isPrepared = false
+    private var activeGeneration = 0L
+    private var focusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            pauseIfPlaying()
+        }
+    }
     private val _state = MutableStateFlow(VoicePlaybackState())
     val state: StateFlow<VoicePlaybackState> = _state.asStateFlow()
 
     fun toggle(path: String) {
         val current = _state.value
-        if (current.activePath == path && mediaPlayer != null) {
-            val mp = mediaPlayer!!
-            if (mp.isPlaying) {
-                mp.pause()
-                _state.value = current.copy(isPlaying = false, positionMs = mp.currentPosition)
-            } else {
-                mp.start()
-                _state.value = current.copy(isPlaying = true)
+        val existingMp = synchronized(lock) { mediaPlayer }
+        if (current.activePath == path && existingMp != null && isPrepared) {
+            handler.post {
+                synchronized(lock) {
+                    val mp = mediaPlayer ?: return@post
+                    if (!isPrepared) return@post
+                    runCatching {
+                        if (mp.isPlaying) {
+                            mp.pause()
+                            abandonFocusLocked()
+                            _state.value = _state.value.copy(isPlaying = false, positionMs = mp.currentPosition.coerceAtLeast(0))
+                        } else {
+                            requestFocusLocked()
+                            mp.start()
+                            _state.value = _state.value.copy(isPlaying = true)
+                        }
+                    }.onFailure {
+                        releaseLocked()
+                        _state.value = VoicePlaybackState()
+                    }
+                }
             }
             return
         }
-        stop()
         val file = File(path)
-        if (!file.exists() || file.length() <= 0L) return
-        runCatching {
-            val mp = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                setOnCompletionListener {
-                    _state.value = VoicePlaybackState(
-                        activePath = path,
-                        isPlaying = false,
-                        positionMs = 0,
-                        durationMs = duration
-                    )
-                    runCatching { release() }
-                    mediaPlayer = null
-                }
-                prepare()
-                start()
-            }
-            mediaPlayer = mp
-            _state.value = VoicePlaybackState(
-                activePath = path,
-                isPlaying = true,
-                positionMs = 0,
-                durationMs = mp.duration.coerceAtLeast(0)
-            )
-        }.onFailure {
+        if (!file.exists() || file.length() <= 0L) {
             stop()
+            return
+        }
+        val generation: Long
+        synchronized(lock) {
+            releaseLocked()
+            activeGeneration += 1L
+            generation = activeGeneration
+        }
+        _state.value = VoicePlaybackState(activePath = path, isPlaying = false, positionMs = 0, durationMs = 0)
+        handler.post {
+            val mp = MediaPlayer()
+            try {
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                mp.setDataSource(file.absolutePath)
+                mp.setOnPreparedListener { ready ->
+                    synchronized(lock) {
+                        if (generation != activeGeneration || mediaPlayer !== ready) {
+                            runCatching { ready.release() }
+                            return@synchronized
+                        }
+                        isPrepared = true
+                        requestFocusLocked()
+                        runCatching { ready.start() }
+                        _state.value = VoicePlaybackState(
+                            activePath = path,
+                            isPlaying = true,
+                            positionMs = 0,
+                            durationMs = ready.duration.coerceAtLeast(0)
+                        )
+                    }
+                }
+                mp.setOnCompletionListener { done ->
+                    synchronized(lock) {
+                        if (generation != activeGeneration) return@synchronized
+                        val dur = runCatching { done.duration.coerceAtLeast(0) }.getOrDefault(0)
+                        releaseLocked()
+                        _state.value = VoicePlaybackState(
+                            activePath = path,
+                            isPlaying = false,
+                            positionMs = 0,
+                            durationMs = dur
+                        )
+                    }
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    synchronized(lock) {
+                        if (generation == activeGeneration) {
+                            releaseLocked()
+                            _state.value = VoicePlaybackState()
+                        }
+                    }
+                    true
+                }
+                synchronized(lock) {
+                    if (generation != activeGeneration) {
+                        runCatching { mp.release() }
+                        return@post
+                    }
+                    mediaPlayer = mp
+                    isPrepared = false
+                }
+                mp.prepareAsync()
+            } catch (_: Exception) {
+                runCatching { mp.release() }
+                synchronized(lock) {
+                    if (generation == activeGeneration) {
+                        releaseLocked()
+                        _state.value = VoicePlaybackState()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pauseIfPlaying() {
+        handler.post {
+            synchronized(lock) {
+                val mp = mediaPlayer ?: return@post
+                if (!isPrepared) return@post
+                runCatching {
+                    if (mp.isPlaying) {
+                        mp.pause()
+                        _state.value = _state.value.copy(
+                            isPlaying = false,
+                            positionMs = mp.currentPosition.coerceAtLeast(0)
+                        )
+                    }
+                }
+            }
         }
     }
 
     fun pollProgress() {
-        val mp = mediaPlayer ?: return
-        val current = _state.value
-        if (mp.isPlaying) {
-            _state.value = current.copy(
-                positionMs = mp.currentPosition.coerceAtLeast(0),
-                durationMs = mp.duration.coerceAtLeast(0),
-                isPlaying = true
-            )
+        synchronized(lock) {
+            val mp = mediaPlayer ?: return
+            if (!isPrepared) return
+            runCatching {
+                if (mp.isPlaying) {
+                    _state.value = _state.value.copy(
+                        positionMs = mp.currentPosition.coerceAtLeast(0),
+                        durationMs = mp.duration.coerceAtLeast(0),
+                        isPlaying = true
+                    )
+                }
+            }
         }
     }
 
     fun stop() {
-        runCatching {
-            mediaPlayer?.stop()
+        synchronized(lock) {
+            activeGeneration += 1L
+            releaseLocked()
+            _state.value = VoicePlaybackState()
         }
-        runCatching {
-            mediaPlayer?.release()
-        }
+    }
+
+    private fun releaseLocked() {
+        isPrepared = false
+        val mp = mediaPlayer
         mediaPlayer = null
-        _state.value = VoicePlaybackState()
+        abandonFocusLocked()
+        if (mp != null) {
+            handler.post {
+                runCatching { mp.stop() }
+                runCatching { mp.release() }
+            }
+        }
+    }
+
+    private fun requestFocusLocked() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build()
+                focusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }
+    }
+
+    private fun abandonFocusLocked() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+                focusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusListener)
+            }
+        }
     }
 }
 

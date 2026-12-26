@@ -361,7 +361,15 @@ fun CareScreen(
                             }
                             if (showArchivedEpisodes) {
                                 items(state.archivedEpisodes, key = { "arch_${it.uuid}" }) { ep ->
-                                    GlassSurface(modifier = Modifier.fillMaxWidth(), cornerRadius = PetPulseRadii.Card) {
+                                    GlassSurface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptics.tick()
+                                                onRequestEditEpisode(ep)
+                                            },
+                                        cornerRadius = PetPulseRadii.Card
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -616,6 +624,7 @@ fun CareScreen(
                                     overriddenMainName = pausedMain?.brandName,
                                     recentLogs = state.foodLogs,
                                     onEdit = { onOpenAddFood(currentFood) },
+                                    onDelete = { onRequestDeleteFood(currentFood) },
                                     onDeductDay = {
                                         viewModel.deductOneDayFood(currentFood) {
                                             toastState.show("Списана суточная норма")
@@ -650,7 +659,8 @@ fun CareScreen(
                                     estimate = state.pausedMainStockEstimate,
                                     tempFoodName = activeTemp.brandName,
                                     tempEndDateEpochDay = activeTemp.endDateEpochDay,
-                                    onEdit = { onOpenAddFood(pausedMain) }
+                                    onEdit = { onOpenAddFood(pausedMain) },
+                                    onDelete = { onRequestDeleteFood(pausedMain) }
                                 )
                             }
                         }
@@ -1200,6 +1210,7 @@ private fun CurrentFoodCard(
     overriddenMainName: String?,
     recentLogs: List<TaskActionLog>,
     onEdit: () -> Unit,
+    onDelete: () -> Unit = {},
     onDeductDay: () -> Unit,
     onFinishTemporary: (() -> Unit)? = null,
     onAdjustDay: (epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _ -> }
@@ -1262,12 +1273,21 @@ private fun CurrentFoodCard(
                         color = colors.textSecondary
                     )
                 }
-                GlassIconButton(
-                    icon = Icons.Rounded.Edit,
-                    contentDescription = "Редактировать",
-                    size = 36.dp,
-                    onClick = onEdit
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassIconButton(
+                        icon = Icons.Rounded.Edit,
+                        contentDescription = "Редактировать",
+                        size = 40.dp,
+                        onClick = onEdit
+                    )
+                    GlassIconButton(
+                        icon = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Удалить корм",
+                        size = 40.dp,
+                        tint = colors.terracotta,
+                        onClick = onDelete
+                    )
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1545,7 +1565,8 @@ private fun PausedMainFoodCard(
     estimate: FoodStockEstimate?,
     tempFoodName: String,
     tempEndDateEpochDay: Long?,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onDelete: () -> Unit = {}
 ) {
     val colors = PetPulseTheme.colors
     val untilSuffix = tempEndDateEpochDay?.let { " до ${formatShortDateRu(LocalDate.ofEpochDay(it))}" }.orEmpty()
@@ -1580,15 +1601,27 @@ private fun PausedMainFoodCard(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.canvas.copy(alpha = 0.6f))
-                        .clickable(onClick = onEdit),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.canvas.copy(alpha = 0.6f))
+                            .clickable(onClick = onEdit),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Редактировать", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
+                            .clickable(onClick = onDelete),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Удалить корм", tint = colors.terracotta, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
             TinyChip(

@@ -700,6 +700,12 @@ fun MainAppShell(
                     toastState.show("Точные будильники включены")
                 },
                 onOpenNotificationSettings = onOpenNotificationSettings,
+                archivedPets = state.archivedPets,
+                onRestorePetClick = { pet ->
+                    viewModel.restorePet(pet) {
+                        toastState.show("${pet.name} возвращён(а) из архива")
+                    }
+                },
                 onOpenShowcase = onOpenShowcase
             )
 

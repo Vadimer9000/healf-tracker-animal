@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -110,6 +111,7 @@ fun AccountCloudSheet(
     var newPassword by remember(visible) { mutableStateOf("") }
     var confirmNewPassword by remember(visible) { mutableStateOf("") }
     var serverExpanded by remember(visible) { mutableStateOf(false) }
+    var confirmLogout by remember(visible) { mutableStateOf(false) }
 
     val dateTimeFmt = remember {
         DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.forLanguageTag("ru"))
@@ -847,7 +849,7 @@ fun AccountCloudSheet(
                         icon = Icons.Rounded.Logout,
                         onClick = {
                             haptics.warning()
-                            onLogout()
+                            confirmLogout = true
                         }
                     )
                 }
@@ -855,5 +857,33 @@ fun AccountCloudSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
         }
+    }
+
+    if (confirmLogout) {
+        val pendingText = if (state.pendingUploadCount > 0) {
+            "\n\nНе отправлено в облако изменений: ${state.pendingUploadCount}. Они останутся локально, но лучше сначала выполнить синхронизацию."
+        } else {
+            ""
+        }
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("Выйти из аккаунта?") },
+            text = { Text("Токены на этом устройстве будут удалены.$pendingText") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmLogout = false
+                        onLogout()
+                    }
+                ) {
+                    Text("Выйти", color = colors.terracotta)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 }

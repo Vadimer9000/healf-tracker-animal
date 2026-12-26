@@ -18,11 +18,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +54,10 @@ fun MicroDosageStepper(
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val unitPresets = remember(unit) { MicroDosageLogic.presetsForUnit(unit) }
+    var showManualDialog by remember { mutableStateOf(false) }
+    var manualDraft by remember { mutableStateOf("") }
+    var manualError by remember { mutableStateOf<String?>(null) }
+    var switchedUnitNotice by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -60,11 +69,23 @@ fun MicroDosageStepper(
             selectedItem = unit,
             labelProvider = { it.labelRu },
             onItemSelected = { candidate ->
-                haptics.tick()
-                val clamped = MicroDosageLogic.clampAndRound(value, candidate)
-                onDosageChange(clamped, candidate)
+                if (candidate != unit) {
+                    haptics.tick()
+                    val safeDefault = MicroDosageLogic.defaultValueForUnit(candidate)
+                    switchedUnitNotice = "Единица изменена: проверьте дозу (${MicroDosageLogic.formatWithUnit(safeDefault, candidate)})"
+                    onDosageChange(safeDefault, candidate)
+                }
             }
         )
+
+        if (switchedUnitNotice != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = switchedUnitNotice!!,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.honeyText
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -93,7 +114,17 @@ fun MicroDosageStepper(
                 )
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                    .clickable {
+                        manualDraft = MicroDosageLogic.formatValue(value, unit)
+                        manualError = null
+                        showManualDialog = true
+                    }
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
                 Text(
                     text = MicroDosageLogic.formatWithUnit(value, unit),
                     style = MaterialTheme.typography.displaySmall.copy(
@@ -104,7 +135,7 @@ fun MicroDosageStepper(
                     color = colors.textPrimary
                 )
                 Text(
-                    text = "Шаг: ${MicroDosageLogic.formatWithUnit(unit.fineStep, unit)}",
+                    text = "Нажмите для ввода · шаг ${MicroDosageLogic.formatWithUnit(unit.fineStep, unit)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
@@ -145,10 +176,60 @@ fun MicroDosageStepper(
                     selected = isSelected,
                     onClick = {
                         haptics.tick()
+                        switchedUnitNotice = null
                         onDosageChange(preset.value, preset.unit)
                     }
                 )
             }
         }
+    }
+
+    if (showManualDialog) {
+        AlertDialog(
+            onDismissRequest = { showManualDialog = false },
+            title = { Text("Введите дозу (${unit.labelRu})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassInputField(
+                        value = manualDraft,
+                        onValueChange = {
+                            manualDraft = it
+                            manualError = null
+                        },
+                        label = "Значение",
+                        placeholder = if (unit == DosageUnit.TABLET) "Например, 1/4 или 1 1/2" else "Например, 0,25"
+                    )
+                    if (manualError != null) {
+                        Text(
+                            text = manualError!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.terracotta
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val parsed = MicroDosageLogic.parseInput(manualDraft)
+                        if (parsed == null) {
+                            manualError = "Введите число или дробь (например, 0,5 или 1/4)"
+                        } else {
+                            haptics.confirm()
+                            switchedUnitNotice = null
+                            onDosageChange(MicroDosageLogic.clampAndRound(parsed, unit), unit)
+                            showManualDialog = false
+                        }
+                    }
+                ) {
+                    Text("Применить", color = colors.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManualDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 }

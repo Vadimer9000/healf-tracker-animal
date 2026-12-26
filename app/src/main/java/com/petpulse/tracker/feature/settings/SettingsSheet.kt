@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Vibration
@@ -91,6 +92,7 @@ import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.designsystem.petPulseColorsFor
+import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.preferences.ColorPalette
 import com.petpulse.tracker.core.preferences.PresetCities
 import com.petpulse.tracker.core.preferences.ThemeMode
@@ -100,6 +102,7 @@ import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import com.petpulse.tracker.core.ui.components.GlassSwitchRow
+import com.petpulse.tracker.core.ui.components.PetAvatar
 import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.WheelTimePickerSheet
@@ -137,6 +140,8 @@ fun SettingsSheet(
     onImportBackupClick: () -> Unit = {},
     onExactAlarmGranted: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
+    archivedPets: List<Pet> = emptyList(),
+    onRestorePetClick: (Pet) -> Unit = {},
     onOpenShowcase: () -> Unit
 ) {
     BackHandler(enabled = visible) {
@@ -161,6 +166,7 @@ fun SettingsSheet(
         var showResetDialogStep1 by remember(visible) { mutableStateOf(false) }
         var showResetDialogStep2 by remember(visible) { mutableStateOf(false) }
         var showExactAlarmHelpDialog by remember(visible) { mutableStateOf(false) }
+        var cacheReloadTick by remember(visible) { mutableLongStateOf(0L) }
 
         var notificationsGranted by remember(visible) {
             mutableStateOf(isNotificationsGranted(context))
@@ -169,7 +175,7 @@ fun SettingsSheet(
             mutableStateOf(isExactAlarmGranted(context))
         }
 
-        LaunchedEffect(visible) {
+        LaunchedEffect(visible, cacheReloadTick) {
             if (visible) {
                 cacheSizeBytes = runCatching { loadCacheSizeBytes() }.getOrDefault(0L)
             }
@@ -179,6 +185,7 @@ fun SettingsSheet(
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     notificationsGranted = isNotificationsGranted(context)
+                    cacheReloadTick += 1L
                     val nowExact = isExactAlarmGranted(context)
                     val wasExact = exactAlarmsGranted
                     exactAlarmsGranted = nowExact
@@ -746,7 +753,7 @@ fun SettingsSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             GlassSecondaryButton(
-                                text = "Экспорт JSON",
+                                text = "Экспорт ZIP",
                                 leadingIcon = Icons.Rounded.Upload,
                                 onClick = {
                                     haptics.tick()
@@ -755,7 +762,7 @@ fun SettingsSheet(
                                 modifier = Modifier.weight(1f)
                             )
                             GlassSecondaryButton(
-                                text = "Импорт JSON",
+                                text = "Импорт ZIP/JSON",
                                 leadingIcon = Icons.Rounded.Download,
                                 onClick = {
                                     haptics.tick()
@@ -774,6 +781,7 @@ fun SettingsSheet(
                                     haptics.tick()
                                     onClearCacheClick()
                                     cacheSizeBytes = 0L
+                                    cacheReloadTick += 1L
                                 }
                                 .padding(horizontal = 14.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -839,6 +847,64 @@ fun SettingsSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSecondary
                                 )
+                            }
+                        }
+                    }
+
+                    // 7.5 Archived pets (shown only when present)
+                    if (archivedPets.isNotEmpty()) {
+                        SettingsSection(title = "Архивные питомцы (${archivedPets.size})") {
+                            archivedPets.forEach { pet ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(colors.secondarySurface)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    PetAvatar(pet = pet, size = 38.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = pet.name,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = pet.displaySpecies,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                            .clickable {
+                                                haptics.confirm()
+                                                onRestorePetClick(pet)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Restore,
+                                                contentDescription = "Вернуть из архива",
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Вернуть",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.primary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -951,7 +1017,7 @@ fun SettingsSheet(
             AlertDialog(
                 onDismissRequest = { showResetDialogStep1 = false },
                 title = { Text("Сбросить локальные данные?") },
-                text = { Text("Все питомцы, замеры, курсы, визиты и фотографии на этом устройстве будут удалены. Рекомендуем сначала сделать экспорт JSON.") },
+                text = { Text("Все питомцы, замеры, курсы, визиты и фотографии на этом устройстве будут удалены. Рекомендуем сначала сделать экспорт ZIP. Если подключён облачный аккаунт, при следующей синхронизации данные подтянутся с сервера.") },
                 confirmButton = {
                     TextButton(
                         onClick = {
@@ -1003,7 +1069,7 @@ fun SettingsSheet(
             AlertDialog(
                 onDismissRequest = { showResetDialogStep2 = false },
                 title = { Text("Вы точно уверены?") },
-                text = { Text("Локальные данные будут удалены без возможности восстановления. Облачный аккаунт (если есть) не удаляется.") },
+                text = { Text("Локальные данные будут удалены без возможности восстановления на этом устройстве. Облачный аккаунт и данные на сервере не удаляются — при синхронизации они вернутся.") },
                 confirmButton = {
                     TextButton(
                         onClick = {

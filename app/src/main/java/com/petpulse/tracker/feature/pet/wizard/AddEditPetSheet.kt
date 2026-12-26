@@ -145,6 +145,7 @@ fun AddEditPetSheet(
     var customSpeciesName by remember(sessionKey) { mutableStateOf(editingPet?.customSpeciesName.orEmpty()) }
     var name by remember(sessionKey) { mutableStateOf(editingPet?.name.orEmpty()) }
     var showNameError by remember(sessionKey) { mutableStateOf(false) }
+    var showCustomSpeciesError by remember(sessionKey) { mutableStateOf(false) }
     var accentColorIndex by remember(sessionKey) { mutableIntStateOf(initialAccent) }
 
     var pickedPhotoUri by remember(sessionKey) { mutableStateOf<Uri?>(null) }
@@ -308,6 +309,12 @@ fun AddEditPetSheet(
     val submitPet: () -> Unit = submitPet@{
         if (name.trim().isEmpty()) {
             showNameError = true
+            haptics.warning()
+            scope.launch { scrollState.animateScrollTo(0) }
+            return@submitPet
+        }
+        if (species == PetSpecies.CUSTOM && customSpeciesName.trim().isEmpty()) {
+            showCustomSpeciesError = true
             haptics.warning()
             scope.launch { scrollState.animateScrollTo(0) }
             return@submitPet
@@ -579,10 +586,21 @@ fun AddEditPetSheet(
                     if (species == PetSpecies.CUSTOM) {
                         GlassInputField(
                             value = customSpeciesName,
-                            onValueChange = { customSpeciesName = it },
+                            onValueChange = {
+                                customSpeciesName = it
+                                if (showCustomSpeciesError && it.isNotBlank()) showCustomSpeciesError = false
+                            },
                             label = "Название вида",
-                            placeholder = "Например, Хомяк, Шиншилла, Хорёк"
+                            placeholder = "Например, Хомяк, Шиншилла, Хорёк",
+                            isError = showCustomSpeciesError
                         )
+                        if (showCustomSpeciesError) {
+                            Text(
+                                text = "Укажите название вида для питомца",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.terracotta
+                            )
+                        }
                     }
 
                     // 6 pastel accent color swatches
@@ -919,8 +937,8 @@ fun AddEditPetSheet(
                             value = microchipNumber,
                             onValueChange = { microchipNumber = it },
                             label = "Номер чипа",
-                            placeholder = "15 цифр (необязательно)",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            placeholder = "15 цифр или код (необязательно)",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
                         )
                         GlassInputField(
                             value = bloodType,
@@ -1482,7 +1500,7 @@ private fun TempBoundStepper(
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(colors.canvas.copy(alpha = 0.7f))
                 .clickable(onClick = onDecrement),
@@ -1492,7 +1510,7 @@ private fun TempBoundStepper(
                 imageVector = Icons.Rounded.Remove,
                 contentDescription = "Уменьшить",
                 tint = colors.textPrimary,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1509,7 +1527,7 @@ private fun TempBoundStepper(
         }
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(colors.canvas.copy(alpha = 0.7f))
                 .clickable(onClick = onIncrement),
@@ -1519,7 +1537,7 @@ private fun TempBoundStepper(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = "Увеличить",
                 tint = colors.textPrimary,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }

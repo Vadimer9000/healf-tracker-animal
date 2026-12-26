@@ -364,8 +364,10 @@ fun HouseholdSheet(
                 )
             }
 
-            // Leave household (only when more than 1 member)
-            if (members.size > 1 && state.session.isPremium) {
+            // Leave household (allowed for non-owner even if owner's Premium expired)
+            val isOwner = state.session.isHouseholdOwner ||
+                members.any { it.id == state.session.userId && it.isOwner }
+            if (!isOwner && (members.size > 1 || (!state.session.isPremium && state.session.householdId.isNotBlank()))) {
                 if (!confirmLeave) {
                     GlassSecondaryButton(
                         text = "Покинуть семью",

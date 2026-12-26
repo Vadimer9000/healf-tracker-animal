@@ -91,6 +91,7 @@ data class PetDraft(
 data class MainAppUiState(
     val isLoaded: Boolean = false,
     val pets: List<Pet> = emptyList(),
+    val archivedPets: List<Pet> = emptyList(),
     val userPreferences: UserPreferences = UserPreferences(),
     val selectedTab: DockTab = DockTab.TODAY,
     val selectedPetUuid: String? = null,
@@ -172,13 +173,18 @@ class MainAppViewModel @Inject constructor(
         )
     }
 
-    val uiState: StateFlow<MainAppUiState> = combine(
+    private val petsPairFlow = combine(
         petRepository.observeActivePets(),
+        petRepository.observeArchivedPets()
+    ) { active, archived -> active to archived }
+
+    val uiState: StateFlow<MainAppUiState> = combine(
+        petsPairFlow,
         preferencesRepository.preferences,
         selectedTab,
         todayFilterPetUuid,
         vitalsSnapshotFlow
-    ) { pets, prefs, tab, filterUuid, vitals ->
+    ) { (pets, archivedPets), prefs, tab, filterUuid, vitals ->
         val resolvedSelectedUuid = prefs.lastSelectedPetUuid
             ?.takeIf { id -> pets.any { it.uuid == id } }
             ?: pets.firstOrNull()?.uuid
@@ -223,6 +229,7 @@ class MainAppViewModel @Inject constructor(
         MainAppUiState(
             isLoaded = true,
             pets = pets,
+            archivedPets = archivedPets,
             userPreferences = prefs,
             selectedTab = tab,
             selectedPetUuid = resolvedSelectedUuid,
@@ -457,6 +464,13 @@ class MainAppViewModel @Inject constructor(
             if (todayFilterPetUuid.value == pet.uuid) {
                 todayFilterPetUuid.value = null
             }
+            onDone()
+        }
+    }
+
+    fun restorePet(pet: Pet, onDone: () -> Unit) {
+        viewModelScope.launch {
+            petRepository.archivePet(pet.uuid, archived = false)
             onDone()
         }
     }

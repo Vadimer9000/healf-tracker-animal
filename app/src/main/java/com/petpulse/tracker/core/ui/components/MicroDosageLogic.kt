@@ -88,7 +88,26 @@ object MicroDosageLogic {
     }
 
     fun formatWithUnit(value: Double, unit: DosageUnit): String {
-        return "${formatValue(value, unit)} ${unit.labelRu}"
+        val label = if (unit == DosageUnit.DROP) pluralDropsRu(value.roundToInt()) else unit.labelRu
+        return "${formatValue(value, unit)} $label"
+    }
+
+    fun defaultValueForUnit(unit: DosageUnit): Double = when (unit) {
+        DosageUnit.ML -> 0.1
+        DosageUnit.TABLET -> 0.5
+        DosageUnit.DROP -> 1.0
+        DosageUnit.GRAM -> 0.5
+    }
+
+    private fun pluralDropsRu(count: Int): String {
+        val absMod100 = abs(count) % 100
+        val absMod10 = abs(count) % 10
+        return when {
+            absMod100 in 11..14 -> "капель"
+            absMod10 == 1 -> "капля"
+            absMod10 in 2..4 -> "капли"
+            else -> "капель"
+        }
     }
 
     private fun formatTabletFraction(value: Double): String {

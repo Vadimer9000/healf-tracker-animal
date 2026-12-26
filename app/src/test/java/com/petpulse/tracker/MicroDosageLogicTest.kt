@@ -44,4 +44,13 @@ class MicroDosageLogicTest {
         assertNull(MicroDosageLogic.parseInput("abc"))
         assertNull(MicroDosageLogic.parseInput("-0.5"))
     }
+
+    @Test
+    fun `pluralizes drops in russian`() {
+        assertEquals("1 капля", MicroDosageLogic.formatWithUnit(1.0, DosageUnit.DROP))
+        assertEquals("2 капли", MicroDosageLogic.formatWithUnit(2.0, DosageUnit.DROP))
+        assertEquals("5 капель", MicroDosageLogic.formatWithUnit(5.0, DosageUnit.DROP))
+        assertEquals("11 капель", MicroDosageLogic.formatWithUnit(11.0, DosageUnit.DROP))
+        assertEquals("21 капля", MicroDosageLogic.formatWithUnit(21.0, DosageUnit.DROP))
+    }
 }

@@ -3,6 +3,7 @@ package com.petpulse.tracker.core.network.osm
 import com.petpulse.tracker.core.database.CITY_CLINIC_CACHE_TTL_MILLIS
 import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.model.CachedCityClinic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -81,6 +82,8 @@ class OsmVetClinicService @Inject constructor(
                     fetchedAt = now,
                     offlineFallback = false
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 lastError = t
             }
