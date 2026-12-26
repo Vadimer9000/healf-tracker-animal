@@ -153,7 +153,9 @@ fun MainAppShell(
     viewModel: MainAppViewModel,
     accountViewModel: AccountViewModel = hiltViewModel(),
     onOpenShowcase: () -> Unit,
-    onOpenAiChat: () -> Unit = {}
+    onOpenAiChat: () -> Unit = {},
+    onOpenCalendar: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val todayViewModel: TodayViewModel = hiltViewModel()
@@ -201,6 +203,7 @@ fun MainAppShell(
     var schedulePendingComplete by remember { mutableStateOf<MedicationSchedule?>(null) }
     var schedulePendingSplit by remember { mutableStateOf<Pair<MedicationSchedule, List<String>>?>(null) }
     var preventativePendingDelete by remember { mutableStateOf<PreventativeRecord?>(null) }
+    var preventativePendingComplete by remember { mutableStateOf<PreventativeRecord?>(null) }
     var foodPendingDelete by remember { mutableStateOf<FoodProfile?>(null) }
     var clinicPendingDelete by remember { mutableStateOf<VetClinic?>(null) }
     var doctorPendingDelete by remember { mutableStateOf<VetDoctor?>(null) }
@@ -276,6 +279,7 @@ fun MainAppShell(
         schedulePendingComplete != null ||
         schedulePendingSplit != null ||
         preventativePendingDelete != null ||
+        preventativePendingComplete != null ||
         foodPendingDelete != null ||
         clinicPendingDelete != null ||
         doctorPendingDelete != null ||
@@ -316,13 +320,14 @@ fun MainAppShell(
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
+        contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
             viewModel.exportBackup(uri, BuildConfig.VERSION_NAME) { result ->
                 result.fold(
                     onSuccess = { summary ->
-                        toastState.show("Бэкап сохранён (${summary.petsCount} пит., ${summary.totalRecordsCount} зап.)")
+                        val mediaNote = if (summary.mediaFilesCount > 0) ", ${summary.mediaFilesCount} файлов" else ""
+                        toastState.show("Бэкап сохранён (${summary.petsCount} пит., ${summary.totalRecordsCount} зап.$mediaNote)")
                     },
                     onFailure = {
                         toastState.show("Ошибка экспорта бэкапа")
@@ -395,12 +400,12 @@ fun MainAppShell(
                     DockTab.TODAY -> TodayScreen(
                         pets = state.pets,
                         selectedFilterPetUuid = state.todayFilterPetUuid,
-                        handednessMode = state.userPreferences.handednessMode,
                         weightAnalysesByPet = state.weightAnalysesByPet,
                         toastState = toastState,
                         onOpenSettings = { showSettingsSheet = true },
                         onOpenAccount = { showAccountSheet = true },
                         onOpenAiChat = onOpenAiChat,
+                        onOpenCalendar = onOpenCalendar,
                         isCloudActive = accountState.session.canUseCloudFeatures,
                         onAddPetClick = openAddWizard,
                         onPetCardClick = { pet ->
@@ -409,6 +414,7 @@ fun MainAppShell(
                         },
                         onRequestSkip = { task -> taskPendingSkip = task },
                         onRequestAdjustPortion = { task -> taskPendingPortion = task },
+                        onRequestCompletePreventative = { rec -> preventativePendingComplete = rec },
                         onOpenCareTab = { viewModel.selectTab(DockTab.CARE) },
                         viewModel = todayViewModel
                     )
@@ -541,6 +547,7 @@ fun MainAppShell(
                         onRequestAdjustDayPortion = { profile, epochDay, existingGrams, existingFraction ->
                             dayPendingPortion = Triple(profile, epochDay, existingGrams to existingFraction)
                         },
+                        onOpenCalendar = onOpenCalendar,
                         viewModel = careViewModel
                     )
                 }
@@ -558,20 +565,6 @@ fun MainAppShell(
                         .padding(bottom = 96.dp)
                 )
             }
-
-            // Glass Toast positioned cleanly above dock (and above filter pill on Today)
-            val toastBottomPadding = if (state.selectedTab == DockTab.TODAY && state.pets.isNotEmpty()) {
-                156.dp
-            } else {
-                104.dp
-            }
-            GlassToastHost(
-                toastState = toastState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = toastBottomPadding)
-            )
 
             // Main floating bottom dock
             SymmetricBottomDock(
@@ -697,15 +690,16 @@ fun MainAppShell(
                 onOpenAccountClick = { showAccountSheet = true },
                 onExportBackupClick = {
                     val dateSlug = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US))
-                    exportBackupLauncher.launch("petpulse_backup_$dateSlug.json")
+                    exportBackupLauncher.launch("petpulse_backup_$dateSlug.zip")
                 },
                 onImportBackupClick = {
-                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    importBackupLauncher.launch(arrayOf("application/zip", "application/json", "text/plain", "*/*"))
                 },
                 onExactAlarmGranted = {
                     viewModel.rescheduleReminders()
                     toastState.show("Точные будильники включены")
                 },
+                onOpenNotificationSettings = onOpenNotificationSettings,
                 onOpenShowcase = onOpenShowcase
             )
 
@@ -840,115 +834,6 @@ fun MainAppShell(
                                             { medcardViewModel.restoreEntry(target) }
                                         } else null
                                     )
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Archive confirmation sheet (no system AlertDialog)
-            GlassBottomSheet(
-                visible = petPendingArchive != null,
-                onDismiss = { petPendingArchive = null }
-            ) {
-                val target = petPendingArchive ?: return@GlassBottomSheet
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Архивировать ${target.name}?",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "Профиль скроется с главных вкладок, но данные останутся в локальной базе данных.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassSecondaryButton(
-                            text = "Отмена",
-                            onClick = { petPendingArchive = null },
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassPrimaryButton(
-                            text = "Архивировать",
-                            onClick = {
-                                haptics.confirm()
-                                viewModel.archivePet(target) {
-                                    petPendingArchive = null
-                                    toastState.show("Профиль «${target.name}» архивирован")
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            // Soft-delete confirmation sheet (no system AlertDialog)
-            GlassBottomSheet(
-                visible = petPendingDelete != null,
-                onDismiss = { petPendingDelete = null }
-            ) {
-                val target = petPendingDelete ?: return@GlassBottomSheet
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = null,
-                                tint = colors.terracotta,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Text(
-                            text = "Удалить ${target.name}?",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.textPrimary
-                        )
-                    }
-                    Text(
-                        text = "Профиль будет помечен как удалённый (soft-delete) и скрыт из списка питомцев.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassSecondaryButton(
-                            text = "Отмена",
-                            onClick = { petPendingDelete = null },
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassPrimaryButton(
-                            text = "Удалить",
-                            containerColor = colors.terracotta,
-                            contentColor = colors.onTerracotta,
-                            onClick = {
-                                haptics.warning()
-                                viewModel.deletePet(target) {
-                                    petPendingDelete = null
-                                    toastState.show("Питомец «${target.name}» удалён")
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -1208,6 +1093,7 @@ fun MainAppShell(
             SkipReasonSheet(
                 visible = skipTarget != null,
                 taskTitle = skipTarget?.title.orEmpty(),
+                sourceType = skipTarget?.sourceType,
                 onDismiss = { taskPendingSkip = null },
                 onConfirm = { reason, note ->
                     if (skipTarget != null) {
@@ -1553,7 +1439,10 @@ fun MainAppShell(
                 episodes = careState.activeEpisodes,
                 onDismiss = { showVisitSheet = false },
                 onSave = { request ->
-                    clinicsViewModel.saveVisit(request) {
+                    clinicsViewModel.saveVisit(
+                        request = request,
+                        onWarning = { warning -> toastState.show(warning) }
+                    ) {
                         showVisitSheet = false
                         editingVisit = null
                         toastState.show("Приём сохранён")
@@ -1729,7 +1618,8 @@ fun MainAppShell(
                         pendingBackupPayload = null
                         result.fold(
                             onSuccess = { summary ->
-                                toastState.show("Импортировано: ${summary.petsCount} пит., ${summary.totalRecordsCount} зап.")
+                                val mediaNote = if (summary.mediaFilesCount > 0) ", ${summary.mediaFilesCount} файлов" else ""
+                                toastState.show("Импортировано: ${summary.petsCount} пит., ${summary.totalRecordsCount} зап.$mediaNote")
                             },
                             onFailure = {
                                 toastState.show("Ошибка импорта бэкапа")
@@ -1740,6 +1630,16 @@ fun MainAppShell(
             )
 
             // Stage 6B Account, Household & AI sheets
+            AiAssistantSheet(
+                visible = showAiSheet,
+                pet = aiTargetPet ?: state.activePet,
+                initialSegment = aiInitialSegment,
+                viewModel = aiViewModel,
+                onDismiss = { showAiSheet = false },
+                onOpenAccount = { showAccountSheet = true },
+                onShowToast = { msg -> toastState.show(msg) }
+            )
+
             AccountCloudSheet(
                 visible = showAccountSheet,
                 state = accountState,
@@ -1834,20 +1734,147 @@ fun MainAppShell(
                 onShowToast = { msg -> toastState.show(msg) }
             )
 
-            AiAssistantSheet(
-                visible = showAiSheet,
-                pet = aiTargetPet ?: state.activePet,
-                initialSegment = aiInitialSegment,
-                viewModel = aiViewModel,
-                onDismiss = { showAiSheet = false },
-                onOpenAccount = { showAccountSheet = true },
-                onShowToast = { msg -> toastState.show(msg) }
+            // Archive / Delete pet confirmations rendered ABOVE AddEditPetSheet
+            GlassBottomSheet(
+                visible = petPendingArchive != null,
+                onDismiss = { petPendingArchive = null }
+            ) {
+                val target = petPendingArchive ?: return@GlassBottomSheet
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Архивировать ${target.name}?",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Профиль скроется с главных вкладок, но данные и история останутся в архиве — питомца можно вернуть в настройках.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassSecondaryButton(
+                            text = "Отмена",
+                            onClick = { petPendingArchive = null },
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassPrimaryButton(
+                            text = "Архивировать",
+                            onClick = {
+                                haptics.confirm()
+                                viewModel.archivePet(target) {
+                                    petPendingArchive = null
+                                    toastState.show("Профиль «${target.name}» архивирован")
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            GlassBottomSheet(
+                visible = petPendingDelete != null,
+                onDismiss = { petPendingDelete = null }
+            ) {
+                val target = petPendingDelete ?: return@GlassBottomSheet
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = null,
+                                tint = colors.terracotta,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = "Удалить ${target.name}?",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary
+                        )
+                    }
+                    Text(
+                        text = "Профиль будет помечен как удалённый (soft-delete) и скрыт из списка питомцев.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassSecondaryButton(
+                            text = "Отмена",
+                            onClick = { petPendingDelete = null },
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassPrimaryButton(
+                            text = "Удалить",
+                            containerColor = colors.terracotta,
+                            contentColor = colors.onTerracotta,
+                            onClick = {
+                                haptics.warning()
+                                viewModel.deletePet(target) {
+                                    petPendingDelete = null
+                                    toastState.show("Питомец «${target.name}» удалён")
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Complete preventative / schedule next cycle sheet
+            com.petpulse.tracker.feature.care.sheets.CompletePreventativeSheet(
+                record = preventativePendingComplete,
+                onDismiss = { preventativePendingComplete = null },
+                onConfirm = { brand, batch, nextDue ->
+                    val rec = preventativePendingComplete ?: return@CompletePreventativeSheet
+                    preventativePendingComplete = null
+                    todayViewModel.completePreventativeCycle(rec, brand, batch, nextDue) {
+                        toastState.show("Отмечено выполненным: ${rec.title}")
+                    }
+                }
             )
 
-            // Full-screen photo viewer rendered last so it overlays PreventativeDetailSheet & VisitDetailSheet
+            // Full-screen photo viewer rendered above sheets
             PhotoViewerSheet(
                 photoPath = viewingPhotoPath,
                 onDismiss = { viewingPhotoPath = null }
+            )
+
+            // Glass Toast rendered last so it stays readable above every modal sheet & photo viewer
+            val toastBottomPadding = if (state.selectedTab == DockTab.TODAY && state.pets.isNotEmpty() && !hasActiveOverlay) {
+                156.dp
+            } else if (hasActiveOverlay) {
+                28.dp
+            } else {
+                104.dp
+            }
+            GlassToastHost(
+                toastState = toastState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = toastBottomPadding)
             )
         }
     }

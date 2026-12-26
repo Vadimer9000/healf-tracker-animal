@@ -643,3 +643,13 @@ val MIGRATION_10_11: Migration = object : Migration(10, 11) {
         db.execSQL("ALTER TABLE `ai_chat_messages` ADD COLUMN `verificationJson` TEXT")
     }
 }
+
+val MIGRATION_11_12: Migration = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `preventative_records` ADD COLUMN `reminderLeadDaysCsv` TEXT")
+        db.execSQL("ALTER TABLE `preventative_records` ADD COLUMN `reminderTimeMinutes` INTEGER")
+        db.execSQL("ALTER TABLE `preventative_records` ADD COLUMN `clinicBookingEnabled` INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE `vet_visits` ADD COLUMN `reminderLeadDaysCsv` TEXT")
+        db.execSQL("ALTER TABLE `vet_visits` ADD COLUMN `reminderTimeMinutes` INTEGER")
+    }
+}

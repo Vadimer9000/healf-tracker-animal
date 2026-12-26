@@ -31,6 +31,9 @@ private class VitalsTestPetDao : PetDao {
     override fun observeActivePets(): Flow<List<PetEntity>> =
         store.map { it.values.filter { p -> !p.isDeleted && !p.isArchived } }
 
+    override fun observeArchivedPets(): Flow<List<PetEntity>> =
+        store.map { it.values.filter { p -> !p.isDeleted && p.isArchived } }
+
     override fun observePetById(uuid: String): Flow<PetEntity?> =
         store.map { it[uuid]?.takeIf { p -> !p.isDeleted } }
 

@@ -20,9 +20,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
@@ -86,7 +90,6 @@ import com.petpulse.tracker.core.model.PetAgeFormatter
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.notifications.ReminderScheduler
-import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.ui.components.AmbidextrousSwipeCard
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -102,17 +105,18 @@ import java.util.Locale
 fun TodayScreen(
     pets: List<Pet>,
     selectedFilterPetUuid: String?,
-    handednessMode: HandednessMode,
     weightAnalysesByPet: Map<String, WeightAnalysisResult>,
     toastState: GlassToastState,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit = {},
     onOpenAiChat: () -> Unit = {},
+    onOpenCalendar: () -> Unit = {},
     isCloudActive: Boolean = false,
     onAddPetClick: () -> Unit,
     onPetCardClick: (Pet) -> Unit,
     onRequestSkip: (CareTaskItem) -> Unit,
     onRequestAdjustPortion: (CareTaskItem) -> Unit = {},
+    onRequestCompletePreventative: (com.petpulse.tracker.core.model.PreventativeRecord) -> Unit = {},
     onOpenCareTab: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: TodayViewModel = hiltViewModel()
@@ -134,6 +138,18 @@ fun TodayScreen(
         }
     }
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasNotifPermission = ReminderScheduler.canPostNotifications(context)
+                viewModel.refreshClock()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             viewModel.refreshClock()
@@ -141,7 +157,7 @@ fun TodayScreen(
         }
     }
 
-    val today = remember { LocalDate.now() }
+    val today = remember(careState.fullFeed.totalCount, careState) { LocalDate.now() }
     val dateFormatter = remember {
         DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))
     }
@@ -164,7 +180,8 @@ fun TodayScreen(
 
     var showCompletedSection by remember { mutableStateOf(false) }
 
-    val bottomPadding = if (pets.isNotEmpty()) 176.dp else 118.dp
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomPadding = navBarBottom + if (pets.isNotEmpty()) 176.dp else 118.dp
     val activeSections = remember(feed) {
         listOf(TodaySection.OVERDUE, TodaySection.MORNING, TodaySection.AFTERNOON, TodaySection.EVENING)
             .filter { feed.sections[it]?.isNotEmpty() == true }
@@ -208,6 +225,14 @@ fun TodayScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    GlassIconButton(
+                        icon = Icons.Rounded.CalendarMonth,
+                        contentDescription = "Календарь",
+                        size = 40.dp,
+                        tint = colors.primary,
+                        onClick = onOpenCalendar
+                    )
+
                     GlassIconButton(
                         icon = Icons.Rounded.AutoAwesome,
                         contentDescription = "ИИ-чат",
@@ -340,7 +365,7 @@ fun TodayScreen(
 
             // Day summary glass card with progress bar & alert badges
             item {
-                val done = feed.completedCount + feed.skippedCount
+                val done = feed.completedCount
                 val total = feed.totalCount
                 val targetProgress = if (total > 0) done.toFloat() / total.toFloat() else 0f
                 val animatedProgress by animateFloatAsState(
@@ -532,7 +557,6 @@ fun TodayScreen(
                         subtitle = task.subtitle,
                         timeBadge = task.timeBadge,
                         completed = task.isCompleted,
-                        handednessMode = handednessMode,
                         accentDotColor = accent.tint,
                         badgeText = badge,
                         isCritical = isCritical,
@@ -543,12 +567,18 @@ fun TodayScreen(
                             { onRequestAdjustPortion(task) }
                         } else null,
                         onComplete = {
-                            viewModel.completeTask(task) {
-                                toastState.show(
-                                    text = "Выполнено: ${task.title}",
-                                    actionLabel = "Отменить",
-                                    onAction = { viewModel.undoTaskAction(task.occurrenceKey) }
-                                )
+                            val isPrevDue = task.sourceType == TaskSourceType.VACCINATION || task.sourceType == TaskSourceType.PREVENTATIVE
+                            val prevRec = if (isPrevDue) careState.preventativesById[task.sourceUuid] else null
+                            if (!task.isCompleted && prevRec != null) {
+                                onRequestCompletePreventative(prevRec)
+                            } else {
+                                viewModel.completeTask(task) {
+                                    toastState.show(
+                                        text = "Выполнено: ${task.title}",
+                                        actionLabel = "Отменить",
+                                        onAction = { viewModel.undoTaskAction(task.occurrenceKey) }
+                                    )
+                                }
                             }
                         },
                         onSnoozeOneHour = {
@@ -608,7 +638,6 @@ fun TodayScreen(
                             subtitle = doneSubtitle,
                             timeBadge = if (task.isSkipped) "Пропуск" else task.timeBadge,
                             completed = task.isCompleted,
-                            handednessMode = handednessMode,
                             accentDotColor = accent.tint,
                             badgeText = if (task.sourceType == TaskSourceType.FOOD_FEEDING && (task.portionFraction != null || task.isAutoLogged)) {
                                 FoodFeedingLogic.formatPortionBadge(

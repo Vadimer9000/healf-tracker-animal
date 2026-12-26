@@ -86,7 +86,13 @@ object VetReportPdfGenerator {
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
                 .format(fileDateFormatter)
-            val outputFile = File(pdfDir, "PetPulse_${safeName}_$dateSlug.pdf")
+            val timeSlug = (input.generatedAtMillis / 1000L) % 100_000L
+            // Cleanup stale temp PDFs older than 24h
+            val staleCutoff = System.currentTimeMillis() - MILLIS_PER_DAY
+            pdfDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < staleCutoff) runCatching { f.delete() }
+            }
+            val outputFile = File(pdfDir, "PetPulse_${safeName}_${dateSlug}_$timeSlug.pdf")
 
             val doc = PdfDocument()
             try {
@@ -226,7 +232,7 @@ object VetReportPdfGenerator {
             .filter { it.isRabies }
             .maxByOrNull { it.administeredAt }
         val vaccinations = input.preventatives
-            .filter { it.type == PreventativeType.VACCINATION }
+            .filter { it.type == PreventativeType.VACCINATION && it.uuid != latestRabies?.uuid }
             .sortedByDescending { it.administeredAt }
             .take(5)
         val otherPrev = input.preventatives
@@ -242,7 +248,7 @@ object VetReportPdfGenerator {
             } else {
                 add("• Бешенство: запись отсутствует.")
             }
-            vaccinations.filterNot { it.uuid == latestRabies?.uuid }.forEach { rec ->
+            vaccinations.forEach { rec ->
                 val batch = rec.batchNumber?.let { ", серия: $it" }.orEmpty()
                 val next = rec.nextDueDateEpochDay?.let { ", след.: ${LocalDate.ofEpochDay(it).format(dateFormatter)}" }.orEmpty()
                 add("• ${rec.title}${rec.brandOrVaccine?.let { " ($it)" }.orEmpty()} — ${formatDate(rec.administeredAt)}$batch$next")

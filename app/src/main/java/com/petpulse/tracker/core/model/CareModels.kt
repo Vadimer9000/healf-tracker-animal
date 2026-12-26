@@ -39,10 +39,30 @@ enum class PreventativeType(val labelRu: String) {
     VACCINATION("Прививка"),
     DEWORMING("Глистогонка"),
     FLEA_TICK("Блохи и клещи"),
+    GROOMING_BATH("Груминг / купание"),
+    EAR_CLEANING("Чистка ушей"),
+    TEETH_CLEANING("Чистка зубов"),
+    ANAL_GLANDS("Параанальные железы"),
+    CHECKUP("Плановый осмотр"),
     CLAWS_BEAK_TEETH("Когти / клюв / зубы"),
     CAGE_CLEANING("Уборка клетки"),
     VITAMIN_C("Витамин C"),
     OTHER("Другое");
+
+    fun defaultIntervalDays(): Long? = when (this) {
+        VACCINATION -> 365L
+        DEWORMING -> 90L
+        FLEA_TICK -> 30L
+        GROOMING_BATH -> 30L
+        EAR_CLEANING -> 14L
+        TEETH_CLEANING -> 7L
+        ANAL_GLANDS -> 90L
+        CHECKUP -> 180L
+        CLAWS_BEAK_TEETH -> 21L
+        CAGE_CLEANING -> 4L
+        VITAMIN_C -> 1L
+        OTHER -> null
+    }
 
     companion object {
         fun orderedForSpecies(species: PetSpecies): List<PreventativeType> = when (species) {
@@ -50,6 +70,11 @@ enum class PreventativeType(val labelRu: String) {
                 VACCINATION,
                 DEWORMING,
                 FLEA_TICK,
+                CHECKUP,
+                GROOMING_BATH,
+                EAR_CLEANING,
+                TEETH_CLEANING,
+                ANAL_GLANDS,
                 CLAWS_BEAK_TEETH,
                 OTHER
             )
@@ -57,22 +82,28 @@ enum class PreventativeType(val labelRu: String) {
                 VITAMIN_C,
                 CAGE_CLEANING,
                 CLAWS_BEAK_TEETH,
+                CHECKUP,
                 FLEA_TICK,
                 DEWORMING,
+                GROOMING_BATH,
                 OTHER
             )
             PetSpecies.RAT -> listOf(
                 CAGE_CLEANING,
                 CLAWS_BEAK_TEETH,
+                CHECKUP,
                 FLEA_TICK,
                 DEWORMING,
+                GROOMING_BATH,
                 OTHER
             )
             PetSpecies.PARROT -> listOf(
                 CLAWS_BEAK_TEETH,
                 CAGE_CLEANING,
+                CHECKUP,
                 FLEA_TICK,
                 DEWORMING,
+                GROOMING_BATH,
                 OTHER
             )
             PetSpecies.CUSTOM -> entries
@@ -102,6 +133,7 @@ enum class TaskSourceType(val labelRu: String) {
     DEWORMING_AUTO("Авто-глистогонка"),
     CLINIC_BOOKING_AUTO("Запись в клинику"),
     PREVENTATIVE("Уход"),
+    VET_VISIT("Визит в клинику"),
     FOOD_FEEDING("Кормление"),
     FOOD_TRANSITION("Смена корма")
 }
@@ -177,6 +209,9 @@ data class PreventativeRecord(
     val administeredAt: Long,
     val nextDueDateEpochDay: Long? = null,
     val autoDewormingDaysBefore: Int? = null,
+    val reminderLeadDaysCsv: String? = null,
+    val reminderTimeMinutes: Int? = null,
+    val clinicBookingEnabled: Boolean = true,
     val stickerPhotoPath: String? = null,
     val note: String? = null,
     val createdAt: Long = administeredAt,

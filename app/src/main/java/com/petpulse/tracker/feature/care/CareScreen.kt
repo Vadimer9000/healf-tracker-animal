@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -130,6 +131,7 @@ fun CareScreen(
     onOpenAddFood: (editingProfile: FoodProfile?) -> Unit,
     onOpenStartTransition: () -> Unit,
     onRequestAdjustDayPortion: (profile: FoodProfile, epochDay: Long, existingGrams: Float?, existingFraction: Float?) -> Unit = { _, _, _, _ -> },
+    onOpenCalendar: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: CareViewModel = hiltViewModel()
 ) {
@@ -169,7 +171,18 @@ fun CareScreen(
                         style = MaterialTheme.typography.displaySmall,
                         color = colors.textPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassIconButton(
+                        icon = Icons.Rounded.CalendarMonth,
+                        contentDescription = "Календарь мероприятий",
+                        size = 44.dp,
+                        tint = colors.primary,
+                        onClick = {
+                            haptics.tick()
+                            onOpenCalendar()
+                        }
                     )
                 }
             }

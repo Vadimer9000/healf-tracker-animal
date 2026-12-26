@@ -9,6 +9,7 @@ object NotificationChannels {
     const val CHANNEL_CRITICAL = "petpulse_critical"
     const val CHANNEL_REGULAR = "petpulse_regular"
     const val CHANNEL_ADVANCE = "petpulse_advance"
+    const val CHANNEL_AI_REPLIES = "petpulse_ai_replies"
 
     fun ensureCreated(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -40,12 +41,21 @@ object NotificationChannels {
             "Заблаговременные напоминания",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "Прививки, авто-глистогонка и заканчивающийся корм"
-            setSound(null, null)
+            description = "Прививки, глистогонка, обработки, визиты в клинику и заканчивающийся корм"
             enableVibration(false)
-            setShowBadge(false)
+            setShowBadge(true)
         }
 
-        manager.createNotificationChannels(listOf(critical, regular, advance))
+        val aiReplies = NotificationChannel(
+            CHANNEL_AI_REPLIES,
+            "Ответы ИИ в чате",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Уведомления о готовности ответа ИИ-ассистента"
+            enableVibration(true)
+            setShowBadge(true)
+        }
+
+        manager.createNotificationChannels(listOf(critical, regular, advance, aiReplies))
     }
 }

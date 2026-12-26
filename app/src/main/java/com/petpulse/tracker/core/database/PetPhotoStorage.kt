@@ -294,7 +294,7 @@ class PetPhotoStorage @Inject constructor(
             val file = File(photoPath)
             val baseCanonical = baseDir.canonicalPath
             val fileCanonical = file.canonicalPath
-            if (fileCanonical.startsWith(baseCanonical) && file.exists()) {
+            if (fileCanonical.startsWith(baseCanonical + File.separator) && file.exists()) {
                 file.delete()
             }
         }

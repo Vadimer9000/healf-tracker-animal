@@ -23,6 +23,11 @@ import com.petpulse.tracker.core.network.api.ApiResult
 import com.petpulse.tracker.core.network.api.ChatActionWarningDto
 import com.petpulse.tracker.core.network.api.PetPulseApiClient
 import com.petpulse.tracker.core.network.api.ProposedChatActionDto
+import com.petpulse.tracker.core.notifications.AiChatForegroundState
+import com.petpulse.tracker.core.notifications.AiChatPendingJobsStore
+import com.petpulse.tracker.core.notifications.AiJobMonitorWorker
+import com.petpulse.tracker.core.notifications.AiReplyNotifier
+import com.petpulse.tracker.core.notifications.PendingAiJob
 import com.petpulse.tracker.core.sync.SyncPayloadHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -99,7 +104,7 @@ class AiChatViewModel @Inject constructor(
 
     private val activeThreadUuid = MutableStateFlow<String?>(null)
     private val pendingAttachments = MutableStateFlow<List<PendingChatAttachment>>(emptyList())
-    private val isSending = MutableStateFlow(false)
+    private val localSendingThreads = MutableStateFlow<Set<String>>(emptySet())
     private val isApplying = MutableStateFlow(false)
     private val isRecording = MutableStateFlow(false)
     private val isRecordingLocked = MutableStateFlow(false)
@@ -141,14 +146,26 @@ class AiChatViewModel @Inject constructor(
         val levels: List<Float>
     )
 
+    private val effectiveSendingBundle = combine(
+        localSendingThreads,
+        AiChatPendingJobsStore.pendingJobsFlow,
+        activeThreadUuid,
+        AiChatPendingJobsStore.lastErrorsByThread
+    ) { localSet, pendingJobs, activeId, threadErrors ->
+        val allBusy = localSet + pendingJobs.map { it.threadUuid }
+        val activeBusy = activeId != null && activeId in allBusy
+        val threadErr = activeId?.let { threadErrors[it] }
+        Triple(activeBusy, allBusy, threadErr)
+    }
+
     private val statusBundle = combine(
-        isSending,
+        effectiveSendingBundle,
         isApplying,
         sendingStageLabel,
         recordingBundle,
         combine(errorMessage, infoMessage) { e, i -> e to i }
-    ) { sending, applying, stage, rec, msgs ->
-        StatusBundle(sending, applying, stage, rec, msgs.first, msgs.second)
+    ) { sendTriple, applying, stage, rec, msgs ->
+        StatusBundle(sendTriple.first, applying, stage, rec, msgs.first ?: sendTriple.third, msgs.second)
     }
 
     private data class StatusBundle(
@@ -213,6 +230,10 @@ class AiChatViewModel @Inject constructor(
     )
 
     init {
+        AiChatForegroundState.setScreenVisible(true, null)
+        if (AiChatPendingJobsStore.load(context).isNotEmpty()) {
+            AiJobMonitorWorker.enqueue(context)
+        }
         viewModelScope.launch {
             voicePlayer.state.collect { state ->
                 if (state.isPlaying && playbackPollJob == null) {
@@ -231,16 +252,20 @@ class AiChatViewModel @Inject constructor(
     fun clearMessages() {
         errorMessage.value = null
         infoMessage.value = null
+        activeThreadUuid.value?.let { AiChatPendingJobsStore.clearErrorForThread(it) }
     }
 
     fun openThread(threadUuid: String) {
         activeThreadUuid.value = threadUuid
+        AiChatForegroundState.setScreenVisible(true, threadUuid)
         clearMessages()
     }
 
     fun closeActiveThread() {
         cancelRecording()
+        voicePlayer.stop()
         activeThreadUuid.value = null
+        AiChatForegroundState.setScreenVisible(true, null)
         clearMessages()
     }
 
@@ -258,6 +283,7 @@ class AiChatViewModel @Inject constructor(
                 )
             )
             activeThreadUuid.value = thread.uuid
+            AiChatForegroundState.setScreenVisible(true, thread.uuid)
             clearMessages()
         }
     }
@@ -268,6 +294,7 @@ class AiChatViewModel @Inject constructor(
             aiChatRepository.softDeleteThread(threadUuid)
             if (activeThreadUuid.value == threadUuid) {
                 activeThreadUuid.value = null
+                AiChatForegroundState.setScreenVisible(true, null)
             }
         }
     }
@@ -432,7 +459,12 @@ class AiChatViewModel @Inject constructor(
         val trimmed = text.trim()
         val attachments = pendingAttachments.value
         if (trimmed.isEmpty() && audioFile == null && attachments.isEmpty()) return
-        if (isSending.value) return
+        val currentThreadId = activeThreadUuid.value?.takeIf { it != CHANGE_LOG_THREAD_UUID }
+        if (currentThreadId != null && (currentThreadId in localSendingThreads.value ||
+                AiChatPendingJobsStore.pendingJobsFlow.value.any { it.threadUuid == currentThreadId })
+        ) {
+            return
+        }
 
         viewModelScope.launch {
             val session = sessionStore.current()
@@ -441,7 +473,21 @@ class AiChatViewModel @Inject constructor(
                 return@launch
             }
 
-            isSending.value = true
+            val authorName = session.displayName.ifBlank { session.email.substringBefore("@") }
+            val threadId = currentThreadId
+                ?: aiChatRepository.saveThread(
+                    AiChatThread(
+                        uuid = UUID.randomUUID().toString(),
+                        title = trimmed.take(36).ifBlank { if (audioFile != null) "Голосовое сообщение" else "Вложения" },
+                        createdByUserId = session.userId,
+                        createdByName = authorName
+                    )
+                ).uuid.also {
+                    activeThreadUuid.value = it
+                    AiChatForegroundState.setScreenVisible(true, it)
+                }
+
+            localSendingThreads.value = localSendingThreads.value + threadId
             clearMessages()
             val stages = buildList {
                 if (audioFile != null) add("Слушаю голосовое...")
@@ -454,23 +500,12 @@ class AiChatViewModel @Inject constructor(
             sendingStageJob?.cancel()
             sendingStageJob = viewModelScope.launch {
                 var idx = 0
-                while (isSending.value) {
+                while (localSendingThreads.value.isNotEmpty() || AiChatPendingJobsStore.pendingJobsFlow.value.isNotEmpty()) {
                     delay(1_800L)
                     idx = (idx + 1) % stages.size
                     sendingStageLabel.value = stages[idx]
                 }
             }
-
-            val authorName = session.displayName.ifBlank { session.email.substringBefore("@") }
-            val threadId = activeThreadUuid.value?.takeIf { it != CHANGE_LOG_THREAD_UUID }
-                ?: aiChatRepository.saveThread(
-                    AiChatThread(
-                        uuid = UUID.randomUUID().toString(),
-                        title = trimmed.take(36).ifBlank { if (audioFile != null) "Голосовое сообщение" else "Вложения" },
-                        createdByUserId = session.userId,
-                        createdByName = authorName
-                    )
-                ).uuid.also { activeThreadUuid.value = it }
 
             val userMsg = aiChatRepository.saveMessage(
                 AiChatMessage(
@@ -499,74 +534,119 @@ class AiChatViewModel @Inject constructor(
                 AiUploadFile(File(it.localPath), it.mimeType, it.displayName)
             }
 
-            when (
-                val res = apiClient.sendAiChatMessage(
-                    householdContextJson = contextJson,
-                    historyJson = historyJson,
-                    pendingDraftsJson = pendingDraftsJson,
-                    messageText = trimmed,
-                    audio = uploadAudio,
-                    files = uploadFiles
-                )
-            ) {
-                is ApiResult.Success -> {
-                    val dto = res.data
-                    if (!dto.transcript.isNullOrBlank()) {
-                        aiChatRepository.saveMessage(userMsg.copy(transcript = dto.transcript))
-                    }
-                    val assistantMsg = aiChatRepository.saveMessage(
-                        AiChatMessage(
-                            uuid = UUID.randomUUID().toString(),
-                            threadUuid = threadId,
-                            role = AiChatRole.ASSISTANT,
-                            authorName = "PetPulse ИИ",
-                            text = dto.replyText,
-                            proposedActionsJson = if (dto.proposedActions.isNotEmpty()) {
-                                ApiJson.instance.encodeToString(
-                                    ListSerializer(ProposedChatActionDto.serializer()),
-                                    dto.proposedActions
-                                )
-                            } else null,
-                            appliedActionIdsJson = "[]",
-                            warningsJson = if (dto.warnings.isNotEmpty()) {
-                                ApiJson.instance.encodeToString(
-                                    ListSerializer(ChatActionWarningDto.serializer()),
-                                    dto.warnings
-                                )
-                            } else null,
-                            questionsJson = if (dto.questions.isNotEmpty()) {
-                                ApiJson.instance.encodeToString(
-                                    ListSerializer(String.serializer()),
-                                    dto.questions
-                                )
-                            } else null,
-                            verificationJson = dto.verification?.let { ver ->
-                                ApiJson.instance.encodeToString(AiChatVerificationDto.serializer(), ver)
-                            },
-                            disclaimer = dto.disclaimer
-                        )
+            try {
+                when (
+                    val jobRes = apiClient.enqueueAiChatJob(
+                        householdContextJson = contextJson,
+                        historyJson = historyJson,
+                        pendingDraftsJson = pendingDraftsJson,
+                        messageText = trimmed,
+                        threadUuid = threadId,
+                        clientMessageId = userMsg.uuid,
+                        audio = uploadAudio,
+                        files = uploadFiles
                     )
-                    if (existingThread != null) {
-                        val updatedTitle = if (existingThread.title == "Новый диалог" && !dto.threadTitle.isNullOrBlank()) {
-                            dto.threadTitle.take(48)
-                        } else existingThread.title
-                        aiChatRepository.saveThread(
-                            existingThread.copy(
-                                title = updatedTitle,
-                                lastMessagePreview = dto.replyText.take(90),
-                                updatedAt = assistantMsg.createdAt
-                            )
+                ) {
+                    is ApiResult.Success -> {
+                        val dto = jobRes.data
+                        val pending = PendingAiJob(
+                            jobId = dto.jobId,
+                            threadUuid = threadId,
+                            userMessageUuid = userMsg.uuid,
+                            petUuid = activePetUuid
                         )
+                        when (dto.status.uppercase()) {
+                            "DONE" -> {
+                                AiReplyNotifier.persistCompletedJobResult(context, aiChatRepository, pending, dto)
+                            }
+                            "ERROR" -> {
+                                errorMessage.value = dto.errorMessage ?: "Не удалось получить ответ ИИ"
+                            }
+                            else -> {
+                                AiChatPendingJobsStore.add(context, pending)
+                                AiJobMonitorWorker.enqueue(context)
+                            }
+                        }
+                    }
+                    is ApiResult.Error -> {
+                        // Graceful fallback if connected to an older backend without /v1/ai/chat/jobs
+                        if (jobRes.httpCode == 404) {
+                            when (
+                                val syncRes = apiClient.sendAiChatMessage(
+                                    householdContextJson = contextJson,
+                                    historyJson = historyJson,
+                                    pendingDraftsJson = pendingDraftsJson,
+                                    messageText = trimmed,
+                                    audio = uploadAudio,
+                                    files = uploadFiles
+                                )
+                            ) {
+                                is ApiResult.Success -> {
+                                    val dto = syncRes.data
+                                    if (!dto.transcript.isNullOrBlank()) {
+                                        aiChatRepository.saveMessage(userMsg.copy(transcript = dto.transcript))
+                                    }
+                                    val assistantMsg = aiChatRepository.saveMessage(
+                                        AiChatMessage(
+                                            uuid = UUID.randomUUID().toString(),
+                                            threadUuid = threadId,
+                                            role = AiChatRole.ASSISTANT,
+                                            authorName = "PetPulse ИИ",
+                                            text = dto.replyText,
+                                            proposedActionsJson = if (dto.proposedActions.isNotEmpty()) {
+                                                ApiJson.instance.encodeToString(
+                                                    ListSerializer(ProposedChatActionDto.serializer()),
+                                                    dto.proposedActions
+                                                )
+                                            } else null,
+                                            appliedActionIdsJson = "[]",
+                                            warningsJson = if (dto.warnings.isNotEmpty()) {
+                                                ApiJson.instance.encodeToString(
+                                                    ListSerializer(ChatActionWarningDto.serializer()),
+                                                    dto.warnings
+                                                )
+                                            } else null,
+                                            questionsJson = if (dto.questions.isNotEmpty()) {
+                                                ApiJson.instance.encodeToString(
+                                                    ListSerializer(String.serializer()),
+                                                    dto.questions
+                                                )
+                                            } else null,
+                                            verificationJson = dto.verification?.let { ver ->
+                                                ApiJson.instance.encodeToString(AiChatVerificationDto.serializer(), ver)
+                                            },
+                                            disclaimer = dto.disclaimer
+                                        )
+                                    )
+                                    if (existingThread != null) {
+                                        val updatedTitle = if (existingThread.title == "Новый диалог" && !dto.threadTitle.isNullOrBlank()) {
+                                            dto.threadTitle.take(48)
+                                        } else existingThread.title
+                                        aiChatRepository.saveThread(
+                                            existingThread.copy(
+                                                title = updatedTitle,
+                                                lastMessagePreview = dto.replyText.take(90),
+                                                updatedAt = assistantMsg.createdAt
+                                            )
+                                        )
+                                    }
+                                }
+                                is ApiResult.Error -> {
+                                    errorMessage.value = syncRes.message
+                                }
+                            }
+                        } else {
+                            errorMessage.value = jobRes.message
+                        }
                     }
                 }
-                is ApiResult.Error -> {
-                    errorMessage.value = res.message
+            } finally {
+                localSendingThreads.value = localSendingThreads.value - threadId
+                if (localSendingThreads.value.isEmpty() && AiChatPendingJobsStore.pendingJobsFlow.value.isEmpty()) {
+                    sendingStageJob?.cancel()
+                    sendingStageJob = null
                 }
             }
-
-            sendingStageJob?.cancel()
-            sendingStageJob = null
-            isSending.value = false
         }
     }
 
@@ -702,10 +782,13 @@ class AiChatViewModel @Inject constructor(
     }
 
     private fun buildPendingDraftsJson(messages: List<AiChatMessage>): String {
-        val lastAssistant = messages.lastOrNull { it.role == AiChatRole.ASSISTANT && !it.proposedActionsJson.isNullOrBlank() }
-            ?: return "[]"
-        val applied = decodeAppliedIds(lastAssistant.appliedActionIdsJson)
-        val pending = decodeActions(lastAssistant.proposedActionsJson).filterNot { it.actionId in applied }
+        val pending = messages
+            .filter { it.role == AiChatRole.ASSISTANT && !it.proposedActionsJson.isNullOrBlank() }
+            .takeLast(3)
+            .flatMap { msg ->
+                val applied = decodeAppliedIds(msg.appliedActionIdsJson)
+                decodeActions(msg.proposedActionsJson).filterNot { it.actionId in applied }
+            }
         if (pending.isEmpty()) return "[]"
         return ApiJson.instance.encodeToString(ListSerializer(ProposedChatActionDto.serializer()), pending)
     }
@@ -717,6 +800,7 @@ class AiChatViewModel @Inject constructor(
     }.getOrNull()
 
     override fun onCleared() {
+        AiChatForegroundState.setScreenVisible(false, null)
         sendingStageJob?.cancel()
         recorder.stopAndDelete()
         voicePlayer.stop()

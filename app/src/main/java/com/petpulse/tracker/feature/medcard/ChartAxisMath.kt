@@ -28,29 +28,34 @@ object ChartAxisMath {
         preferredSingleStep: Float,
         integerOnly: Boolean = false
     ): ChartAxisScale {
-        val safeMin = minOf(dataMin, dataMax)
-        val safeMax = maxOf(dataMin, dataMax)
+        val safeMin = minOf(dataMin, dataMax).let { if (it.isFinite()) it else 0f }
+        val safeMax = maxOf(dataMin, dataMax).let { if (it.isFinite()) it else 0f }
         val rawSpan = safeMax - safeMin
 
         if (rawSpan < 1e-4f) {
             val step = if (integerOnly) {
                 maxOf(1f, ceil(preferredSingleStep.toDouble()).toFloat())
             } else {
-                preferredSingleStep.coerceAtLeast(0.1f)
+                preferredSingleStep.coerceAtLeast(0.01f)
             }
             val snapped = if (integerOnly) round(safeMin) else roundToStep(safeMin, step)
             val center = if (abs(safeMin - snapped) <= step * 0.45f) snapped else safeMin
-            val lo = center - step
-            val hi = center + step
+            var lo = center - step
+            var hi = center + step
+            if (safeMin >= 0f && lo < 0f) {
+                lo = 0f
+                hi = maxOf(center * 2f, step * 2f)
+            }
+            val mid = (lo + hi) / 2f
             return ChartAxisScale(
                 min = lo,
                 max = hi,
-                step = step,
-                ticks = listOf(hi, center, lo)
+                step = (hi - lo) / 2f,
+                ticks = listOf(hi, mid, lo)
             )
         }
 
-        val minStep = if (integerOnly) 1f else (preferredSingleStep / 2f).coerceAtLeast(0.1f)
+        val minStep = if (integerOnly) 1f else (preferredSingleStep / 2f).coerceAtLeast(0.01f)
         val step = niceStep(rawSpan / 2.2f, minStep = minStep, integerOnly = integerOnly)
 
         var lo = (floor((safeMin - rawSpan * 0.06f) / step) * step).toFloat()
@@ -105,6 +110,7 @@ object ChartAxisMath {
      * 21.00 -> "21", 21.50 -> "21.5", 21.45 -> "21.45".
      */
     fun formatClean(value: Float, maxDecimals: Int = 2): String {
+        if (!value.isFinite()) return "0"
         val rounded = BigDecimal.valueOf(value.toDouble())
             .setScale(maxDecimals.coerceIn(0, 3), RoundingMode.HALF_UP)
             .stripTrailingZeros()

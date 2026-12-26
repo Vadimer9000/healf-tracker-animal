@@ -22,7 +22,6 @@ class UserPreferencesRepository @Inject constructor(
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
-        val HANDEDNESS_MODE = stringPreferencesKey("handedness_mode")
         val SELECTED_CITY = stringPreferencesKey("selected_city")
         val LAST_SELECTED_PET_UUID = stringPreferencesKey("last_selected_pet_uuid")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
@@ -32,6 +31,26 @@ class UserPreferencesRepository @Inject constructor(
         val QUIET_HOURS_START_MINUTES = intPreferencesKey("quiet_hours_start_minutes")
         val QUIET_HOURS_END_MINUTES = intPreferencesKey("quiet_hours_end_minutes")
         val SNOOZE_MINUTES = intPreferencesKey("snooze_minutes")
+
+        val AI_REPLIES_NOTIFY_ENABLED = booleanPreferencesKey("ai_replies_notify_enabled")
+        val AI_REPLIES_SHOW_PREVIEW = booleanPreferencesKey("ai_replies_show_preview")
+        val NOTIFY_MEDICATIONS_ENABLED = booleanPreferencesKey("notify_medications_enabled")
+        val NOTIFY_FEEDINGS_ENABLED = booleanPreferencesKey("notify_feedings_enabled")
+        val NOTIFY_VACCINATIONS_ENABLED = booleanPreferencesKey("notify_vaccinations_enabled")
+        val VACCINATION_LEAD_DAYS_CSV = stringPreferencesKey("vaccination_lead_days_csv")
+        val VACCINATION_CLINIC_BOOKING_ENABLED = booleanPreferencesKey("vaccination_clinic_booking_enabled")
+        val VACCINATION_CLINIC_BOOKING_DAYS = intPreferencesKey("vaccination_clinic_booking_days")
+        val NOTIFY_DEWORMING_ENABLED = booleanPreferencesKey("notify_deworming_enabled")
+        val DEWORMING_LEAD_DAYS_CSV = stringPreferencesKey("deworming_lead_days_csv")
+        val NOTIFY_FLEA_TICK_ENABLED = booleanPreferencesKey("notify_flea_tick_enabled")
+        val FLEA_TICK_LEAD_DAYS_CSV = stringPreferencesKey("flea_tick_lead_days_csv")
+        val NOTIFY_CARE_EVENTS_ENABLED = booleanPreferencesKey("notify_care_events_enabled")
+        val CARE_EVENTS_LEAD_DAYS_CSV = stringPreferencesKey("care_events_lead_days_csv")
+        val NOTIFY_VET_VISITS_ENABLED = booleanPreferencesKey("notify_vet_visits_enabled")
+        val VET_VISIT_LEAD_DAYS_CSV = stringPreferencesKey("vet_visit_lead_days_csv")
+        val NOTIFY_LOW_FOOD_ENABLED = booleanPreferencesKey("notify_low_food_enabled")
+        val LOW_FOOD_DAYS_THRESHOLD = intPreferencesKey("low_food_days_threshold")
+        val ADVANCE_NOTIFY_TIME_MINUTES = intPreferencesKey("advance_notify_time_minutes")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data
@@ -49,24 +68,38 @@ class UserPreferencesRepository @Inject constructor(
             val colorPalette = prefs[Keys.COLOR_PALETTE]
                 ?.let { raw -> ColorPalette.entries.firstOrNull { it.name == raw } }
                 ?: ColorPalette.MINT_TEAL
-            // Right-handed mode is fixed as the default across the app
-            val handednessMode = HandednessMode.STANDARD
-            val selectedCity = prefs[Keys.SELECTED_CITY].orEmpty()
-            val lastSelectedPetUuid = prefs[Keys.LAST_SELECTED_PET_UUID]?.takeIf { it.isNotBlank() }
 
             UserPreferences(
                 themeMode = themeMode,
                 colorPalette = colorPalette,
-                handednessMode = handednessMode,
-                selectedCity = selectedCity,
-                lastSelectedPetUuid = lastSelectedPetUuid,
+                selectedCity = prefs[Keys.SELECTED_CITY].orEmpty(),
+                lastSelectedPetUuid = prefs[Keys.LAST_SELECTED_PET_UUID]?.takeIf { it.isNotBlank() },
                 hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
                 autoSyncEnabled = prefs[Keys.AUTO_SYNC_ENABLED] ?: true,
                 autoSyncWifiOnly = prefs[Keys.AUTO_SYNC_WIFI_ONLY] ?: false,
                 quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: false,
                 quietHoursStartMinutes = (prefs[Keys.QUIET_HOURS_START_MINUTES] ?: (22 * 60)).coerceIn(0, 1439),
                 quietHoursEndMinutes = (prefs[Keys.QUIET_HOURS_END_MINUTES] ?: (8 * 60)).coerceIn(0, 1439),
-                snoozeMinutes = (prefs[Keys.SNOOZE_MINUTES] ?: 60).coerceIn(5, 240)
+                snoozeMinutes = (prefs[Keys.SNOOZE_MINUTES] ?: 60).coerceIn(5, 240),
+                aiRepliesNotifyEnabled = prefs[Keys.AI_REPLIES_NOTIFY_ENABLED] ?: true,
+                aiRepliesShowPreview = prefs[Keys.AI_REPLIES_SHOW_PREVIEW] ?: true,
+                notifyMedicationsEnabled = prefs[Keys.NOTIFY_MEDICATIONS_ENABLED] ?: true,
+                notifyFeedingsEnabled = prefs[Keys.NOTIFY_FEEDINGS_ENABLED] ?: true,
+                notifyVaccinationsEnabled = prefs[Keys.NOTIFY_VACCINATIONS_ENABLED] ?: true,
+                vaccinationLeadDaysCsv = prefs[Keys.VACCINATION_LEAD_DAYS_CSV] ?: "14,7,1",
+                vaccinationClinicBookingEnabled = prefs[Keys.VACCINATION_CLINIC_BOOKING_ENABLED] ?: true,
+                vaccinationClinicBookingDays = (prefs[Keys.VACCINATION_CLINIC_BOOKING_DAYS] ?: 7).coerceIn(1, 30),
+                notifyDewormingEnabled = prefs[Keys.NOTIFY_DEWORMING_ENABLED] ?: true,
+                dewormingLeadDaysCsv = prefs[Keys.DEWORMING_LEAD_DAYS_CSV] ?: "3,1",
+                notifyFleaTickEnabled = prefs[Keys.NOTIFY_FLEA_TICK_ENABLED] ?: true,
+                fleaTickLeadDaysCsv = prefs[Keys.FLEA_TICK_LEAD_DAYS_CSV] ?: "3,1",
+                notifyCareEventsEnabled = prefs[Keys.NOTIFY_CARE_EVENTS_ENABLED] ?: true,
+                careEventsLeadDaysCsv = prefs[Keys.CARE_EVENTS_LEAD_DAYS_CSV] ?: "1",
+                notifyVetVisitsEnabled = prefs[Keys.NOTIFY_VET_VISITS_ENABLED] ?: true,
+                vetVisitLeadDaysCsv = prefs[Keys.VET_VISIT_LEAD_DAYS_CSV] ?: "7,1",
+                notifyLowFoodEnabled = prefs[Keys.NOTIFY_LOW_FOOD_ENABLED] ?: true,
+                lowFoodDaysThreshold = (prefs[Keys.LOW_FOOD_DAYS_THRESHOLD] ?: 5).coerceIn(1, 30),
+                advanceNotifyTimeMinutes = (prefs[Keys.ADVANCE_NOTIFY_TIME_MINUTES] ?: (10 * 60)).coerceIn(0, 1439)
             )
         }
 
@@ -78,10 +111,6 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setColorPalette(palette: ColorPalette) {
         dataStore.edit { prefs -> prefs[Keys.COLOR_PALETTE] = palette.name }
-    }
-
-    suspend fun setHandednessMode(mode: HandednessMode) {
-        dataStore.edit { prefs -> prefs[Keys.HANDEDNESS_MODE] = mode.name }
     }
 
     suspend fun setSelectedCity(city: String) {
@@ -124,5 +153,81 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setSnoozeMinutes(minutes: Int) {
         dataStore.edit { prefs -> prefs[Keys.SNOOZE_MINUTES] = minutes.coerceIn(5, 240) }
+    }
+
+    suspend fun setAiRepliesNotifyEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.AI_REPLIES_NOTIFY_ENABLED] = enabled }
+    }
+
+    suspend fun setAiRepliesShowPreview(show: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.AI_REPLIES_SHOW_PREVIEW] = show }
+    }
+
+    suspend fun setNotifyMedicationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_MEDICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotifyFeedingsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_FEEDINGS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotifyVaccinationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_VACCINATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setVaccinationLeadDaysCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.VACCINATION_LEAD_DAYS_CSV] = csv }
+    }
+
+    suspend fun setVaccinationClinicBookingEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.VACCINATION_CLINIC_BOOKING_ENABLED] = enabled }
+    }
+
+    suspend fun setVaccinationClinicBookingDays(days: Int) {
+        dataStore.edit { prefs -> prefs[Keys.VACCINATION_CLINIC_BOOKING_DAYS] = days.coerceIn(1, 30) }
+    }
+
+    suspend fun setNotifyDewormingEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_DEWORMING_ENABLED] = enabled }
+    }
+
+    suspend fun setDewormingLeadDaysCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.DEWORMING_LEAD_DAYS_CSV] = csv }
+    }
+
+    suspend fun setNotifyFleaTickEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_FLEA_TICK_ENABLED] = enabled }
+    }
+
+    suspend fun setFleaTickLeadDaysCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.FLEA_TICK_LEAD_DAYS_CSV] = csv }
+    }
+
+    suspend fun setNotifyCareEventsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_CARE_EVENTS_ENABLED] = enabled }
+    }
+
+    suspend fun setCareEventsLeadDaysCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.CARE_EVENTS_LEAD_DAYS_CSV] = csv }
+    }
+
+    suspend fun setNotifyVetVisitsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_VET_VISITS_ENABLED] = enabled }
+    }
+
+    suspend fun setVetVisitLeadDaysCsv(csv: String) {
+        dataStore.edit { prefs -> prefs[Keys.VET_VISIT_LEAD_DAYS_CSV] = csv }
+    }
+
+    suspend fun setNotifyLowFoodEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.NOTIFY_LOW_FOOD_ENABLED] = enabled }
+    }
+
+    suspend fun setLowFoodDaysThreshold(days: Int) {
+        dataStore.edit { prefs -> prefs[Keys.LOW_FOOD_DAYS_THRESHOLD] = days.coerceIn(1, 30) }
+    }
+
+    suspend fun setAdvanceNotifyTimeMinutes(minutes: Int) {
+        dataStore.edit { prefs -> prefs[Keys.ADVANCE_NOTIFY_TIME_MINUTES] = minutes.coerceIn(0, 1439) }
     }
 }

@@ -10,7 +10,9 @@ import com.petpulse.tracker.MainActivity
 import com.petpulse.tracker.R
 import com.petpulse.tracker.core.model.ReminderPriority
 import dagger.hilt.android.EntryPointAccessors
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.time.LocalTime
 
 class ReminderAlarmReceiver : BroadcastReceiver() {
@@ -29,102 +31,113 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val detail = intent.getStringExtra(ReminderScheduler.EXTRA_DETAIL).orEmpty()
         val priorityName = intent.getStringExtra(ReminderScheduler.EXTRA_PRIORITY).orEmpty()
 
-        val prefs = runCatching {
-            val entryPoint = EntryPointAccessors.fromApplication(
-                context.applicationContext,
-                CareEntryPoint::class.java
-            )
-            runBlocking { entryPoint.userPreferencesRepository().current() }
-        }.getOrNull()
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
 
-        val snoozeMinutes = prefs?.snoozeMinutes ?: 60
-        val snoozeLabel = when {
-            snoozeMinutes % 60 == 0 -> "+${snoozeMinutes / 60} ч"
-            else -> "+$snoozeMinutes мин"
-        }
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val prefs = runCatching {
+                    val entryPoint = EntryPointAccessors.fromApplication(
+                        appContext,
+                        CareEntryPoint::class.java
+                    )
+                    entryPoint.userPreferencesRepository().current()
+                }.getOrNull()
 
-        val inQuietHours = prefs?.let {
-            it.quietHoursEnabled && isMinuteInQuietWindow(
-                nowMinutes = LocalTime.now().let { t -> t.hour * 60 + t.minute },
-                startMinutes = it.quietHoursStartMinutes,
-                endMinutes = it.quietHoursEndMinutes
-            )
-        } ?: false
+                val snoozeMinutes = prefs?.snoozeMinutes ?: 60
+                val snoozeLabel = when {
+                    snoozeMinutes % 60 == 0 -> "+${snoozeMinutes / 60} ч"
+                    else -> "+$snoozeMinutes мин"
+                }
 
-        val priority = ReminderPriority.entries.firstOrNull { it.name == priorityName }
-            ?: ReminderPriority.REGULAR
-        val channelId = when (priority) {
-            ReminderPriority.CRITICAL -> NotificationChannels.CHANNEL_CRITICAL
-            ReminderPriority.REGULAR -> NotificationChannels.CHANNEL_REGULAR
-            ReminderPriority.ADVANCE -> NotificationChannels.CHANNEL_ADVANCE
-        }
-        val notifPriority = when {
-            priority == ReminderPriority.CRITICAL -> NotificationCompat.PRIORITY_HIGH
-            inQuietHours -> NotificationCompat.PRIORITY_LOW
-            else -> NotificationCompat.PRIORITY_DEFAULT
-        }
-        val notificationId = occurrenceKey.hashCode()
+                val inQuietHours = prefs?.let {
+                    it.quietHoursEnabled && isMinuteInQuietWindow(
+                        nowMinutes = LocalTime.now().let { t -> t.hour * 60 + t.minute },
+                        startMinutes = it.quietHoursStartMinutes,
+                        endMinutes = it.quietHoursEndMinutes
+                    )
+                } ?: false
 
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openAppPending = PendingIntent.getActivity(
-            context,
-            notificationId,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+                val priority = ReminderPriority.entries.firstOrNull { it.name == priorityName }
+                    ?: ReminderPriority.REGULAR
+                val channelId = when (priority) {
+                    ReminderPriority.CRITICAL -> NotificationChannels.CHANNEL_CRITICAL
+                    ReminderPriority.REGULAR -> NotificationChannels.CHANNEL_REGULAR
+                    ReminderPriority.ADVANCE -> NotificationChannels.CHANNEL_ADVANCE
+                }
+                val notifPriority = when {
+                    priority == ReminderPriority.CRITICAL -> NotificationCompat.PRIORITY_HIGH
+                    inQuietHours -> NotificationCompat.PRIORITY_LOW
+                    else -> NotificationCompat.PRIORITY_DEFAULT
+                }
+                val notificationId = occurrenceKey.hashCode()
 
-        val completeIntent = Intent(context, ReminderActionReceiver::class.java).apply {
-            action = ReminderActionReceiver.ACTION_COMPLETE
-            putExtra(ReminderScheduler.EXTRA_OCCURRENCE_KEY, occurrenceKey)
-            putExtra(ReminderScheduler.EXTRA_PET_UUID, petUuid)
-            putExtra(ReminderScheduler.EXTRA_SOURCE_TYPE, sourceType)
-            putExtra(ReminderScheduler.EXTRA_SOURCE_UUID, sourceUuid)
-            putExtra(ReminderScheduler.EXTRA_SCHEDULED_AT, scheduledAt)
-            putExtra(ReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
-        }
-        val completePending = PendingIntent.getBroadcast(
-            context,
-            notificationId + 1,
-            completeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+                val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(NotificationDeepLink.EXTRA_OPEN_ROUTE, NotificationDeepLink.ROUTE_TODAY)
+                    putExtra(NotificationDeepLink.EXTRA_PET_UUID, petUuid)
+                }
+                val openAppPending = PendingIntent.getActivity(
+                    appContext,
+                    notificationId,
+                    openAppIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
 
-        val snoozeIntent = Intent(context, ReminderActionReceiver::class.java).apply {
-            action = ReminderActionReceiver.ACTION_SNOOZE_1H
-            putExtra(ReminderScheduler.EXTRA_OCCURRENCE_KEY, occurrenceKey)
-            putExtra(ReminderScheduler.EXTRA_PET_UUID, petUuid)
-            putExtra(ReminderScheduler.EXTRA_SOURCE_TYPE, sourceType)
-            putExtra(ReminderScheduler.EXTRA_SOURCE_UUID, sourceUuid)
-            putExtra(ReminderScheduler.EXTRA_SCHEDULED_AT, scheduledAt)
-            putExtra(ReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
-        }
-        val snoozePending = PendingIntent.getBroadcast(
-            context,
-            notificationId + 2,
-            snoozeIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+                val completeIntent = Intent(appContext, ReminderActionReceiver::class.java).apply {
+                    action = ReminderActionReceiver.ACTION_COMPLETE
+                    putExtra(ReminderScheduler.EXTRA_OCCURRENCE_KEY, occurrenceKey)
+                    putExtra(ReminderScheduler.EXTRA_PET_UUID, petUuid)
+                    putExtra(ReminderScheduler.EXTRA_SOURCE_TYPE, sourceType)
+                    putExtra(ReminderScheduler.EXTRA_SOURCE_UUID, sourceUuid)
+                    putExtra(ReminderScheduler.EXTRA_SCHEDULED_AT, scheduledAt)
+                    putExtra(ReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
+                }
+                val completePending = PendingIntent.getBroadcast(
+                    appContext,
+                    notificationId xor 0x1001,
+                    completeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
 
-        val contentTitle = if (petName.isNotBlank()) "$petName · $title" else title
-        val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(contentTitle)
-            .setContentText(detail)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
-            .setPriority(notifPriority)
-            .setAutoCancel(true)
-            .setContentIntent(openAppPending)
-            .addAction(0, "Выполнено", completePending)
-            .addAction(0, snoozeLabel, snoozePending)
+                val snoozeIntent = Intent(appContext, ReminderActionReceiver::class.java).apply {
+                    action = ReminderActionReceiver.ACTION_SNOOZE_1H
+                    putExtra(ReminderScheduler.EXTRA_OCCURRENCE_KEY, occurrenceKey)
+                    putExtra(ReminderScheduler.EXTRA_PET_UUID, petUuid)
+                    putExtra(ReminderScheduler.EXTRA_SOURCE_TYPE, sourceType)
+                    putExtra(ReminderScheduler.EXTRA_SOURCE_UUID, sourceUuid)
+                    putExtra(ReminderScheduler.EXTRA_SCHEDULED_AT, scheduledAt)
+                    putExtra(ReminderScheduler.EXTRA_NOTIFICATION_ID, notificationId)
+                }
+                val snoozePending = PendingIntent.getBroadcast(
+                    appContext,
+                    notificationId xor 0x2002,
+                    snoozeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
 
-        if (inQuietHours && priority != ReminderPriority.CRITICAL) {
-            builder.setSilent(true)
-        }
+                val contentTitle = if (petName.isNotBlank()) "$petName · $title" else title
+                val builder = NotificationCompat.Builder(appContext, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_petpulse)
+                    .setContentTitle(contentTitle)
+                    .setContentText(detail)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                    .setPriority(notifPriority)
+                    .setAutoCancel(true)
+                    .setContentIntent(openAppPending)
+                    .addAction(0, "Выполнено", completePending)
+                    .addAction(0, snoozeLabel, snoozePending)
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+                if (inQuietHours && priority != ReminderPriority.CRITICAL) {
+                    builder.setSilent(true)
+                }
+
+                runCatching {
+                    NotificationManagerCompat.from(appContext).notify(notificationId, builder.build())
+                }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
@@ -134,7 +147,6 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             return if (startMinutes < endMinutes) {
                 nowMinutes in startMinutes until endMinutes
             } else {
-                // Overnight window, e.g. 22:00..08:00
                 nowMinutes >= startMinutes || nowMinutes < endMinutes
             }
         }

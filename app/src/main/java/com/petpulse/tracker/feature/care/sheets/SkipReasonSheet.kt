@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.model.SkipReason
+import com.petpulse.tracker.core.model.TaskSourceType
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -29,13 +30,34 @@ import com.petpulse.tracker.core.ui.components.SelectablePillChip
 fun SkipReasonSheet(
     visible: Boolean,
     taskTitle: String,
+    sourceType: TaskSourceType? = null,
     onDismiss: () -> Unit,
     onConfirm: (SkipReason, String?) -> Unit
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
 
-    var selectedReason by remember(visible, taskTitle) { mutableStateOf(SkipReason.SPAT_OUT) }
+    val availableReasons = remember(sourceType) {
+        when (sourceType) {
+            TaskSourceType.FOOD_FEEDING, TaskSourceType.FOOD_TRANSITION ->
+                listOf(SkipReason.REFUSED_FOOD, SkipReason.PET_STRESSED, SkipReason.OTHER)
+            TaskSourceType.VACCINATION, TaskSourceType.CLINIC_BOOKING_AUTO,
+            TaskSourceType.PREVENTATIVE, TaskSourceType.VET_VISIT ->
+                listOf(SkipReason.PET_STRESSED, SkipReason.OUT_OF_MEDS, SkipReason.OTHER)
+            TaskSourceType.MEDICATION, TaskSourceType.DEWORMING_AUTO, null ->
+                SkipReason.entries
+        }
+    }
+    val defaultReason = remember(sourceType) {
+        when (sourceType) {
+            TaskSourceType.FOOD_FEEDING, TaskSourceType.FOOD_TRANSITION -> SkipReason.REFUSED_FOOD
+            TaskSourceType.VACCINATION, TaskSourceType.CLINIC_BOOKING_AUTO,
+            TaskSourceType.PREVENTATIVE, TaskSourceType.VET_VISIT -> SkipReason.OTHER
+            TaskSourceType.MEDICATION, TaskSourceType.DEWORMING_AUTO, null -> SkipReason.SPAT_OUT
+        }
+    }
+
+    var selectedReason by remember(visible, taskTitle, sourceType) { mutableStateOf(defaultReason) }
     var note by remember(visible, taskTitle) { mutableStateOf("") }
 
     GlassBottomSheet(visible = visible, onDismiss = onDismiss) {
@@ -61,7 +83,7 @@ fun SkipReasonSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SkipReason.entries.forEach { reason ->
+                availableReasons.forEach { reason ->
                     SelectablePillChip(
                         label = reason.labelRu,
                         selected = selectedReason == reason,

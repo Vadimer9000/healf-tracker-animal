@@ -244,3 +244,25 @@ class AiChatVerificationOutput(BaseModel):
 
 class AiChatResponse(AiChatResult):
     quotaRemaining: int = Field(..., ge=0)
+
+
+AiJobStatus = Literal["QUEUED", "RUNNING", "DONE", "ERROR"]
+
+
+class AiJobResponse(BaseModel):
+    jobId: str
+    threadUuid: str | None = None
+    clientMessageId: str | None = None
+    kind: str = "chat"
+    status: AiJobStatus
+    result: AiChatResponse | None = None
+    errorCode: str | None = None
+    errorMessage: str | None = None
+    quotaRemaining: int | None = None
+    createdAt: int
+    updatedAt: int
+
+
+class AiJobsListResponse(BaseModel):
+    jobs: list[AiJobResponse]
+    serverTime: int

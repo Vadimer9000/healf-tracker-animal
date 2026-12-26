@@ -46,11 +46,15 @@ async def delta_sync(
             max_row = await cur.fetchone()
         max_existing = int(max_row["max_ts"]) if (max_row and max_row["max_ts"] is not None) else 0
 
-        write_server_ts = max(now_ms(), since_ts + 1, max_existing + 1)
+        current_ms = now_ms()
+        max_allowed_future_ts = current_ms + 5 * 60 * 1000
+        write_server_ts = max(current_ms, since_ts + 1, max_existing + 1)
         did_write = False
 
         for item in body.changes:
             key = (item.entityType, item.uuid)
+            # Clamp grossly skewed future client clocks so one misconfigured device cannot lock LWW
+            effective_updated_at = min(item.updatedAt, max_allowed_future_ts)
             async with db.execute(
                 """
                 SELECT updated_at, is_deleted, payload_json, server_modified_at
@@ -61,7 +65,7 @@ async def delta_sync(
             ) as cur:
                 existing = await cur.fetchone()
 
-            if existing is None or item.updatedAt >= int(existing["updated_at"]):
+            if existing is None or effective_updated_at >= int(existing["updated_at"]):
                 payload_str = json.dumps(item.payload, ensure_ascii=False, separators=(",", ":"))
                 is_del_int = 1 if item.isDeleted else 0
                 await db.execute(
@@ -82,7 +86,7 @@ async def delta_sync(
                         household_id,
                         item.entityType,
                         item.uuid,
-                        item.updatedAt,
+                        effective_updated_at,
                         is_del_int,
                         payload_str,
                         write_server_ts,
@@ -104,14 +108,16 @@ async def delta_sync(
                     serverModifiedAt=int(existing["server_modified_at"]),
                 )
 
+        fetch_limit = max(1, min(body.limit, 2000))
         async with db.execute(
             """
             SELECT entity_type, uuid, updated_at, is_deleted, payload_json, server_modified_at
             FROM sync_records
             WHERE household_id = ? AND server_modified_at > ?
             ORDER BY server_modified_at ASC, entity_type ASC, uuid ASC
+            LIMIT ?
             """,
-            (household_id, since_ts),
+            (household_id, since_ts, fetch_limit + 1),
         ) as cur:
             delta_rows = await cur.fetchall()
 
@@ -120,8 +126,16 @@ async def delta_sync(
         await db.execute("ROLLBACK")
         raise
 
+    has_more = len(delta_rows) > fetch_limit
+    if has_more:
+        delta_rows = delta_rows[:fetch_limit]
+
     changes_by_key: dict[tuple[str, str], SyncChangeItem] = {}
+    last_delta_ts = since_ts
     for row in delta_rows:
+        row_ts = int(row["server_modified_at"])
+        if row_ts > last_delta_ts:
+            last_delta_ts = row_ts
         key = (row["entity_type"], row["uuid"])
         if key in accepted_pairs:
             continue
@@ -131,16 +145,20 @@ async def delta_sync(
             updatedAt=int(row["updated_at"]),
             isDeleted=bool(row["is_deleted"]),
             payload=json.loads(row["payload_json"]),
-            serverModifiedAt=int(row["server_modified_at"]),
+            serverModifiedAt=row_ts,
         )
 
     for key, conflict_item in conflict_rows.items():
         if key not in accepted_pairs and key not in changes_by_key:
             changes_by_key[key] = conflict_item
 
-    response_server_time = write_server_ts if did_write else max(max_existing, since_ts)
+    if has_more:
+        response_server_time = last_delta_ts
+    else:
+        response_server_time = write_server_ts if did_write else max(max_existing, since_ts)
     return SyncResponse(
         serverTime=response_server_time,
         acceptedUuids=accepted_uuids,
         changes=list(changes_by_key.values()),
+        hasMore=has_more,
     )

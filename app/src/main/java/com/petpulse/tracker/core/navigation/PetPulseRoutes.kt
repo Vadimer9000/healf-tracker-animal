@@ -9,4 +9,15 @@ data object MainShellRoute
 data object ShowcaseRoute
 
 @Serializable
-data object AiChatRoute
+data class AiChatRoute(
+    val petUuid: String? = null,
+    val threadUuid: String? = null
+)
+
+@Serializable
+data class CalendarRoute(
+    val petUuid: String? = null
+)
+
+@Serializable
+data object NotificationSettingsRoute

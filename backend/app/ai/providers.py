@@ -134,10 +134,12 @@ def _merge_verified_chat_result(
         else:
             summary = "Орфография и логика проверены — расхождений не найдено."
 
-    # Guard against a faulty verification response accidentally dropping all proposed actions
-    merged_actions = verified.proposedActions if verified.proposedActions else draft.proposedActions
-    merged_warnings = verified.warnings if verified.warnings else draft.warnings
-    merged_questions = verified.questions if verified.questions else draft.questions
+    # Trust verifier output when it ran cleanly (even if it intentionally cleared hallucinated actions).
+    # Only fall back to draft actions when verification was explicitly skipped.
+    verifier_skipped = report.status == "SKIPPED"
+    merged_actions = draft.proposedActions if (verifier_skipped and not verified.proposedActions) else verified.proposedActions
+    merged_warnings = draft.warnings if (verifier_skipped and not verified.warnings) else verified.warnings
+    merged_questions = draft.questions if (verifier_skipped and not verified.questions) else verified.questions
     merged_reply = (
         verified.replyText.strip()
         if isinstance(verified.replyText, str) and verified.replyText.strip()
@@ -336,16 +338,21 @@ class GeminiProvider(_BaseHttpAIProvider):
         async with self._make_client() as client:
             for idx, model in enumerate(models):
                 has_next = idx < len(models) - 1
+                model_gen_config = dict(generation_config)
+                model_body = {
+                    **body,
+                    "generationConfig": model_gen_config,
+                }
                 try:
-                    resp = await client.post(self._endpoint_url(model), json=body, headers=headers)
+                    resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
                     # Graceful retry without mediaResolution if an older/lite model rejects the field
-                    if "mediaResolution" in generation_config and _is_media_resolution_error(resp):
+                    if "mediaResolution" in model_gen_config and _is_media_resolution_error(resp):
                         logger.warning(
                             "Gemini model %s rejected mediaResolution; retrying without it",
                             model,
                         )
-                        generation_config.pop("mediaResolution", None)
-                        resp = await client.post(self._endpoint_url(model), json=body, headers=headers)
+                        model_gen_config.pop("mediaResolution", None)
+                        resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
                 except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
                     last_was_timeout = True
                     last_transient_status = None
@@ -393,6 +400,12 @@ class GeminiProvider(_BaseHttpAIProvider):
                     )
 
                 if resp.status_code >= 400:
+                    logger.warning(
+                        "Gemini model %s returned HTTP %s: %s",
+                        model,
+                        resp.status_code,
+                        (resp.text or "")[:300],
+                    )
                     raise AppError(
                         status.HTTP_502_BAD_GATEWAY,
                         "AI_PROVIDER_ERROR",
@@ -609,7 +622,20 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
                 f"Ошибка сетевого запроса к AI-провайдеру: {exc.__class__.__name__}",
             ) from exc
 
+        if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+            logger.warning("OpenAI-compat provider returned HTTP %s", resp.status_code)
+            raise AppError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "AI_PROVIDER_OVERLOADED",
+                "ИИ-сервис временно перегружен. Попробуйте ещё раз через минуту.",
+            )
+
         if resp.status_code >= 400:
+            logger.warning(
+                "OpenAI-compat provider returned HTTP %s: %s",
+                resp.status_code,
+                (resp.text or "")[:300],
+            )
             raise AppError(
                 status.HTTP_502_BAD_GATEWAY,
                 "AI_PROVIDER_ERROR",
@@ -702,6 +728,12 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
             fmt = _normalize_inline_mime(payload.audio.mime_type).split("/")[-1]
             if fmt == "mpeg":
                 fmt = "mp3"
+            if fmt not in ("wav", "mp3"):
+                raise AppError(
+                    status.HTTP_400_BAD_REQUEST,
+                    "UNSUPPORTED_AUDIO_FORMAT",
+                    f"Выбранный ИИ-провайдер не поддерживает аудиоформат {fmt}. Поддерживаются WAV и MP3.",
+                )
             media_blocks.append(
                 {
                     "type": "input_audio",

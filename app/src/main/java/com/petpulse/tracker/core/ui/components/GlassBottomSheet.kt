@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -123,6 +124,7 @@ fun GlassBottomSheet(
             GlassSurface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .statusBarsPadding()
                     .offset { IntOffset(0, animatedDragY.coerceAtLeast(0f).roundToInt()) }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -130,7 +132,7 @@ fun GlassBottomSheet(
                         onClick = {}
                     ),
                 shape = shape,
-                blurRadius = 28.dp,
+                hazeState = null,
                 tintColor = colors.glassSurfaceFallback,
                 borderWidth = 0.75.dp
             ) {
@@ -161,7 +163,7 @@ fun GlassBottomSheet(
                                     }
                                 )
                             }
-                            .padding(top = 10.dp, bottom = 10.dp),
+                            .padding(top = 14.dp, bottom = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(

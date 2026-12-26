@@ -48,6 +48,7 @@ import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.network.api.ApiJson
 import com.petpulse.tracker.core.network.api.ProposedChatActionDto
 import com.petpulse.tracker.core.sync.SyncPayloadHelper
+import com.petpulse.tracker.feature.ai.AiDraftMapper
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -88,22 +89,54 @@ class AiChatActionExecutor @Inject constructor(
 ) {
     suspend fun buildHouseholdContextJson(activePetUuid: String?): String {
         val pets = petRepository.observeActivePets().first()
-        val weights = vitalsRepository.observeAllWeights().first().sortedByDescending { it.recordedAt }.take(40)
-        val temps = vitalsRepository.observeAllTemperatures().first().sortedByDescending { it.recordedAt }.take(25)
-        val breathings = vitalsRepository.observeAllBreathings().first().sortedByDescending { it.recordedAt }.take(20)
-        val symptoms = vitalsRepository.observeAllSymptoms().first().sortedByDescending { it.recordedAt }.take(25)
-        val episodes = careRepository.observeAllEpisodes().first().filter { !it.isDeleted }.take(25)
-        val schedules = careRepository.observeAllMedicationSchedules().first().filter { !it.isDeleted }.take(40)
-        val preventatives = careRepository.observeAllPreventatives().first().filter { !it.isDeleted }.take(30)
-        val foods = careRepository.observeAllFoodProfiles().first().filter { !it.isDeleted }.take(25)
-        val transitions = careRepository.observeAllFoodTransitions().first().filter { !it.isDeleted }.take(15)
+        val petPriority: (String) -> Int = { pid -> if (activePetUuid != null && pid == activePetUuid) 0 else 1 }
+        val weights = vitalsRepository.observeAllWeights().first()
+            .sortedWith(compareBy<WeightRecord> { petPriority(it.petUuid) }.thenByDescending { it.recordedAt })
+            .take(40)
+        val temps = vitalsRepository.observeAllTemperatures().first()
+            .sortedWith(compareBy<TemperatureRecord> { petPriority(it.petUuid) }.thenByDescending { it.recordedAt })
+            .take(25)
+        val breathings = vitalsRepository.observeAllBreathings().first()
+            .sortedWith(compareBy<BreathingRecord> { petPriority(it.petUuid) }.thenByDescending { it.recordedAt })
+            .take(20)
+        val symptoms = vitalsRepository.observeAllSymptoms().first()
+            .sortedWith(compareBy<SymptomLog> { petPriority(it.petUuid) }.thenByDescending { it.recordedAt })
+            .take(25)
+        val episodes = careRepository.observeAllEpisodes().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<TreatmentEpisode> { petPriority(it.petUuid) }.thenByDescending { it.updatedAt })
+            .take(25)
+        val schedules = careRepository.observeAllMedicationSchedules().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<MedicationSchedule> { petPriority(it.petUuid) }.thenByDescending { it.isActive }.thenByDescending { it.updatedAt })
+            .take(40)
+        val preventatives = careRepository.observeAllPreventatives().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<PreventativeRecord> { petPriority(it.petUuid) }.thenByDescending { it.administeredAt })
+            .take(30)
+        val foods = careRepository.observeAllFoodProfiles().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<FoodProfile> { petPriority(it.petUuid) }.thenByDescending { it.isCurrent }.thenByDescending { it.updatedAt })
+            .take(25)
+        val transitions = careRepository.observeAllFoodTransitions().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<FoodTransition> { petPriority(it.petUuid) }.thenByDescending { it.isActive }.thenByDescending { it.startDateEpochDay })
+            .take(15)
         val taskLogs = careRepository.observeAllTaskActionLogs().first()
             .filter { !it.isDeleted }
-            .sortedByDescending { it.actedAt }
+            .sortedWith(compareBy<TaskActionLog> { petPriority(it.petUuid) }.thenByDescending { it.actedAt })
             .take(40)
-        val clinics = clinicRepository.observeClinics().first().filter { !it.isDeleted }.take(25)
-        val doctors = clinicRepository.observeDoctors().first().filter { !it.isDeleted }.take(25)
-        val visits = clinicRepository.observeAllVisits().first().sortedByDescending { it.visitedAt }.take(20)
+        val clinics = clinicRepository.observeClinics().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareByDescending<VetClinic> { it.isFavorite }.thenByDescending { it.updatedAt })
+            .take(25)
+        val doctors = clinicRepository.observeDoctors().first()
+            .filter { !it.isDeleted }
+            .sortedByDescending { it.updatedAt }
+            .take(25)
+        val visits = clinicRepository.observeAllVisits().first()
+            .sortedWith(compareBy<VetVisit> { petPriority(it.petUuid) }.thenByDescending { it.visitedAt })
+            .take(20)
         val nowMs = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         val tzId = zoneId.id
@@ -382,7 +415,7 @@ class AiChatActionExecutor @Inject constructor(
     ): Result<AiChangeLogEntry> = runCatching {
         val now = System.currentTimeMillis()
         val op = runCatching { AiChangeOperation.valueOf(action.operation.uppercase()) }
-            .getOrDefault(AiChangeOperation.CREATE)
+            .getOrElse { throw IllegalArgumentException("Неизвестная операция: ${action.operation}") }
         val data = action.data
         val selectedFiles = action.attachUploadedIndices
             .distinct()
@@ -415,12 +448,24 @@ class AiChatActionExecutor @Inject constructor(
             rescheduler.rescheduleAll()
         }
 
+        val logPetUuid = if (action.entityType == SyncPayloadHelper.ENTITY_PETS && op == AiChangeOperation.CREATE) {
+            recordUuid
+        } else {
+            targetPetUuid
+        }
+        val logPetName = when {
+            action.entityType == SyncPayloadHelper.ENTITY_VET_CLINICS ||
+                action.entityType == SyncPayloadHelper.ENTITY_VET_DOCTORS -> null
+            action.entityType == SyncPayloadHelper.ENTITY_PETS -> resolvedPetName ?: data.str("name")
+            else -> resolvedPetName
+        }
+
         val entry = AiChangeLogEntry(
             uuid = UUID.randomUUID().toString(),
             threadUuid = threadUuid,
             messageUuid = messageUuid,
-            petUuid = if (action.entityType == SyncPayloadHelper.ENTITY_PETS && op == AiChangeOperation.CREATE) recordUuid else targetPetUuid,
-            petName = resolvedPetName ?: data.str("name"),
+            petUuid = logPetUuid,
+            petName = logPetName,
             entityType = action.entityType,
             recordUuid = recordUuid,
             operation = op,
@@ -757,40 +802,63 @@ class AiChatActionExecutor @Inject constructor(
             return Triple(target.uuid, prev, null)
         }
         val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
-        val unitName = data.str("dosageUnitName")?.uppercase()?.let {
-            when (it) {
-                "DROPS" -> "DROP"
-                "GRAMS" -> "GRAM"
-                "ML", "TABLET", "DROP", "GRAM" -> it
-                else -> "ML"
+        val unit = data.str("dosageUnitName")?.let { raw -> AiDraftMapper.mapDosageUnit(raw) }
+            ?: existing?.dosageUnitName?.let { raw -> AiDraftMapper.mapDosageUnit(raw) }
+            ?: com.petpulse.tracker.core.ui.components.DosageUnit.ML
+        val unitName = unit.name
+        val rawValue = data.float("dosageValue")?.takeIf { it.isFinite() && it > 0f }
+            ?: existing?.dosageValue?.takeIf { it.isFinite() && it > 0f }
+            ?: unit.minValue.toFloat()
+        val value = rawValue.coerceAtLeast(0.01f)
+        val pattern = data.str("pattern")?.let { AiDraftMapper.mapPattern(it) }
+            ?: existing?.pattern ?: SchedulePattern.DAILY_FIXED_TIMES
+        val cleanTimes = data.intList("timesOfDayMinutes")
+            .filter { it in 0..1439 }
+            .distinct()
+            .sorted()
+            .ifEmpty {
+                existing?.timesOfDayMinutes?.filter { it in 0..1439 }?.distinct()?.sorted()
+                    ?.ifEmpty { listOf(AiDraftMapper.DEFAULT_FALLBACK_TIME_MINUTES) }
+                    ?: listOf(AiDraftMapper.DEFAULT_FALLBACK_TIME_MINUTES)
             }
-        } ?: existing?.dosageUnitName ?: "ML"
-        val value = (data.float("dosageValue") ?: existing?.dosageValue ?: 1f).coerceAtLeast(0.01f)
+        val startDay = data.long("startDateEpochDay")
+            ?: existing?.startDateEpochDay
+            ?: data.str("episodeUuid")?.let { epId ->
+                careRepository.observeAllEpisodes().first().firstOrNull { it.uuid == epId }?.startedAt?.let {
+                    java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
+                }
+            }
+            ?: LocalDate.now().toEpochDay()
+        val durationDays = data.int("durationDays")?.takeIf { it in 1..365 }
+        val resolvedEndDay = data.long("endDateEpochDay")
+            ?: durationDays?.let { startDay + (it - 1).toLong() }
+            ?: existing?.endDateEpochDay
+        val clampedEndDay = resolvedEndDay?.takeIf { it >= startDay }
         val model = MedicationSchedule(
             uuid = existing?.uuid ?: UUID.randomUUID().toString(),
             petUuid = resolvedPet,
             episodeUuid = data.str("episodeUuid") ?: existing?.episodeUuid,
             medicationName = data.str("medicationName") ?: existing?.medicationName ?: throw IllegalArgumentException("Не указано название лекарства"),
-            dosageDisplay = data.str("dosageDisplay") ?: existing?.dosageDisplay ?: "$value $unitName",
+            dosageDisplay = data.str("dosageDisplay") ?: existing?.dosageDisplay ?: "$value ${unit.labelRu}",
             dosageValue = value,
             dosageUnitName = unitName,
-            route = data.str("route")?.let { raw -> runCatching { MedicationRoute.valueOf(raw) }.getOrNull() }
+            route = data.str("route")?.let { AiDraftMapper.mapRoute(it) }
                 ?: existing?.route ?: MedicationRoute.ORAL,
-            pattern = data.str("pattern")?.let { raw -> runCatching { SchedulePattern.valueOf(raw) }.getOrNull() }
-                ?: existing?.pattern ?: SchedulePattern.DAILY_FIXED_TIMES,
-            timesOfDayMinutes = data.intList("timesOfDayMinutes").ifEmpty { existing?.timesOfDayMinutes ?: listOf(540) },
-            intervalHours = data.int("intervalHours") ?: existing?.intervalHours,
-            intervalDays = data.int("intervalDays") ?: existing?.intervalDays,
-            startDateEpochDay = data.long("startDateEpochDay")
-                ?: existing?.startDateEpochDay
-                ?: data.str("episodeUuid")?.let { epId ->
-                    careRepository.observeAllEpisodes().first().firstOrNull { it.uuid == epId }?.startedAt?.let {
-                        java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
-                    }
-                }
-                ?: LocalDate.now().toEpochDay(),
-            endDateEpochDay = data.long("endDateEpochDay") ?: existing?.endDateEpochDay,
-            priority = data.str("priority")?.let { raw -> runCatching { ReminderPriority.valueOf(raw) }.getOrNull() }
+            pattern = pattern,
+            timesOfDayMinutes = cleanTimes,
+            intervalHours = if (pattern == SchedulePattern.INTERVAL_HOURS) {
+                (data.int("intervalHours") ?: existing?.intervalHours ?: 12).coerceIn(1, 168)
+            } else {
+                data.int("intervalHours")?.coerceIn(1, 168) ?: existing?.intervalHours
+            },
+            intervalDays = if (pattern == SchedulePattern.EVERY_N_DAYS) {
+                (data.int("intervalDays") ?: existing?.intervalDays ?: 2).coerceIn(1, 365)
+            } else {
+                data.int("intervalDays")?.coerceIn(1, 365) ?: existing?.intervalDays
+            },
+            startDateEpochDay = startDay,
+            endDateEpochDay = clampedEndDay,
+            priority = data.str("priority")?.let { AiDraftMapper.mapPriority(it) }
                 ?: existing?.priority ?: ReminderPriority.REGULAR,
             instructions = data.str("instructions") ?: existing?.instructions,
             isActive = data.bool("isActive") ?: existing?.isActive ?: true,

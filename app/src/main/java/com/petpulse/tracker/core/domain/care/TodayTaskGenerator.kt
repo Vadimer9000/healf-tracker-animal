@@ -12,6 +12,7 @@ import com.petpulse.tracker.core.model.SkipReason
 import com.petpulse.tracker.core.model.TaskActionLog
 import com.petpulse.tracker.core.model.TaskActionStatus
 import com.petpulse.tracker.core.model.TaskSourceType
+import com.petpulse.tracker.core.model.VetVisit
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -84,7 +85,9 @@ object TodayTaskGenerator {
         preventatives: List<PreventativeRecord>,
         foodProfiles: List<FoodProfile>,
         foodTransitions: List<FoodTransition>,
-        actionLogs: List<TaskActionLog>
+        actionLogs: List<TaskActionLog>,
+        vetVisits: List<VetVisit> = emptyList(),
+        includeOverdueCarryOver: Boolean = true
     ): TodayTaskFeed {
         val activePetsById = pets
             .filter { !it.isDeleted && !it.isArchived }
@@ -110,7 +113,8 @@ object TodayTaskGenerator {
 
         val rawTasks = ArrayList<RawTask>()
 
-        // 1. Medications
+        // 1. Medications (plus yesterday's unfinished CRITICAL carry-over when requested)
+        val realTodayEpochDay = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate().toEpochDay()
         medicationSchedules
             .filter { !it.isDeleted && it.isActive && it.petUuid in activePetsById }
             .forEach { schedule ->
@@ -123,6 +127,16 @@ object TodayTaskGenerator {
                         zoneId = zoneId
                     )
                 )
+                if (includeOverdueCarryOver && todayEpochDay == realTodayEpochDay && schedule.priority == ReminderPriority.CRITICAL) {
+                    val yesterday = todayEpochDay - 1L
+                    expandMedicationForDay(schedule, pet, yesterday, zoneId).forEach { yTask ->
+                        val log = latestLogByKey[yTask.occurrenceKey]
+                        val done = log?.status == TaskActionStatus.COMPLETED || log?.status == TaskActionStatus.SKIPPED
+                        if (!done) {
+                            rawTasks.add(yTask.copy(subtitle = "Вчера · ${yTask.subtitle}"))
+                        }
+                    }
+                }
             }
 
         // 2. Preventatives, vaccinations, auto-deworming, clinic booking
@@ -235,8 +249,41 @@ object TodayTaskGenerator {
                 }
             }
 
+        // 4.5. Scheduled vet visits on this day
+        vetVisits
+            .filter { !it.isDeleted && it.petUuid in activePetsById }
+            .forEach { visit ->
+                val visitDate = Instant.ofEpochMilli(visit.visitedAt).atZone(zoneId).toLocalDate()
+                if (visitDate.toEpochDay() == todayEpochDay) {
+                    val pet = activePetsById.getValue(visit.petUuid)
+                    val place = visit.clinicName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    rawTasks.add(
+                        RawTask(
+                            occurrenceKey = "visit:${visit.uuid}:$todayEpochDay",
+                            sourceType = TaskSourceType.VET_VISIT,
+                            sourceUuid = visit.uuid,
+                            petUuid = pet.uuid,
+                            petName = pet.name,
+                            petAccentColorIndex = pet.accentColorIndex,
+                            title = "Визит: ${visit.reason}",
+                            subtitle = "${pet.name}$place",
+                            scheduledAtMillis = visit.visitedAt,
+                            priority = ReminderPriority.REGULAR,
+                            dosageOrDetail = visit.clinicName ?: visit.doctorName ?: visit.reason
+                        )
+                    )
+                }
+            }
+
         val resolved = rawTasks.map { raw ->
-            val log = latestLogByKey[raw.occurrenceKey]
+            var log = latestLogByKey[raw.occurrenceKey]
+            // If an entire day was auto-logged / logged via food_day:, reflect completion on individual food tasks
+            if (log == null && raw.sourceType == TaskSourceType.FOOD_FEEDING) {
+                val dayLog = latestLogByKey[FoodFeedingLogic.dayOccurrenceKey(raw.sourceUuid, todayEpochDay)]
+                if (dayLog != null && (dayLog.status == TaskActionStatus.COMPLETED || dayLog.status == TaskActionStatus.SKIPPED)) {
+                    log = dayLog
+                }
+            }
             val isCompleted = log?.status == TaskActionStatus.COMPLETED
             val isSkipped = log?.status == TaskActionStatus.SKIPPED
             val isSnoozed = log?.status == TaskActionStatus.SNOOZED && log.snoozedUntil != null
@@ -323,7 +370,8 @@ object TodayTaskGenerator {
         preventatives: List<PreventativeRecord>,
         foodProfiles: List<FoodProfile>,
         foodTransitions: List<FoodTransition>,
-        actionLogs: List<TaskActionLog>
+        actionLogs: List<TaskActionLog>,
+        vetVisits: List<VetVisit> = emptyList()
     ): List<CareTaskItem> {
         val startDate = Instant.ofEpochMilli(fromMillis).atZone(zoneId).toLocalDate()
         val endDate = Instant.ofEpochMilli(horizonMillis).atZone(zoneId).toLocalDate()
@@ -341,7 +389,9 @@ object TodayTaskGenerator {
                 preventatives = preventatives,
                 foodProfiles = foodProfiles,
                 foodTransitions = foodTransitions,
-                actionLogs = actionLogs
+                actionLogs = actionLogs,
+                vetVisits = vetVisits,
+                includeOverdueCarryOver = false
             )
             feed.allTasks.forEach { task ->
                 if (!task.isCompleted &&
@@ -451,7 +501,7 @@ object TodayTaskGenerator {
             cursor = cursor.plusHours(intervalHours.toLong())
             safety++
         }
-        return minutes.distinct().sorted()
+        return minutes.sorted()
     }
 
     private fun expandPreventativeForDay(
@@ -481,20 +531,23 @@ object TodayTaskGenerator {
                     )
                 )
             }
-            if (plan.clinicBookingEpochDay <= todayEpochDay && plan.vaccinationDueEpochDay >= todayEpochDay) {
+            val bookDay = plan.clinicBookingEpochDay
+            if (bookDay != null && bookDay <= todayEpochDay && plan.vaccinationDueEpochDay >= todayEpochDay) {
+                val daysLeft = (plan.vaccinationDueEpochDay - todayEpochDay).coerceAtLeast(0L)
+                val whenText = if (daysLeft == 0L) "сегодня" else "через $daysLeft дн."
                 out.add(
                     RawTask(
-                        occurrenceKey = "clinic_auto:${record.uuid}:${plan.clinicBookingEpochDay}",
+                        occurrenceKey = "clinic_auto:${record.uuid}:$bookDay",
                         sourceType = TaskSourceType.CLINIC_BOOKING_AUTO,
                         sourceUuid = record.uuid,
                         petUuid = pet.uuid,
                         petName = pet.name,
                         petAccentColorIndex = pet.accentColorIndex,
                         title = "Запись в клинику на прививку",
-                        subtitle = "${pet.name} · «${record.title}» через 7 дн.",
-                        scheduledAtMillis = toEpochMillis(plan.clinicBookingEpochDay, DEFAULT_MORNING_MINUTE + 60, zoneId),
+                        subtitle = "${pet.name} · «${record.title}» $whenText",
+                        scheduledAtMillis = toEpochMillis(bookDay, DEFAULT_MORNING_MINUTE + 60, zoneId),
                         priority = ReminderPriority.ADVANCE,
-                        dosageOrDetail = "Запись на «${record.title}»"
+                        dosageOrDetail = "Запись на «${record.title}» ($whenText)"
                     )
                 )
             }

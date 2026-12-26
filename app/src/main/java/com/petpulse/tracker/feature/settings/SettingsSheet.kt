@@ -136,6 +136,7 @@ fun SettingsSheet(
     onExportBackupClick: () -> Unit = {},
     onImportBackupClick: () -> Unit = {},
     onExactAlarmGranted: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onOpenShowcase: () -> Unit
 ) {
     BackHandler(enabled = visible) {
@@ -153,9 +154,7 @@ fun SettingsSheet(
         val lifecycleOwner = LocalLifecycleOwner.current
 
         var showCityPicker by remember(visible) { mutableStateOf(false) }
-        var cityQuery by remember(visible, preferences.selectedCity) {
-            mutableStateOf(preferences.selectedCity)
-        }
+        var cityQuery by remember(visible) { mutableStateOf("") }
         var cacheSizeBytes by remember(visible) { mutableLongStateOf(0L) }
         var pickingQuietStart by remember(visible) { mutableStateOf(false) }
         var pickingQuietEnd by remember(visible) { mutableStateOf(false) }
@@ -362,6 +361,50 @@ fun SettingsSheet(
 
                     // 4. Notifications & Quiet Hours & Snooze
                     SettingsSection(title = "Уведомления") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
+                                .clickable {
+                                    haptics.tick()
+                                    onOpenNotificationSettings()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Notifications,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Тонкая настройка уведомлений",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.primary
+                                    )
+                                    Text(
+                                        text = "Прививки, глистогонка, визиты, корм и ответы ИИ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.primary
+                            )
+                        }
+
                         // POST_NOTIFICATIONS
                         Row(
                             modifier = Modifier

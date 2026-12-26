@@ -32,6 +32,13 @@ private class FakePetDao : PetDao {
                 .sortedWith(compareBy<PetEntity> { it.sortOrder }.thenBy { it.createdAt })
         }
 
+    override fun observeArchivedPets(): Flow<List<PetEntity>> =
+        store.map { map ->
+            map.values
+                .filter { !it.isDeleted && it.isArchived }
+                .sortedWith(compareByDescending<PetEntity> { it.updatedAt }.thenByDescending { it.createdAt })
+        }
+
     override fun observePetById(uuid: String): Flow<PetEntity?> =
         store.map { map -> map[uuid]?.takeIf { !it.isDeleted } }
 

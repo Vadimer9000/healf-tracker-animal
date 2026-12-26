@@ -9,6 +9,7 @@ import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
+import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.VitalsRepository
 import com.petpulse.tracker.core.export.pdf.PdfReportPeriod
 import com.petpulse.tracker.core.export.pdf.VetReportInput
@@ -23,6 +24,7 @@ import com.petpulse.tracker.core.network.osm.OsmSearchResult
 import com.petpulse.tracker.core.network.osm.OsmVetClinicService
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -91,6 +93,8 @@ data class VisitSaveRequest(
     val keptAttachmentPaths: List<String>,
     val newPhotoUris: List<Uri>,
     val newPdfUris: List<Uri>,
+    val reminderLeadDaysCsv: String? = null,
+    val syncVitalsToMedcard: Boolean = false,
     val note: String?
 )
 
@@ -102,11 +106,14 @@ class ClinicsViewModel @Inject constructor(
     private val careRepository: CareRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val osmService: OsmVetClinicService,
-    private val photoStorage: PetPhotoStorage
+    private val photoStorage: PetPhotoStorage,
+    private val rescheduler: ReminderRescheduler
 ) : ViewModel() {
 
     private val osmStateFlow = MutableStateFlow(OsmDirectoryState())
     private val generatingPdfFlow = MutableStateFlow(false)
+    private var osmLoadJob: Job? = null
+    private var isSavingVisit = false
 
     val uiState: StateFlow<ClinicsUiState> = combine(
         clinicRepository.observeClinics(),
@@ -141,6 +148,7 @@ class ClinicsViewModel @Inject constructor(
     )
 
     fun setCity(city: String) {
+        osmLoadJob?.cancel()
         viewModelScope.launch {
             preferencesRepository.setSelectedCity(city)
             val cached = clinicRepository.getCachedClinics(city)
@@ -166,7 +174,8 @@ class ClinicsViewModel @Inject constructor(
             osmStateFlow.value = OsmDirectoryState(errorMessage = "Сначала выберите город")
             return
         }
-        viewModelScope.launch {
+        osmLoadJob?.cancel()
+        osmLoadJob = viewModelScope.launch {
             osmStateFlow.value = osmStateFlow.value.copy(
                 isLoading = true,
                 errorMessage = null,
@@ -259,47 +268,101 @@ class ClinicsViewModel @Inject constructor(
         }
     }
 
-    fun saveVisit(request: VisitSaveRequest, onSaved: (VetVisit) -> Unit) {
+    fun saveVisit(
+        request: VisitSaveRequest,
+        onWarning: ((String) -> Unit)? = null,
+        onSaved: (VetVisit) -> Unit
+    ) {
+        if (isSavingVisit) return
+        isSavingVisit = true
         viewModelScope.launch {
-            val uuid = request.existingVisit?.uuid ?: UUID.randomUUID().toString()
-            val savedPhotos = request.newPhotoUris.mapIndexedNotNull { idx, uri ->
-                photoStorage.saveVisitPhoto(uri, uuid, idx)
-            }
-            val savedPdfs = request.newPdfUris.mapNotNull { uri ->
-                photoStorage.saveVisitPdf(uri)
-            }
-            val allAttachments = (request.keptAttachmentPaths + savedPhotos + savedPdfs).distinct()
-            val saved = clinicRepository.saveVisit(
-                VetVisit(
-                    uuid = uuid,
-                    petUuid = request.petUuid,
-                    episodeUuid = request.episodeUuid,
-                    clinicUuid = request.clinicUuid,
-                    doctorUuid = request.doctorUuid,
-                    clinicName = request.clinicName,
-                    doctorName = request.doctorName,
-                    doctorSchedule = request.doctorSchedule,
-                    doctorPhone = request.doctorPhone,
-                    visitedAt = request.visitedAt,
-                    reason = request.reason,
-                    diagnosis = request.diagnosis,
-                    prescriptionSummary = request.prescriptionSummary,
-                    weightGramsAtVisit = request.weightGramsAtVisit,
-                    tempCelsiusAtVisit = request.tempCelsiusAtVisit,
-                    costAmount = request.costAmount,
-                    attachmentPaths = allAttachments,
-                    note = request.note,
-                    createdAt = request.existingVisit?.createdAt ?: 0L,
-                    updatedAt = 0L
+            try {
+                val uuid = request.existingVisit?.uuid ?: UUID.randomUUID().toString()
+                var failedAttachments = 0
+                val savedPhotos = request.newPhotoUris.mapIndexedNotNull { idx, uri ->
+                    val savedPath = photoStorage.saveVisitPhoto(uri, uuid, idx)
+                    if (savedPath == null) failedAttachments++
+                    savedPath
+                }
+                val savedPdfs = request.newPdfUris.mapNotNull { uri ->
+                    val savedPath = photoStorage.saveVisitPdf(uri)
+                    if (savedPath == null) failedAttachments++
+                    savedPath
+                }
+                val allAttachments = (request.keptAttachmentPaths + savedPhotos + savedPdfs).distinct()
+                val removedAttachments = request.existingVisit?.attachmentPaths
+                    ?.filter { it !in allAttachments }
+                    .orEmpty()
+                val saved = clinicRepository.saveVisit(
+                    VetVisit(
+                        uuid = uuid,
+                        petUuid = request.petUuid,
+                        episodeUuid = request.episodeUuid,
+                        clinicUuid = request.clinicUuid,
+                        doctorUuid = request.doctorUuid,
+                        clinicName = request.clinicName,
+                        doctorName = request.doctorName,
+                        doctorSchedule = request.doctorSchedule,
+                        doctorPhone = request.doctorPhone,
+                        visitedAt = request.visitedAt,
+                        reason = request.reason,
+                        diagnosis = request.diagnosis,
+                        prescriptionSummary = request.prescriptionSummary,
+                        weightGramsAtVisit = request.weightGramsAtVisit,
+                        tempCelsiusAtVisit = request.tempCelsiusAtVisit,
+                        costAmount = request.costAmount,
+                        attachmentPaths = allAttachments,
+                        reminderLeadDaysCsv = request.reminderLeadDaysCsv,
+                        note = request.note,
+                        createdAt = request.existingVisit?.createdAt ?: 0L,
+                        updatedAt = 0L
+                    )
                 )
-            )
-            onSaved(saved)
+                removedAttachments.forEach { photoStorage.deleteVisitAttachment(it) }
+                if (request.syncVitalsToMedcard) {
+                    val now = System.currentTimeMillis()
+                    request.weightGramsAtVisit?.let { grams ->
+                        vitalsRepository.saveWeight(
+                            com.petpulse.tracker.core.model.WeightRecord(
+                                uuid = UUID.randomUUID().toString(),
+                                petUuid = request.petUuid,
+                                weightGrams = grams,
+                                recordedAt = request.visitedAt,
+                                note = "Из визита: ${request.reason}",
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        )
+                    }
+                    request.tempCelsiusAtVisit?.let { temp ->
+                        vitalsRepository.saveTemperature(
+                            com.petpulse.tracker.core.model.TemperatureRecord(
+                                uuid = UUID.randomUUID().toString(),
+                                petUuid = request.petUuid,
+                                tempCelsius = temp,
+                                recordedAt = request.visitedAt,
+                                note = "Из визита: ${request.reason}",
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                        )
+                    }
+                }
+                rescheduler.rescheduleAll()
+                if (failedAttachments > 0) {
+                    onWarning?.invoke("Не удалось сохранить вложений: $failedAttachments")
+                }
+                onSaved(saved)
+            } finally {
+                isSavingVisit = false
+            }
         }
     }
 
     fun deleteVisit(uuid: String, onDone: () -> Unit) {
         viewModelScope.launch {
             clinicRepository.softDeleteVisit(uuid)
+            rescheduler.rescheduleAll()
             onDone()
         }
     }
@@ -307,6 +370,7 @@ class ClinicsViewModel @Inject constructor(
     fun restoreVisit(uuid: String) {
         viewModelScope.launch {
             clinicRepository.restoreVisit(uuid)
+            rescheduler.rescheduleAll()
         }
     }
 

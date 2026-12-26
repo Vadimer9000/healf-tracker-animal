@@ -156,6 +156,7 @@ import java.util.Locale
 fun AiChatScreen(
     onBack: () -> Unit,
     activePetUuid: String? = null,
+    initialThreadUuid: String? = null,
     viewModel: AiChatViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -163,6 +164,12 @@ fun AiChatScreen(
     val haptics = currentAppHaptics()
     var editingTarget by remember {
         mutableStateOf<Triple<AiChatMessage, ProposedChatActionDto, AiChatVerificationDto?>?>(null)
+    }
+
+    LaunchedEffect(initialThreadUuid) {
+        if (!initialThreadUuid.isNullOrBlank()) {
+            viewModel.openThread(initialThreadUuid)
+        }
     }
 
     BackHandler {
@@ -738,7 +745,6 @@ private fun DialogConversationView(
     ) { granted ->
         if (granted) {
             haptics.confirm()
-            onStartRecording(true)
         }
     }
 
@@ -1300,9 +1306,13 @@ private fun ChatMessageBubble(
     val verification = remember(message.verificationJson) { AiChatViewModel.decodeVerification(message.verificationJson) }
     var showInlineCorrection by remember(message.uuid) { mutableStateOf(false) }
     var inlineCorrectionText by remember(message.uuid) { mutableStateOf("") }
+    var showDeleteConfirmForActions by remember(message.uuid) { mutableStateOf<List<ProposedChatActionDto>?>(null) }
     val selectedMap = remember(message.uuid, actions.size) {
         mutableStateMapOf<String, Boolean>().apply {
-            actions.forEach { put(it.actionId, it.actionId !in appliedIds) }
+            actions.forEach {
+                val preselect = it.actionId !in appliedIds && !it.operation.equals("DELETE", ignoreCase = true)
+                put(it.actionId, preselect)
+            }
         }
     }
 
@@ -1377,7 +1387,7 @@ private fun ChatMessageBubble(
                             PlaybackEqualizerBars(color = colors.primary)
                         }
                         Text(
-                            text = formatDurationMmSs(message.audioDurationMs ?: playbackState.durationMs.toLong()),
+                            text = formatDurationMmSs(message.audioDurationMs ?: if (isCurrent) playbackState.durationMs.toLong() else 0L),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -1651,10 +1661,53 @@ private fun ChatMessageBubble(
 
                         val toApply = actions.filter { it.actionId !in appliedIds && selectedMap[it.actionId] == true }
                         if (toApply.isNotEmpty()) {
+                            val hasDelete = toApply.any { it.operation.equals("DELETE", ignoreCase = true) }
                             GlassPrimaryButton(
-                                text = if (isApplying) "Применяю..." else "Применить выбранное (${toApply.size})",
+                                text = if (isApplying) {
+                                    "Применяю..."
+                                } else if (hasDelete) {
+                                    "Применить с удалением (${toApply.size})"
+                                } else {
+                                    "Применить выбранное (${toApply.size})"
+                                },
                                 enabled = !isApplying,
-                                onClick = { onApplyActions(toApply) }
+                                onClick = {
+                                    if (hasDelete) {
+                                        showDeleteConfirmForActions = toApply
+                                    } else {
+                                        onApplyActions(toApply)
+                                    }
+                                }
+                            )
+                        }
+                        val pendingDeleteApply = showDeleteConfirmForActions
+                        if (pendingDeleteApply != null) {
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { showDeleteConfirmForActions = null },
+                                title = { Text("Подтвердить удаление?") },
+                                text = {
+                                    val deleteTitles = pendingDeleteApply
+                                        .filter { it.operation.equals("DELETE", ignoreCase = true) }
+                                        .joinToString("\n• ", prefix = "• ") { it.title }
+                                    Text("Будут удалены записи:\n$deleteTitles\n\nДействие можно будет откатить в «Истории изменений».")
+                                },
+                                confirmButton = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            showDeleteConfirmForActions = null
+                                            onApplyActions(pendingDeleteApply)
+                                        }
+                                    ) {
+                                        Text("Удалить", color = colors.terracotta)
+                                    }
+                                },
+                                dismissButton = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { showDeleteConfirmForActions = null }
+                                    ) {
+                                        Text("Отмена")
+                                    }
+                                }
                             )
                         }
 
@@ -1720,6 +1773,15 @@ private fun ChatMessageBubble(
                             }
                         }
                     }
+                }
+
+                if (!isUser && !message.disclaimer.isNullOrBlank()) {
+                    Text(
+                        text = message.disclaimer,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary.copy(alpha = 0.85f),
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                 }
             }
         }

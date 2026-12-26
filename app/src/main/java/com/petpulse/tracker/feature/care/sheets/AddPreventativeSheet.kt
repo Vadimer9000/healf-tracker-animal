@@ -76,6 +76,8 @@ data class PreventativeSaveRequest(
     val administeredAtMillis: Long,
     val nextDueDateEpochDay: Long?,
     val autoDewormingDaysBefore: Int?,
+    val reminderLeadDaysCsv: String? = null,
+    val clinicBookingEnabled: Boolean = true,
     val stickerPhotoUri: Uri?,
     val note: String?,
     val editingUuid: String? = null,
@@ -146,6 +148,17 @@ fun AddPreventativeSheet(
     }
     var dewormingDaysBefore by remember(visible, sessionKey) {
         mutableIntStateOf(editingRecord?.autoDewormingDaysBefore ?: 14)
+    }
+    var clinicBookingEnabled by remember(visible, sessionKey) {
+        mutableStateOf(editingRecord?.clinicBookingEnabled ?: true)
+    }
+    var useCustomReminder by remember(visible, sessionKey) {
+        mutableStateOf(editingRecord?.reminderLeadDaysCsv != null)
+    }
+    var customLeadDays by remember(visible, sessionKey) {
+        mutableStateOf(
+            com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.parse(editingRecord?.reminderLeadDaysCsv).toSet()
+        )
     }
     var stickerUri by remember(visible, sessionKey) { mutableStateOf<Uri?>(null) }
     var existingStickerPath by remember(visible, sessionKey) { mutableStateOf(initialExistingStickerPath) }
@@ -330,8 +343,14 @@ fun AddPreventativeSheet(
 
                     if (type == PreventativeType.VACCINATION && hasNextDue) {
                         GlassSwitchRow(
+                            title = "Напоминать записаться в клинику",
+                            subtitle = "Отдельное уведомление перед прививкой",
+                            checked = clinicBookingEnabled,
+                            onCheckedChange = { clinicBookingEnabled = it }
+                        )
+                        GlassSwitchRow(
                             title = "Авто-напоминание о глистогонке",
-                            subtitle = "За ${CareFormatting.durationDays(dewormingDaysBefore.toLong())}, клиника за 7\u00A0дн.",
+                            subtitle = "За ${CareFormatting.durationDays(dewormingDaysBefore.toLong())}",
                             checked = autoDeworming,
                             onCheckedChange = { autoDeworming = it }
                         )
@@ -346,6 +365,43 @@ fun AddPreventativeSheet(
                                             dewormingDaysBefore = days
                                         },
                                         modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasNextDue) {
+                        GlassSwitchRow(
+                            title = "Свои сроки напоминания",
+                            subtitle = if (useCustomReminder) {
+                                com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.labelRu(customLeadDays)
+                            } else {
+                                "Используется шаблон из Настроек"
+                            },
+                            checked = useCustomReminder,
+                            onCheckedChange = {
+                                haptics.tick()
+                                useCustomReminder = it
+                                if (it && customLeadDays.isEmpty()) {
+                                    customLeadDays = if (type == PreventativeType.VACCINATION) setOf(14, 7, 1) else setOf(3, 1)
+                                }
+                            }
+                        )
+                        if (useCustomReminder) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(30, 14, 7, 3, 1, 0).forEach { d ->
+                                    val selected = d in customLeadDays
+                                    SelectablePillChip(
+                                        label = if (d == 0) "В день" else "за $d дн.",
+                                        selected = selected,
+                                        onClick = {
+                                            haptics.tick()
+                                            customLeadDays = if (selected) customLeadDays - d else customLeadDays + d
+                                        }
                                     )
                                 }
                             }
@@ -449,6 +505,15 @@ fun AddPreventativeSheet(
                                 .toEpochMilli()
                             val resolvedBrand = brandOrVaccine.trim().takeIf { it.isNotEmpty() }
                             val resolvedTitle = title.trim().ifBlank { resolvedBrand ?: type.labelRu }
+                            val safeNextDue = if (hasNextDue) {
+                                if (nextDueDate.isBefore(administeredDate)) administeredDate else nextDueDate
+                            } else null
+                            val resolvedLeadCsv = if (hasNextDue && useCustomReminder) {
+                                if (customLeadDays.isEmpty()) com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.DISABLED_TOKEN
+                                else com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.format(customLeadDays)
+                            } else {
+                                null
+                            }
                             onSave(
                                 PreventativeSaveRequest(
                                     type = type,
@@ -457,12 +522,14 @@ fun AddPreventativeSheet(
                                     batchNumber = batchNumber.trim().takeIf { it.isNotEmpty() },
                                     isRabies = type == PreventativeType.VACCINATION && isRabies,
                                     administeredAtMillis = administeredMillis,
-                                    nextDueDateEpochDay = if (hasNextDue) nextDueDate.toEpochDay() else null,
-                                    autoDewormingDaysBefore = if (type == PreventativeType.VACCINATION && hasNextDue && autoDeworming) {
+                                    nextDueDateEpochDay = safeNextDue?.toEpochDay(),
+                                    autoDewormingDaysBefore = if (type == PreventativeType.VACCINATION && safeNextDue != null && autoDeworming) {
                                         dewormingDaysBefore
                                     } else {
                                         null
                                     },
+                                    reminderLeadDaysCsv = resolvedLeadCsv,
+                                    clinicBookingEnabled = clinicBookingEnabled,
                                     stickerPhotoUri = stickerUri,
                                     note = note.trim().takeIf { it.isNotEmpty() },
                                     editingUuid = editingRecord?.uuid,
@@ -510,6 +577,11 @@ private fun defaultNextDueForType(type: PreventativeType, base: LocalDate): Loca
     PreventativeType.VACCINATION -> base.plusYears(1)
     PreventativeType.DEWORMING -> base.plusMonths(3)
     PreventativeType.FLEA_TICK -> base.plusMonths(1)
+    PreventativeType.GROOMING_BATH -> base.plusMonths(1)
+    PreventativeType.EAR_CLEANING -> base.plusWeeks(2)
+    PreventativeType.TEETH_CLEANING -> base.plusWeeks(1)
+    PreventativeType.ANAL_GLANDS -> base.plusMonths(3)
+    PreventativeType.CHECKUP -> base.plusMonths(6)
     PreventativeType.CLAWS_BEAK_TEETH -> base.plusWeeks(3)
     PreventativeType.CAGE_CLEANING -> base.plusDays(4)
     PreventativeType.VITAMIN_C -> base.plusDays(1)

@@ -16,6 +16,7 @@ import androidx.work.WorkManager
 import com.petpulse.tracker.MainActivity
 import com.petpulse.tracker.R
 import com.petpulse.tracker.core.database.CareDao
+import com.petpulse.tracker.core.database.ClinicDao
 import com.petpulse.tracker.core.database.PetDao
 import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.toDomain
@@ -23,14 +24,22 @@ import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
 import com.petpulse.tracker.core.domain.care.FoodStockEstimator
 import com.petpulse.tracker.core.domain.care.TodayTaskGenerator
 import com.petpulse.tracker.core.domain.care.VaccinationReminderPlanner
+import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.ReminderPriority
+import com.petpulse.tracker.core.model.TaskSourceType
+import com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec
+import com.petpulse.tracker.core.preferences.UserPreferences
+import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -40,7 +49,9 @@ import javax.inject.Singleton
 class ReminderScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
     private val petDao: PetDao,
-    private val careDao: CareDao
+    private val careDao: CareDao,
+    private val clinicDao: ClinicDao,
+    private val preferencesRepository: UserPreferencesRepository
 ) : ReminderRescheduler {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,7 +69,6 @@ class ReminderScheduler @Inject constructor(
         NotificationChannels.ensureCreated(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
-        // Cancel previously scheduled alarms cleanly
         val previousCodes = prefs.getStringSet(KEY_SCHEDULED_CODES, emptySet()).orEmpty()
         previousCodes.forEach { raw ->
             raw.toIntOrNull()?.let { code ->
@@ -76,6 +86,7 @@ class ReminderScheduler @Inject constructor(
             }
         }
 
+        val userPrefs = runCatching { preferencesRepository.current() }.getOrDefault(UserPreferences())
         val nowMillis = System.currentTimeMillis()
         val horizonMillis = nowMillis + HORIZON_MILLIS
         val zoneId = ZoneId.systemDefault()
@@ -91,6 +102,7 @@ class ReminderScheduler @Inject constructor(
         val foodProfiles = careDao.getCurrentFoodProfiles().map { it.toDomain() }
         val foodTransitions = careDao.getActiveFoodTransitions().map { it.toDomain() }
         val logs = careDao.getTaskActionLogsSince(nowMillis - 3L * DAY_MILLIS).map { it.toDomain() }
+        val visits = clinicDao.getAllVisitsIncludingDeleted().map { it.toDomain() }.filter { !it.isDeleted }
 
         val upcoming = TodayTaskGenerator.generateUpcomingTasks(
             fromMillis = nowMillis,
@@ -101,8 +113,18 @@ class ReminderScheduler @Inject constructor(
             preventatives = preventatives,
             foodProfiles = foodProfiles,
             foodTransitions = foodTransitions,
-            actionLogs = logs
-        )
+            actionLogs = logs,
+            vetVisits = visits
+        ).filter { task ->
+            when (task.sourceType) {
+                TaskSourceType.MEDICATION -> userPrefs.notifyMedicationsEnabled
+                TaskSourceType.FOOD_FEEDING, TaskSourceType.FOOD_TRANSITION -> userPrefs.notifyFeedingsEnabled
+                TaskSourceType.VACCINATION, TaskSourceType.CLINIC_BOOKING_AUTO -> userPrefs.notifyVaccinationsEnabled
+                TaskSourceType.DEWORMING_AUTO -> userPrefs.notifyDewormingEnabled
+                TaskSourceType.PREVENTATIVE -> userPrefs.notifyCareEventsEnabled
+                TaskSourceType.VET_VISIT -> userPrefs.notifyVetVisitsEnabled
+            }
+        }
 
         val scheduledCodes = HashSet<String>()
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -148,7 +170,6 @@ class ReminderScheduler @Inject constructor(
                     )
                 }
             }.onFailure {
-                // Safe fallback if exact alarm permission was revoked mid-flight
                 runCatching {
                     alarmManager.setAndAllowWhileIdle(
                         AlarmManager.RTC_WAKEUP,
@@ -167,76 +188,187 @@ class ReminderScheduler @Inject constructor(
         if (!canPostNotifications(context)) return
         NotificationChannels.ensureCreated(context)
 
-        val todayEpochDay = LocalDate.now().toEpochDay()
+        val userPrefs = runCatching { preferencesRepository.current() }.getOrDefault(UserPreferences())
+        val nowMinutes = LocalTime.now().let { it.hour * 60 + it.minute }
+        // Wait until user's configured morning advance-notification time (never blast at 03:00!)
+        if (nowMinutes < userPrefs.advanceNotifyTimeMinutes) return
+        if (userPrefs.quietHoursEnabled && ReminderAlarmReceiver.isMinuteInQuietWindow(
+                nowMinutes = nowMinutes,
+                startMinutes = userPrefs.quietHoursStartMinutes,
+                endMinutes = userPrefs.quietHoursEndMinutes
+            )
+        ) {
+            return
+        }
+
+        val zoneId = ZoneId.systemDefault()
+        val todayEpochDay = LocalDate.now(zoneId).toEpochDay()
         val pets = petDao.observeActivePets().first().map { it.toDomain() }
         val petsById = pets.associateBy { it.uuid }
         if (petsById.isEmpty()) return
 
         val manager = NotificationManagerCompat.from(context)
 
-        // 1. Low food stock (only effective active food per pet — paused main food is ignored)
-        val foodProfiles = careDao.getCurrentFoodProfiles().map { it.toDomain() }
-        foodProfiles.groupBy { it.petUuid }.forEach { (petUuid, petFoods) ->
-            val pet = petsById[petUuid] ?: return@forEach
-            val profile = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay).effectiveFood
-                ?: return@forEach
-            val estimate = FoodStockEstimator.estimate(profile) ?: return@forEach
-            if (estimate.daysLeft <= 5 && estimate.isLowStock) {
-                val dedupKey = "adv_food_${profile.uuid}_$todayEpochDay"
-                if (prefs.getBoolean(dedupKey, false)) return@forEach
-                val notifText = "${pet.name}: корма «${profile.brandName}» осталось примерно на ${estimate.daysLeft} дн."
-                postSimpleAdvanceNotification(
-                    manager = manager,
-                    notificationId = dedupKey.hashCode(),
-                    title = "Заканчивается корм",
-                    body = notifText
-                )
-                prefs.edit().putBoolean(dedupKey, true).apply()
+        // 1. Low food stock
+        if (userPrefs.notifyLowFoodEnabled) {
+            val threshold = userPrefs.lowFoodDaysThreshold.coerceIn(1, 30)
+            val foodProfiles = careDao.getCurrentFoodProfiles().map { it.toDomain() }
+            foodProfiles.groupBy { it.petUuid }.forEach { (petUuid, petFoods) ->
+                val pet = petsById[petUuid] ?: return@forEach
+                val profile = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay).effectiveFood
+                    ?: return@forEach
+                val estimate = FoodStockEstimator.estimate(profile) ?: return@forEach
+                if (estimate.daysLeft <= threshold) {
+                    val dedupKey = "adv_food_${profile.uuid}_$todayEpochDay"
+                    if (!prefs.getBoolean(dedupKey, false)) {
+                        postAdvanceNotification(
+                            manager = manager,
+                            notificationId = dedupKey.hashCode(),
+                            title = "Заканчивается корм",
+                            body = "${pet.name}: «${profile.brandName}» хватит примерно на ${estimate.daysLeft} дн.",
+                            route = NotificationDeepLink.ROUTE_CARE,
+                            petUuid = pet.uuid
+                        )
+                        prefs.edit().putBoolean(dedupKey, true).apply()
+                    }
+                }
             }
         }
 
-        // 2. Auto-deworming & clinic booking dates for vaccinations
-        val preventatives = careDao.getAllPreventatives().map { it.toDomain() }
+        // 2. Preventatives: vaccinations, auto-deworming, clinic booking, deworming, flea/tick, grooming/care
+        val preventatives = careDao.getAllPreventatives().map { it.toDomain() }.filter { !it.isDeleted }
         preventatives.forEach { record ->
             val pet = petsById[record.petUuid] ?: return@forEach
-            val plan = VaccinationReminderPlanner.plan(record) ?: return@forEach
+            val dueDay = record.nextDueDateEpochDay ?: return@forEach
+            if (dueDay < todayEpochDay) return@forEach
+            val daysUntil = (dueDay - todayEpochDay).toInt()
 
-            if (plan.dewormingEpochDay == todayEpochDay) {
-                val dedupKey = "adv_dew_${record.uuid}_$todayEpochDay"
-                if (!prefs.getBoolean(dedupKey, false)) {
-                    postSimpleAdvanceNotification(
-                        manager = manager,
-                        notificationId = dedupKey.hashCode(),
-                        title = "Пора дать глистогонное",
-                        body = "${pet.name}: подготовка к прививке «${record.title}»"
-                    )
-                    prefs.edit().putBoolean(dedupKey, true).apply()
+            if (record.type == PreventativeType.VACCINATION) {
+                val plan = VaccinationReminderPlanner.plan(
+                    record = record,
+                    globalClinicBookingEnabled = userPrefs.vaccinationClinicBookingEnabled,
+                    globalClinicBookingDaysBefore = userPrefs.vaccinationClinicBookingDays
+                )
+                val dewDay = plan?.dewormingEpochDay
+                if (userPrefs.notifyDewormingEnabled && dewDay != null && todayEpochDay >= dewDay && daysUntil >= 1) {
+                    val dedupKey = "adv_dew_${record.uuid}_${dueDay}"
+                    if (!prefs.getBoolean(dedupKey, false)) {
+                        postAdvanceNotification(
+                            manager = manager,
+                            notificationId = dedupKey.hashCode(),
+                            title = "Пора дать глистогонное",
+                            body = "${pet.name}: подготовка к прививке «${record.title}» (прививка через $daysUntil дн.)",
+                            route = NotificationDeepLink.ROUTE_CALENDAR,
+                            petUuid = pet.uuid
+                        )
+                        prefs.edit().putBoolean(dedupKey, true).apply()
+                    }
+                }
+                val bookDay = plan?.clinicBookingEpochDay
+                if (userPrefs.notifyVaccinationsEnabled && bookDay != null && todayEpochDay >= bookDay && daysUntil >= 1) {
+                    val dedupKey = "adv_clinic_${record.uuid}_${dueDay}"
+                    if (!prefs.getBoolean(dedupKey, false)) {
+                        postAdvanceNotification(
+                            manager = manager,
+                            notificationId = dedupKey.hashCode(),
+                            title = "Запишитесь в клинику",
+                            body = "${pet.name}: прививка «${record.title}» через $daysUntil дн.",
+                            route = NotificationDeepLink.ROUTE_CALENDAR,
+                            petUuid = pet.uuid
+                        )
+                        prefs.edit().putBoolean(dedupKey, true).apply()
+                    }
                 }
             }
 
-            if (plan.clinicBookingEpochDay == todayEpochDay) {
-                val dedupKey = "adv_clinic_${record.uuid}_$todayEpochDay"
-                if (!prefs.getBoolean(dedupKey, false)) {
-                    postSimpleAdvanceNotification(
-                        manager = manager,
-                        notificationId = dedupKey.hashCode(),
-                        title = "Запишитесь в клинику",
-                        body = "${pet.name}: прививка «${record.title}» через 7 дней"
-                    )
-                    prefs.edit().putBoolean(dedupKey, true).apply()
+            val (globalEnabled, globalCsv) = leadPolicyForPreventative(record, userPrefs)
+            val isExplicitlyDisabled = record.reminderLeadDaysCsv?.equals(ReminderLeadDaysCodec.DISABLED_TOKEN, ignoreCase = true) == true
+            if (!isExplicitlyDisabled && (record.reminderLeadDaysCsv != null || globalEnabled)) {
+                val leads = ReminderLeadDaysCodec.parse(record.reminderLeadDaysCsv ?: globalCsv)
+                // Fire the tightest matching lead window once (catch-up safe across missed worker runs)
+                val matchingLead = leads.filter { daysUntil <= it }.minOrNull()
+                if (matchingLead != null) {
+                    val dedupKey = "adv_prev_${record.uuid}_${dueDay}_lead_$matchingLead"
+                    if (!prefs.getBoolean(dedupKey, false)) {
+                        val whenText = if (daysUntil == 0) "сегодня" else "через $daysUntil дн."
+                        postAdvanceNotification(
+                            manager = manager,
+                            notificationId = dedupKey.hashCode(),
+                            title = "${record.type.labelRu}: $whenText",
+                            body = "${pet.name}: ${record.title.ifBlank { record.type.labelRu }}",
+                            route = NotificationDeepLink.ROUTE_CALENDAR,
+                            petUuid = pet.uuid
+                        )
+                        prefs.edit().putBoolean(dedupKey, true).apply()
+                    }
+                }
+            }
+        }
+
+        // 3. Scheduled future vet visits
+        val visits = clinicDao.getAllVisitsIncludingDeleted().map { it.toDomain() }.filter { !it.isDeleted }
+        visits.forEach { visit ->
+            val pet = petsById[visit.petUuid] ?: return@forEach
+            val visitDate = Instant.ofEpochMilli(visit.visitedAt).atZone(zoneId).toLocalDate()
+            val visitEpochDay = visitDate.toEpochDay()
+            if (visitEpochDay < todayEpochDay) return@forEach
+            val daysUntil = (visitEpochDay - todayEpochDay).toInt()
+            val isExplicitlyDisabled = visit.reminderLeadDaysCsv?.equals(ReminderLeadDaysCodec.DISABLED_TOKEN, ignoreCase = true) == true
+            if (!isExplicitlyDisabled && (visit.reminderLeadDaysCsv != null || userPrefs.notifyVetVisitsEnabled)) {
+                val leads = ReminderLeadDaysCodec.parse(visit.reminderLeadDaysCsv ?: userPrefs.vetVisitLeadDaysCsv)
+                val matchingLead = leads.filter { daysUntil <= it }.minOrNull()
+                if (matchingLead != null) {
+                    val dedupKey = "adv_visit_${visit.uuid}_${visitEpochDay}_lead_$matchingLead"
+                    if (!prefs.getBoolean(dedupKey, false)) {
+                        val whenText = if (daysUntil == 0) "сегодня" else "через $daysUntil дн."
+                        val place = visit.clinicName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                        postAdvanceNotification(
+                            manager = manager,
+                            notificationId = dedupKey.hashCode(),
+                            title = "Визит в клинику: $whenText",
+                            body = "${pet.name}: ${visit.reason}$place",
+                            route = NotificationDeepLink.ROUTE_CALENDAR,
+                            petUuid = pet.uuid
+                        )
+                        prefs.edit().putBoolean(dedupKey, true).apply()
+                    }
                 }
             }
         }
     }
 
-    private fun postSimpleAdvanceNotification(
+    private fun leadPolicyForPreventative(
+        record: PreventativeRecord,
+        prefs: UserPreferences
+    ): Pair<Boolean, String> = when (record.type) {
+        PreventativeType.VACCINATION -> prefs.notifyVaccinationsEnabled to prefs.vaccinationLeadDaysCsv
+        PreventativeType.DEWORMING -> prefs.notifyDewormingEnabled to prefs.dewormingLeadDaysCsv
+        PreventativeType.FLEA_TICK -> prefs.notifyFleaTickEnabled to prefs.fleaTickLeadDaysCsv
+        PreventativeType.GROOMING_BATH,
+        PreventativeType.EAR_CLEANING,
+        PreventativeType.TEETH_CLEANING,
+        PreventativeType.ANAL_GLANDS,
+        PreventativeType.CHECKUP,
+        PreventativeType.CLAWS_BEAK_TEETH,
+        PreventativeType.CAGE_CLEANING,
+        PreventativeType.VITAMIN_C,
+        PreventativeType.OTHER -> prefs.notifyCareEventsEnabled to prefs.careEventsLeadDaysCsv
+    }
+
+    private fun postAdvanceNotification(
         manager: NotificationManagerCompat,
         notificationId: Int,
         title: String,
-        body: String
+        body: String,
+        route: String,
+        petUuid: String?
     ) {
         val tapIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(NotificationDeepLink.EXTRA_OPEN_ROUTE, route)
+            if (!petUuid.isNullOrBlank()) {
+                putExtra(NotificationDeepLink.EXTRA_PET_UUID, petUuid)
+            }
         }
         val tapPending = PendingIntent.getActivity(
             context,
@@ -246,9 +378,10 @@ class ReminderScheduler @Inject constructor(
         )
 
         val notification = NotificationCompat.Builder(context, NotificationChannels.CHANNEL_ADVANCE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_petpulse)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(tapPending)
@@ -289,12 +422,12 @@ class ReminderScheduler @Inject constructor(
         fun schedulePeriodicWork(context: Context) {
             runCatching {
                 val request = PeriodicWorkRequestBuilder<RescheduleRemindersWorker>(
-                    12,
+                    6,
                     TimeUnit.HOURS
                 ).build()
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                     PERIODIC_WORK_NAME,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     request
                 )
             }

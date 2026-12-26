@@ -17,6 +17,7 @@ import com.petpulse.tracker.core.network.api.HouseholdInviteResponse
 import com.petpulse.tracker.core.network.api.HouseholdSummaryDto
 import com.petpulse.tracker.core.network.api.PetPulseApiClient
 import com.petpulse.tracker.core.network.api.ServerUrlNormalizer
+import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.core.sync.BackgroundSyncWorker
 import com.petpulse.tracker.core.sync.SyncEngine
 import com.petpulse.tracker.core.sync.SyncOutcome
@@ -60,7 +61,8 @@ class AccountViewModel @Inject constructor(
     private val apiClient: PetPulseApiClient,
     private val syncEngine: SyncEngine,
     private val syncAndAiDao: SyncAndAiDao,
-    private val photoStorage: PetPhotoStorage
+    private val photoStorage: PetPhotoStorage,
+    private val preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
     private val healthStatus = MutableStateFlow<HealthCheckStatus>(HealthCheckStatus.Idle)
@@ -335,11 +337,15 @@ class AccountViewModel @Inject constructor(
         onDone: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         if (newEmail.isBlank() || !newEmail.contains("@")) {
-            errorMessage.value = "Введите корректный новый email"
+            val msg = "Введите корректный новый email"
+            errorMessage.value = msg
+            onDone(false, msg)
             return
         }
         if (currentPassword.isBlank()) {
-            errorMessage.value = "Введите текущий пароль для подтверждения"
+            val msg = "Введите текущий пароль для подтверждения"
+            errorMessage.value = msg
+            onDone(false, msg)
             return
         }
         viewModelScope.launch {
@@ -367,15 +373,21 @@ class AccountViewModel @Inject constructor(
         onDone: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         if (currentPassword.isBlank()) {
-            errorMessage.value = "Введите текущий пароль"
+            val msg = "Введите текущий пароль"
+            errorMessage.value = msg
+            onDone(false, msg)
             return
         }
         if (newPassword.length < 8) {
-            errorMessage.value = "Новый пароль должен содержать минимум 8 символов"
+            val msg = "Новый пароль должен содержать минимум 8 символов"
+            errorMessage.value = msg
+            onDone(false, msg)
             return
         }
         if (newPassword != confirmPassword) {
-            errorMessage.value = "Новые пароли не совпадают"
+            val msg = "Новые пароли не совпадают"
+            errorMessage.value = msg
+            onDone(false, msg)
             return
         }
         viewModelScope.launch {
@@ -402,6 +414,7 @@ class AccountViewModel @Inject constructor(
             when (val res = apiClient.logoutAll()) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
+                    syncAndAiDao.clearFileMappings()
                     deleteLocalAvatarFile()
                     household.value = null
                     activeInvite.value = null
@@ -475,7 +488,9 @@ class AccountViewModel @Inject constructor(
 
     fun deleteAccount(password: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
         if (password.isBlank()) {
-            errorMessage.value = "Введите пароль для подтверждения удаления"
+            val msg = "Введите пароль для подтверждения удаления"
+            errorMessage.value = msg
+            onDone(false, msg)
             return
         }
         viewModelScope.launch {
@@ -484,6 +499,7 @@ class AccountViewModel @Inject constructor(
             when (val res = apiClient.deleteAccount(password)) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
+                    syncAndAiDao.clearFileMappings()
                     deleteLocalAvatarFile()
                     household.value = null
                     activeInvite.value = null
@@ -577,6 +593,7 @@ class AccountViewModel @Inject constructor(
             clearMessages()
             BackgroundSyncWorker.cancelPeriodicSync(context)
             apiClient.logout()
+            syncAndAiDao.clearFileMappings()
             deleteLocalAvatarFile()
             household.value = null
             activeInvite.value = null
@@ -587,13 +604,15 @@ class AccountViewModel @Inject constructor(
     }
 
     fun syncNow(onDone: (String) -> Unit = {}) {
+        if (isSyncing.value) return
         viewModelScope.launch {
             isSyncing.value = true
             clearMessages()
             when (val outcome = syncEngine.syncNow()) {
                 is SyncOutcome.Success -> {
-                    val msg = "Синхронизация завершена (↑${outcome.pushedCount} ↓${outcome.pulledCount})"
-                    infoMessage.value = msg
+                    val base = "Синхронизация завершена (↑${outcome.pushedCount} ↓${outcome.pulledCount})"
+                    val msg = if (outcome.warningMessage != null) "$base · ${outcome.warningMessage}" else base
+                    if (outcome.warningMessage != null) errorMessage.value = msg else infoMessage.value = msg
                     onDone(msg)
                 }
                 is SyncOutcome.Skipped -> {
@@ -722,9 +741,12 @@ class AccountViewModel @Inject constructor(
         }
     }
 
-    private fun syncPeriodicWorkerState(isPremium: Boolean) {
-        if (isPremium) {
-            BackgroundSyncWorker.schedulePeriodicSync(context)
+    private suspend fun syncPeriodicWorkerState(isPremium: Boolean) {
+        val prefs = runCatching { preferencesRepository.current() }.getOrNull()
+        val autoSyncEnabled = prefs?.autoSyncEnabled ?: true
+        val wifiOnly = prefs?.autoSyncWifiOnly ?: false
+        if (isPremium && autoSyncEnabled) {
+            BackgroundSyncWorker.schedulePeriodicSync(context, wifiOnly = wifiOnly)
         } else {
             BackgroundSyncWorker.cancelPeriodicSync(context)
         }

@@ -1030,7 +1030,8 @@ fun AddEditPetSheet(
                                     label = "Мин",
                                     value = customTempMin,
                                     onDecrement = {
-                                        customTempMin = ((customTempMin - 0.1f) * 10f).roundToInt() / 10f
+                                        val next = (((customTempMin - 0.1f) * 10f).roundToInt() / 10f).coerceAtLeast(30f)
+                                        customTempMin = next
                                         haptics.tick()
                                     },
                                     onIncrement = {
@@ -1053,7 +1054,8 @@ fun AddEditPetSheet(
                                         }
                                     },
                                     onIncrement = {
-                                        customTempMax = ((customTempMax + 0.1f) * 10f).roundToInt() / 10f
+                                        val next = (((customTempMax + 0.1f) * 10f).roundToInt() / 10f).coerceAtMost(45f)
+                                        customTempMax = next
                                         haptics.tick()
                                     },
                                     modifier = Modifier.weight(1f)

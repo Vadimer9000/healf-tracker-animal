@@ -60,13 +60,12 @@ import com.petpulse.tracker.core.designsystem.GlassSurface
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
-import com.petpulse.tracker.core.preferences.HandednessMode
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Edge-Back Safe swipeable task card (minimum 16.dp horizontal padding).
- * Mirrors primary complete / secondary actions directions according to [handednessMode].
+ * Right swipe completes; left swipe reveals quick actions (Snooze / Skip).
  * Long press expands a compact one-hand quick action bar directly under the card.
  */
 @Composable
@@ -75,7 +74,6 @@ fun AmbidextrousSwipeCard(
     subtitle: String,
     timeBadge: String,
     completed: Boolean,
-    handednessMode: HandednessMode,
     onComplete: () -> Unit,
     onSnoozeOneHour: () -> Unit,
     onSkip: () -> Unit,
@@ -96,7 +94,7 @@ fun AmbidextrousSwipeCard(
     val panelWidthDp = 168f
     val maxDragPx = with(density) { (panelWidthDp + 24f).dp.toPx() }
     val revealedOffsetPx = with(density) {
-        HandednessLogic.revealedActionsOffsetDp(handednessMode, panelWidthDp).dp.toPx()
+        HandednessLogic.revealedActionsOffsetDp(panelWidthDp).dp.toPx()
     }
 
     var targetOffsetPx by remember { mutableFloatStateOf(0f) }
@@ -105,30 +103,21 @@ fun AmbidextrousSwipeCard(
     var showQuickBar by remember { mutableStateOf(false) }
     var crossedThreshold by remember { mutableStateOf(false) }
 
-    // Reset reveal offset cleanly if user toggles handedness mode
-    LaunchedEffect(handednessMode) {
-        isRevealed = false
-        targetOffsetPx = 0f
-    }
-
     val animatedOffsetPx by animateFloatAsState(
         targetValue = targetOffsetPx,
         animationSpec = if (isDragging) {
             spring(stiffness = Spring.StiffnessHigh)
         } else {
             spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
+                dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
             )
         },
         label = "swipeCardOffset"
     )
 
-    val completeSign = HandednessLogic.completeDirectionSign(handednessMode)
-    val isSwipingToComplete = animatedOffsetPx * completeSign > 4f
-    val orderedActions = remember(handednessMode) {
-        HandednessLogic.orderedQuickActions(handednessMode)
-    }
+    val isSwipingToComplete = animatedOffsetPx > 4f
+    val orderedActions = remember { HandednessLogic.orderedQuickActions() }
     val cardShape = RoundedCornerShape(PetPulseRadii.Card)
 
     Column(
@@ -144,7 +133,7 @@ fun AmbidextrousSwipeCard(
         ) {
             // Background reveal layer
             if (isSwipingToComplete) {
-                val align = if (completeSign > 0) Alignment.CenterStart else Alignment.CenterEnd
+                val align = Alignment.CenterStart
                 val reached = abs(with(density) { animatedOffsetPx.toDp().value }) >= thresholdDp
                 Box(
                     modifier = Modifier
@@ -173,7 +162,7 @@ fun AmbidextrousSwipeCard(
                     }
                 }
             } else if (animatedOffsetPx != 0f || isRevealed) {
-                val align = if (completeSign > 0) Alignment.CenterEnd else Alignment.CenterStart
+                val align = Alignment.CenterEnd
                 Box(
                     modifier = Modifier
                         .matchParentSize()
@@ -235,7 +224,7 @@ fun AmbidextrousSwipeCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .offset { IntOffset(animatedOffsetPx.roundToInt(), 0) }
-                    .pointerInput(handednessMode, completed, revealedOffsetPx) {
+                    .pointerInput(completed, revealedOffsetPx) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var horizontalLocked = false
@@ -251,7 +240,7 @@ fun AmbidextrousSwipeCard(
                                     if (horizontalLocked) {
                                         isDragging = false
                                         val offsetDp = with(density) { targetOffsetPx.toDp().value }
-                                        when (HandednessLogic.resolveSwipeOutcome(offsetDp, handednessMode, thresholdDp)) {
+                                        when (HandednessLogic.resolveSwipeOutcome(offsetDp, thresholdDp)) {
                                             SwipeOutcome.COMPLETE -> {
                                                 haptics.confirm()
                                                 isRevealed = false
@@ -294,7 +283,7 @@ fun AmbidextrousSwipeCard(
                                     val next = (startOffset + totalDx).coerceIn(-maxDragPx, maxDragPx)
                                     targetOffsetPx = next
                                     val dpNow = with(density) { next.toDp().value }
-                                    val outcome = HandednessLogic.resolveSwipeOutcome(dpNow, handednessMode, thresholdDp)
+                                    val outcome = HandednessLogic.resolveSwipeOutcome(dpNow, thresholdDp)
                                     if (outcome != SwipeOutcome.NONE && !crossedThreshold) {
                                         crossedThreshold = true
                                         haptics.tick()

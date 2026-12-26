@@ -1,22 +1,21 @@
 package com.petpulse.tracker.feature.ai
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.database.AiAnalysisRecordEntity
+import com.petpulse.tracker.core.database.AiChatRepository
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.ClinicRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.SyncAndAiDao
 import com.petpulse.tracker.core.database.VitalsRepository
+import com.petpulse.tracker.core.model.AiChangeLogEntry
+import com.petpulse.tracker.core.model.AiChangeOperation
 import com.petpulse.tracker.core.model.EpisodeStatus
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
@@ -33,6 +32,7 @@ import com.petpulse.tracker.core.network.api.ApiResult
 import com.petpulse.tracker.core.network.api.PetContextDto
 import com.petpulse.tracker.core.network.api.PetPulseApiClient
 import com.petpulse.tracker.core.network.api.ProposedMedicationDraftDto
+import com.petpulse.tracker.core.sync.SyncPayloadHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +53,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
-import kotlin.math.max
 
 enum class AiSegment(val labelRu: String) {
     DOCUMENT("Документ"),
@@ -95,6 +94,7 @@ class AiAssistantViewModel @Inject constructor(
     private val careRepository: CareRepository,
     private val clinicRepository: ClinicRepository,
     private val syncAndAiDao: SyncAndAiDao,
+    private val aiChatRepository: AiChatRepository,
     private val photoStorage: PetPhotoStorage,
     private val rescheduler: ReminderRescheduler
 ) : ViewModel() {
@@ -102,6 +102,7 @@ class AiAssistantViewModel @Inject constructor(
     private val segment = MutableStateFlow(AiSegment.DOCUMENT)
     private val attachedFiles = MutableStateFlow<List<AttachedAiFile>>(emptyList())
     private val isLoading = MutableStateFlow(false)
+    private val isApplyingMedications = MutableStateFlow(false)
     private val errorMessage = MutableStateFlow<String?>(null)
     private val isPremiumLocked = MutableStateFlow(false)
     private val documentResult = MutableStateFlow<AnalyzeDocumentResponseDto?>(null)
@@ -162,7 +163,14 @@ class AiAssistantViewModel @Inject constructor(
     )
 
     fun setActivePet(petUuid: String?) {
-        activePetUuid.value = petUuid
+        if (activePetUuid.value != petUuid) {
+            activePetUuid.value = petUuid
+            // Prevent cross-pet safety hazard: never leave Pet A's OCR/anamnesis drafts under Pet B
+            documentResult.value = null
+            anamnesisResult.value = null
+            errorMessage.value = null
+            isPremiumLocked.value = false
+        }
     }
 
     fun selectSegment(newSegment: AiSegment) {
@@ -264,6 +272,7 @@ class AiAssistantViewModel @Inject constructor(
     fun addPdfUri(uri: Uri) = addPdfUris(listOf(uri))
 
     fun analyzeDocuments(pet: Pet) {
+        if (isLoading.value) return
         val files = attachedFiles.value
         if (files.isEmpty()) {
             errorMessage.value = "Прикрепите хотя бы 1 фото или PDF"
@@ -302,6 +311,7 @@ class AiAssistantViewModel @Inject constructor(
     }
 
     fun generateAnamnesis(pet: Pet, ownerQuestion: String?) {
+        if (isLoading.value) return
         viewModelScope.launch {
             isLoading.value = true
             errorMessage.value = null
@@ -340,37 +350,84 @@ class AiAssistantViewModel @Inject constructor(
         selectedDrafts: List<ProposedMedicationDraftDto>,
         onDone: (count: Int) -> Unit
     ) {
-        if (selectedDrafts.isEmpty()) return
+        if (selectedDrafts.isEmpty() || isApplyingMedications.value) return
+        isApplyingMedications.value = true
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val todayEpochDay = LocalDate.now().toEpochDay()
-            val episodeTitle = diagnosisTitle?.takeIf { it.isNotBlank() }
-                ?: "Курс из ИИ-разбора"
-            val episode = careRepository.saveEpisode(
-                TreatmentEpisode(
-                    uuid = UUID.randomUUID().toString(),
-                    petUuid = pet.uuid,
-                    title = episodeTitle,
-                    diagnosisNote = summary.take(500).takeIf { it.isNotBlank() },
-                    status = EpisodeStatus.ACTIVE,
-                    startedAt = now,
-                    createdAt = now,
-                    updatedAt = now
+            try {
+                val now = System.currentTimeMillis()
+                val todayEpochDay = LocalDate.now().toEpochDay()
+                val session = sessionStore.session.first()
+                val authorUserId = session.userId.takeIf { it.isNotBlank() }
+                val authorName = session.displayName.takeIf { it.isNotBlank() }
+                val episodeTitle = diagnosisTitle?.takeIf { it.isNotBlank() }
+                    ?: "Курс из ИИ-разбора"
+                val episode = careRepository.saveEpisode(
+                    TreatmentEpisode(
+                        uuid = UUID.randomUUID().toString(),
+                        petUuid = pet.uuid,
+                        title = episodeTitle,
+                        diagnosisNote = summary.take(500).takeIf { it.isNotBlank() },
+                        status = EpisodeStatus.ACTIVE,
+                        startedAt = now,
+                        createdAt = now,
+                        updatedAt = now
+                    )
                 )
-            )
-            selectedDrafts.forEach { draft ->
-                val schedule = AiDraftMapper.toMedicationSchedule(
-                    draft = draft,
-                    petUuid = pet.uuid,
-                    episodeUuid = episode.uuid,
-                    startDateEpochDay = todayEpochDay,
-                    uuid = UUID.randomUUID().toString(),
-                    nowMillis = now
+                aiChatRepository.saveChangeLog(
+                    AiChangeLogEntry(
+                        uuid = UUID.randomUUID().toString(),
+                        petUuid = pet.uuid,
+                        petName = pet.name,
+                        entityType = SyncPayloadHelper.ENTITY_TREATMENT_EPISODES,
+                        recordUuid = episode.uuid,
+                        operation = AiChangeOperation.CREATE,
+                        title = episode.title,
+                        summary = "Создано из ИИ-разбора документа",
+                        previousPayloadJson = null,
+                        appliedPayloadJson = ApiJson.instance.encodeToString(TreatmentEpisode.serializer(), episode),
+                        authorUserId = authorUserId,
+                        authorName = authorName,
+                        createdAt = now,
+                        updatedAt = now
+                    )
                 )
-                careRepository.saveMedicationSchedule(schedule)
+                selectedDrafts.forEach { draft ->
+                    val schedule = AiDraftMapper.toMedicationSchedule(
+                        draft = draft,
+                        petUuid = pet.uuid,
+                        episodeUuid = episode.uuid,
+                        startDateEpochDay = todayEpochDay,
+                        uuid = UUID.randomUUID().toString(),
+                        nowMillis = now
+                    )
+                    val saved = careRepository.saveMedicationSchedule(schedule)
+                    aiChatRepository.saveChangeLog(
+                        AiChangeLogEntry(
+                            uuid = UUID.randomUUID().toString(),
+                            petUuid = pet.uuid,
+                            petName = pet.name,
+                            entityType = SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES,
+                            recordUuid = saved.uuid,
+                            operation = AiChangeOperation.CREATE,
+                            title = "${saved.medicationName} · ${saved.dosageDisplay}",
+                            summary = "Добавлено из ИИ-разбора документа",
+                            previousPayloadJson = null,
+                            appliedPayloadJson = ApiJson.instance.encodeToString(
+                                com.petpulse.tracker.core.model.MedicationSchedule.serializer(),
+                                saved
+                            ),
+                            authorUserId = authorUserId,
+                            authorName = authorName,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                }
+                rescheduler.rescheduleAll()
+                onDone(selectedDrafts.size)
+            } finally {
+                isApplyingMedications.value = false
             }
-            rescheduler.rescheduleAll()
-            onDone(selectedDrafts.size)
         }
     }
 
@@ -524,62 +581,32 @@ class AiAssistantViewModel @Inject constructor(
         if (!exists()) mkdirs()
     }
 
-    private fun copyAndCompressImage(uri: Uri): AttachedAiFile? = runCatching {
-        val id = UUID.randomUUID().toString().take(8)
-        val target = File(aiCacheDir(), "ai_img_$id.jpg")
-
-        val orientation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { s ->
-                ExifInterface(s).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { s ->
-            BitmapFactory.decodeStream(s, null, bounds)
-        } ?: return@runCatching null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-        var sample = 1
-        val longest = max(bounds.outWidth, bounds.outHeight)
-        while (longest / (sample * 2) >= MAX_IMAGE_PX) sample *= 2
-
-        val raw = context.contentResolver.openInputStream(uri)?.use { s ->
-            BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: return@runCatching null
-
-        val rotated = rotateBitmap(raw, orientation)
-        if (rotated !== raw) raw.recycle()
-
-        val scaled = scaleBitmap(rotated, MAX_IMAGE_PX)
-        if (scaled !== rotated) rotated.recycle()
-
-        try {
-            FileOutputStream(target).use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                out.flush()
-            }
-        } finally {
-            scaled.recycle()
-        }
-
-        AttachedAiFile(
-            id = id,
-            displayName = queryDisplayName(uri) ?: "photo_$id.jpg",
-            file = target,
-            mimeType = "image/jpeg",
-            isPdf = false,
-            sizeBytes = target.length()
-        )
-    }.getOrNull()
-
     private fun copyPdfToCache(uri: Uri): AttachedAiFile? = runCatching {
         val id = UUID.randomUUID().toString().take(8)
         val target = File(aiCacheDir(), "ai_doc_$id.pdf")
         val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
         input.use { src ->
             FileOutputStream(target).use { dst ->
-                src.copyTo(dst)
+                var total = 0L
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = src.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_FILE_BYTES) {
+                        dst.close()
+                        target.delete()
+                        return@runCatching AttachedAiFile(
+                            id = id,
+                            displayName = queryDisplayName(uri) ?: "document_$id.pdf",
+                            file = target,
+                            mimeType = "application/pdf",
+                            isPdf = true,
+                            sizeBytes = total
+                        )
+                    }
+                    dst.write(buf, 0, read)
+                }
                 dst.flush()
             }
         }
@@ -603,24 +630,9 @@ class AiAssistantViewModel @Inject constructor(
         }
     }.getOrNull()
 
-    private fun rotateBitmap(bitmap: Bitmap, orientation: Int): Bitmap {
-        val matrix = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            else -> return bitmap
-        }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-    }
-
-    private fun scaleBitmap(bitmap: Bitmap, maxDim: Int): Bitmap {
-        val longest = max(bitmap.width, bitmap.height)
-        if (longest <= maxDim) return bitmap
-        val ratio = maxDim.toFloat() / longest.toFloat()
-        val w = (bitmap.width * ratio).toInt().coerceAtLeast(1)
-        val h = (bitmap.height * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+    override fun onCleared() {
+        attachedFiles.value.forEach { runCatching { it.file.delete() } }
+        super.onCleared()
     }
 
     companion object {
@@ -628,8 +640,6 @@ class AiAssistantViewModel @Inject constructor(
         const val MAX_FILE_BYTES = 10L * 1024L * 1024L
         const val KIND_DOCUMENT = "DOCUMENT"
         const val KIND_ANAMNESIS = "ANAMNESIS"
-        private const val MAX_IMAGE_PX = 1600
-        private const val JPEG_QUALITY = 85
         private const val MILLIS_PER_DAY = 86_400_000L
     }
 }

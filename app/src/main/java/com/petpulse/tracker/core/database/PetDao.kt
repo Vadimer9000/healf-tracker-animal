@@ -15,6 +15,13 @@ interface PetDao {
     )
     fun observeActivePets(): Flow<List<PetEntity>>
 
+    @Query(
+        "SELECT * FROM pets " +
+            "WHERE isDeleted = 0 AND isArchived = 1 " +
+            "ORDER BY updatedAt DESC, createdAt DESC"
+    )
+    fun observeArchivedPets(): Flow<List<PetEntity>>
+
     @Query("SELECT * FROM pets WHERE uuid = :uuid AND isDeleted = 0 LIMIT 1")
     fun observePetById(uuid: String): Flow<PetEntity?>
 

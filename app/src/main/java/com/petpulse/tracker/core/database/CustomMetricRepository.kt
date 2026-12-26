@@ -70,9 +70,15 @@ class CustomMetricRepositoryImpl @Inject constructor(
     }
 
     override suspend fun softDeleteMetric(uuid: String) {
+        val now = System.currentTimeMillis()
         dao.softDeleteMetric(
             uuid = uuid,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = now,
+            syncStatus = SyncStatus.PENDING_UPLOAD
+        )
+        dao.softDeleteRecordsForMetric(
+            metricUuid = uuid,
+            updatedAt = now,
             syncStatus = SyncStatus.PENDING_UPLOAD
         )
     }

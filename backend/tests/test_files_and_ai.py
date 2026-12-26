@@ -691,7 +691,7 @@ def test_merge_verified_chat_result_guards():
             )
         ],
     )
-    verified = AiChatVerificationOutput(
+    verified_rejected = AiChatVerificationOutput(
         verification=AiChatVerificationReport(
             status="PASSED",
             issues=[
@@ -703,13 +703,72 @@ def test_merge_verified_chat_result_guards():
                 )
             ],
         ),
-        proposedActions=[],  # simulate buggy verifier dropping actions
+        proposedActions=[],  # verifier intentionally removed bad action
     )
-    merged = _merge_verified_chat_result(draft, verified, ["TEXT", "IMAGE"])
-    assert len(merged.proposedActions) == 1
-    assert merged.verification is not None
-    assert merged.verification.status == "NEEDS_ATTENTION"
-    assert merged.verification.checkedSources == ["TEXT", "IMAGE"]
+    merged_rejected = _merge_verified_chat_result(draft, verified_rejected, ["TEXT", "IMAGE"])
+    assert merged_rejected.proposedActions == []
+    assert merged_rejected.verification is not None
+    assert merged_rejected.verification.status == "NEEDS_ATTENTION"
+    assert merged_rejected.verification.checkedSources == ["TEXT", "IMAGE"]
+
+    verified_skipped = AiChatVerificationOutput(
+        verification=AiChatVerificationReport(status="SKIPPED"),
+        proposedActions=[],
+    )
+    merged_skipped = _merge_verified_chat_result(draft, verified_skipped, ["TEXT", "IMAGE"])
+    assert len(merged_skipped.proposedActions) == 1
+
+
+@pytest.mark.asyncio
+async def test_ai_chat_jobs_async_idempotency_and_quota(
+    client: AsyncClient,
+    app_instance,
+    mock_ai: MockAIProvider,
+):
+    import asyncio
+
+    u = await register_user(client, "jobs@example.com", display_name="Jobs User")
+    await grant_premium_for_email(app_instance.state.db, "jobs@example.com", days=30, ai_quota=2)
+    headers = auth_headers(u["accessToken"])
+
+    ctx_json = json.dumps({"pets": [{"uuid": "pet-1", "name": "Рекс", "species": "DOG"}]})
+    form = {
+        "householdContextJson": ctx_json,
+        "historyJson": "[]",
+        "pendingDraftsJson": "[]",
+        "messageText": "Рекс весит 18.5 кг",
+        "threadUuid": "thread-1",
+        "clientMessageId": "msg-idem-1",
+    }
+
+    r1 = await client.post("/v1/ai/chat/jobs", data=form, headers=headers)
+    assert r1.status_code == 202, r1.text
+    job1 = r1.json()
+    assert job1["status"] in ("QUEUED", "RUNNING", "DONE")
+
+    # Duplicate clientMessageId returns same job without double-charging
+    r2 = await client.post("/v1/ai/chat/jobs", data=form, headers=headers)
+    assert r2.status_code == 202
+    assert r2.json()["jobId"] == job1["jobId"]
+
+    # Wait briefly for background task to complete
+    final_job = job1
+    for _ in range(30):
+        poll = await client.get(f"/v1/ai/jobs/{job1['jobId']}", headers=headers)
+        assert poll.status_code == 200
+        final_job = poll.json()
+        if final_job["status"] in ("DONE", "ERROR"):
+            break
+        await asyncio.sleep(0.05)
+
+    assert final_job["status"] == "DONE"
+    assert final_job["result"]["proposedActions"][0]["entityType"] == "weightRecords"
+    assert final_job["quotaRemaining"] == 1
+    assert mock_ai.chat_calls == 1
+
+    listing = await client.get("/v1/ai/jobs?since=0", headers=headers)
+    assert listing.status_code == 200
+    assert any(j["jobId"] == job1["jobId"] for j in listing.json()["jobs"])
 
 
 @pytest.mark.asyncio

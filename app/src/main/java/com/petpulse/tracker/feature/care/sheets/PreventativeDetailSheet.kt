@@ -65,6 +65,9 @@ import java.time.ZoneId
 fun preventativeCategoryIcon(type: PreventativeType): ImageVector = when (type) {
     PreventativeType.VACCINATION -> Icons.Rounded.Vaccines
     PreventativeType.DEWORMING, PreventativeType.FLEA_TICK -> Icons.Rounded.BugReport
+    PreventativeType.GROOMING_BATH, PreventativeType.EAR_CLEANING,
+    PreventativeType.TEETH_CLEANING, PreventativeType.ANAL_GLANDS -> Icons.Rounded.Spa
+    PreventativeType.CHECKUP -> Icons.Rounded.MedicalServices
     PreventativeType.CLAWS_BEAK_TEETH -> Icons.Rounded.ContentCut
     PreventativeType.CAGE_CLEANING -> Icons.Rounded.CleaningServices
     PreventativeType.VITAMIN_C -> Icons.Rounded.Spa

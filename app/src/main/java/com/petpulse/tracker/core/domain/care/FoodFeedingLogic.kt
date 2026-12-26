@@ -53,12 +53,32 @@ object FoodFeedingLogic {
 
     fun roundGramsInt(value: Float): Int = roundGrams(value).toInt()
 
+    fun roundAmount(value: Float, unit: FoodAmountUnit): Float {
+        if (!value.isFinite()) return 0f
+        val scale = if (unit == FoodAmountUnit.GRAMS) 0 else 1
+        return BigDecimal(value.toString())
+            .setScale(scale, RoundingMode.HALF_UP)
+            .toFloat()
+            .coerceAtLeast(0f)
+    }
+
     fun portionGrams(baseGrams: Float, fraction: Float): Float {
-        if (baseGrams <= 0f || fraction <= 0f) return 0f
+        if (!baseGrams.isFinite() || !fraction.isFinite() || baseGrams <= 0f || fraction <= 0f) return 0f
         val base = BigDecimal(baseGrams.toString())
         val frac = BigDecimal(fraction.toString())
         return base.multiply(frac)
             .setScale(0, RoundingMode.HALF_UP)
+            .toFloat()
+            .coerceAtLeast(0f)
+    }
+
+    fun portionAmount(baseAmount: Float, fraction: Float, unit: FoodAmountUnit): Float {
+        if (!baseAmount.isFinite() || !fraction.isFinite() || baseAmount <= 0f || fraction <= 0f) return 0f
+        val scale = if (unit == FoodAmountUnit.GRAMS) 0 else 1
+        val base = BigDecimal(baseAmount.toString())
+        val frac = BigDecimal(fraction.toString())
+        return base.multiply(frac)
+            .setScale(scale, RoundingMode.HALF_UP)
             .toFloat()
             .coerceAtLeast(0f)
     }
@@ -82,9 +102,17 @@ object FoodFeedingLogic {
         isAutoLogged: Boolean = false
     ): String {
         val preset = fractionForPreset(fraction)
-        val gramsText = actualGrams?.let { "${roundGramsInt(it)} $unitSymbol" }
+        val gramsText = actualGrams?.takeIf { it.isFinite() }?.let { amount ->
+            val formatted = if (unitSymbol == "г") {
+                roundGramsInt(amount).toString()
+            } else {
+                val rounded = BigDecimal(amount.toString()).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros()
+                rounded.toPlainString().replace('.', ',')
+            }
+            "$formatted $unitSymbol"
+        }
         val base = when {
-            preset == "0" -> "0 ($gramsText)".takeIf { gramsText != null } ?: "Не ел (0 г)"
+            preset == "0" -> if (gramsText != null) "Не ел ($gramsText)" else "Не ел (0 $unitSymbol)"
             preset != null && gramsText != null -> "$preset · $gramsText"
             gramsText != null -> gramsText
             preset != null -> preset
@@ -112,9 +140,12 @@ object FoodFeedingLogic {
         previousDeductedGrams: Float,
         newDeductedGrams: Float
     ): Float {
+        if (!currentRemainingGrams.isFinite()) return 0f
+        val safePrev = if (previousDeductedGrams.isFinite()) previousDeductedGrams.coerceAtLeast(0f) else 0f
+        val safeNext = if (newDeductedGrams.isFinite()) newDeductedGrams.coerceAtLeast(0f) else 0f
         val cur = BigDecimal(currentRemainingGrams.toString())
-        val prev = BigDecimal(previousDeductedGrams.coerceAtLeast(0f).toString())
-        val next = BigDecimal(newDeductedGrams.coerceAtLeast(0f).toString())
+        val prev = BigDecimal(safePrev.toString())
+        val next = BigDecimal(safeNext.toString())
         val delta = next.subtract(prev)
         return cur.subtract(delta)
             .setScale(0, RoundingMode.HALF_UP)
@@ -222,10 +253,12 @@ object FoodFeedingLogic {
             } else {
                 val lastFeedingMin = profile.feedingTimesMinutes.maxOrNull() ?: (20 * 60)
                 val bufferMin = profile.autoDeductBufferMinutes.coerceIn(0, 360)
-                val triggerMin = lastFeedingMin + bufferMin
-                val triggerMillis = LocalDate.ofEpochDay(day)
-                    .atStartOfDay(zoneId)
-                    .plusMinutes(triggerMin.toLong())
+                val totalMin = lastFeedingMin + bufferMin
+                val triggerDate = LocalDate.ofEpochDay(day).plusDays((totalMin / 1440).toLong())
+                val minuteInDay = totalMin % 1440
+                val triggerMillis = triggerDate
+                    .atTime(minuteInDay / 60, minuteInDay % 60)
+                    .atZone(zoneId)
                     .toInstant()
                     .toEpochMilli()
                 nowMillis >= triggerMillis

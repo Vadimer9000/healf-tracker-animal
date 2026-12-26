@@ -18,11 +18,20 @@ interface CustomMetricDao {
     @Query("SELECT * FROM custom_metrics WHERE uuid = :uuid LIMIT 1")
     suspend fun getMetricById(uuid: String): CustomMetricEntity?
 
+    @Query("SELECT * FROM custom_metrics")
+    suspend fun getAllMetricsIncludingDeleted(): List<CustomMetricEntity>
+
     @Upsert
     suspend fun upsertMetric(entity: CustomMetricEntity)
 
+    @Upsert
+    suspend fun upsertMetrics(entities: List<CustomMetricEntity>)
+
     @Query("UPDATE custom_metrics SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE uuid = :uuid")
     suspend fun softDeleteMetric(uuid: String, updatedAt: Long, syncStatus: SyncStatus)
+
+    @Query("UPDATE custom_metric_records SET isDeleted = 1, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE metricUuid = :metricUuid AND isDeleted = 0")
+    suspend fun softDeleteRecordsForMetric(metricUuid: String, updatedAt: Long, syncStatus: SyncStatus)
 
     @Query("UPDATE custom_metrics SET isEnabled = :isEnabled, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE uuid = :uuid")
     suspend fun setMetricEnabled(uuid: String, isEnabled: Boolean, updatedAt: Long, syncStatus: SyncStatus)
@@ -46,8 +55,14 @@ interface CustomMetricDao {
     @Query("SELECT * FROM custom_metric_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getRecordById(uuid: String): CustomMetricRecordEntity?
 
+    @Query("SELECT * FROM custom_metric_records")
+    suspend fun getAllRecordsIncludingDeleted(): List<CustomMetricRecordEntity>
+
     @Upsert
     suspend fun upsertRecord(entity: CustomMetricRecordEntity)
+
+    @Upsert
+    suspend fun upsertRecords(entities: List<CustomMetricRecordEntity>)
 
     @Query("UPDATE custom_metric_records SET isDeleted = :isDeleted, updatedAt = :updatedAt, syncStatus = :syncStatus WHERE uuid = :uuid")
     suspend fun setRecordDeleted(uuid: String, isDeleted: Boolean, updatedAt: Long, syncStatus: SyncStatus)

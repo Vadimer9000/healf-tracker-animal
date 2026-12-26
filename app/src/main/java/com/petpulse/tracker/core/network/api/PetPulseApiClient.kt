@@ -1,16 +1,21 @@
 package com.petpulse.tracker.core.network.api
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import kotlin.coroutines.resume
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -42,8 +47,8 @@ class PetPulseApiClient @Inject constructor(
     private val aiClient: OkHttpClient by lazy {
         defaultClient.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
             .build()
     }
 
@@ -547,6 +552,76 @@ class PetPulseApiClient @Inject constructor(
         result
     }
 
+    suspend fun enqueueAiChatJob(
+        householdContextJson: String,
+        historyJson: String,
+        pendingDraftsJson: String,
+        messageText: String,
+        threadUuid: String,
+        clientMessageId: String,
+        audio: AiUploadFile? = null,
+        files: List<AiUploadFile> = emptyList()
+    ): ApiResult<AiJobResponseDto> = withContext(Dispatchers.IO) {
+        val result = executeAuthorizedJson(
+            client = aiClient,
+            path = "/v1/ai/chat/jobs",
+            serializer = AiJobResponseDto.serializer(),
+            requestBuilder = { url ->
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("householdContextJson", householdContextJson)
+                    .addFormDataPart("historyJson", historyJson)
+                    .addFormDataPart("pendingDraftsJson", pendingDraftsJson)
+                    .addFormDataPart("messageText", messageText)
+                    .addFormDataPart("threadUuid", threadUuid)
+                    .addFormDataPart("clientMessageId", clientMessageId)
+                if (audio != null && audio.file.exists()) {
+                    multipart.addFormDataPart(
+                        "audio",
+                        audio.fileName,
+                        audio.file.asRequestBody(audio.mimeType.toMediaType())
+                    )
+                }
+                files.forEach { upload ->
+                    if (upload.file.exists()) {
+                        multipart.addFormDataPart(
+                            "files",
+                            upload.fileName,
+                            upload.file.asRequestBody(upload.mimeType.toMediaType())
+                        )
+                    }
+                }
+                Request.Builder().url(url).post(multipart.build())
+            }
+        )
+        when (result) {
+            is ApiResult.Success -> result.data.quotaRemaining?.let { sessionStore.updateAiQuotaRemaining(it) }
+            is ApiResult.Error -> {
+                if (result.isPremiumRequired) sessionStore.setPremiumDenied()
+                if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
+            }
+        }
+        result
+    }
+
+    suspend fun getAiJob(jobId: String): ApiResult<AiJobResponseDto> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/ai/jobs/$jobId",
+            serializer = AiJobResponseDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun listAiJobs(since: Long = 0L): ApiResult<AiJobsListResponseDto> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/ai/jobs?since=$since",
+            serializer = AiJobsListResponseDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
     private suspend fun <T> executeAuthorizedJson(
         client: OkHttpClient,
         path: String,
@@ -624,40 +699,53 @@ class PetPulseApiClient @Inject constructor(
             }
         }
 
-    private fun <T> executeJson(
+    private suspend fun <T> executeJson(
         client: OkHttpClient,
         request: Request,
         serializer: KSerializer<T>
-    ): ApiResult<T> {
-        return try {
-            client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return ApiErrorParser.parse(response.code, rawBody)
+    ): ApiResult<T> = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isCancelled) return
+                val error = if (e is SocketTimeoutException) {
+                    ApiResult.Error(
+                        httpCode = null,
+                        errorCode = ApiErrorCodes.NETWORK_TIMEOUT,
+                        message = ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_TIMEOUT, null)
+                    )
+                } else {
+                    ApiResult.Error(
+                        httpCode = null,
+                        errorCode = ApiErrorCodes.NETWORK_ERROR,
+                        message = e.message?.takeIf { it.isNotBlank() }
+                            ?: ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_ERROR, null)
+                    )
                 }
-                val parsed = ApiJson.instance.decodeFromString(serializer, rawBody)
-                ApiResult.Success(parsed)
+                cont.resume(error)
             }
-        } catch (_: SocketTimeoutException) {
-            ApiResult.Error(
-                httpCode = null,
-                errorCode = ApiErrorCodes.NETWORK_TIMEOUT,
-                message = ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_TIMEOUT, null)
-            )
-        } catch (e: IOException) {
-            ApiResult.Error(
-                httpCode = null,
-                errorCode = ApiErrorCodes.NETWORK_ERROR,
-                message = e.message?.takeIf { it.isNotBlank() }
-                    ?: ApiErrorParser.defaultMessageForCode(ApiErrorCodes.NETWORK_ERROR, null)
-            )
-        } catch (e: Exception) {
-            ApiResult.Error(
-                httpCode = null,
-                errorCode = ApiErrorCodes.PARSE_ERROR,
-                message = e.message?.takeIf { it.isNotBlank() } ?: "Ошибка обработки ответа сервера"
-            )
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                val outcome = try {
+                    response.use { resp ->
+                        val rawBody = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            ApiErrorParser.parse(resp.code, rawBody)
+                        } else {
+                            ApiResult.Success(ApiJson.instance.decodeFromString(serializer, rawBody))
+                        }
+                    }
+                } catch (e: Exception) {
+                    ApiResult.Error(
+                        httpCode = null,
+                        errorCode = ApiErrorCodes.PARSE_ERROR,
+                        message = e.message?.takeIf { it.isNotBlank() } ?: "Ошибка обработки ответа сервера"
+                    )
+                }
+                if (!cont.isCancelled) cont.resume(outcome)
+            }
+        })
     }
 
     private fun executeDownload(

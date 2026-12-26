@@ -74,6 +74,8 @@ data class VetVisit(
     val tempCelsiusAtVisit: Float? = null,
     val costAmount: Float? = null,
     val attachmentPaths: List<String> = emptyList(),
+    val reminderLeadDaysCsv: String? = null,
+    val reminderTimeMinutes: Int? = null,
     val note: String? = null,
     val createdAt: Long = visitedAt,
     val updatedAt: Long = visitedAt,

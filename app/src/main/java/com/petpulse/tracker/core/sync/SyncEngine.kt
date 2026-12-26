@@ -57,7 +57,8 @@ sealed interface SyncOutcome {
     data class Success(
         val pushedCount: Int,
         val pulledCount: Int,
-        val serverTime: Long
+        val serverTime: Long,
+        val warningMessage: String? = null
     ) : SyncOutcome
 
     data class Skipped(val reason: String) : SyncOutcome
@@ -95,8 +96,9 @@ class SyncEngine @Inject constructor(
                 return@withContext SyncOutcome.PremiumRequired("Синхронизация доступна в Premium")
             }
 
-            // 1. Collect all PENDING_UPLOAD changes across 17 tables & upload unmapped/changed files
-            val outgoing = collectPendingChanges()
+            // 1. Collect all PENDING_UPLOAD changes across 19 tables & upload unmapped/changed files
+            var skippedUploads = 0
+            val outgoing = collectPendingChanges { skippedUploads++ }
             val pendingUuidsByType = HashMap<String, MutableList<String>>()
             val sentUpdatedAtByKey = HashMap<Pair<String, String>, Long>(outgoing.size)
             outgoing.forEach { item ->
@@ -141,38 +143,64 @@ class SyncEngine @Inject constructor(
                 }
             }
 
-            // 4. Download missing remote files referenced by incoming changes
-            val resolvedIncoming = allIncoming.map { change ->
+            // 4. Filter incoming changes by LWW BEFORE downloading remote files (saves bandwidth)
+            val eligibleIncoming = allIncoming.filter { change ->
+                val localTs = currentLocalUpdatedAt(change.entityType, change.uuid)
+                SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, localTs)
+            }
+
+            // 5. Download missing remote files referenced only by changes we will actually apply
+            var failedDownloads = 0
+            var failedApplies = 0
+            val resolvedIncoming = ArrayList<SyncChangeItemDto>(eligibleIncoming.size)
+            for (change in eligibleIncoming) {
+                var changeDownloadFailed = false
                 val resolvedPayload = SyncPayloadHelper.transformFileFields(
                     entityType = change.entityType,
                     payload = change.payload
                 ) { rawValue ->
-                    resolveIncomingFileRef(change.entityType, rawValue)
+                    val resolved = resolveIncomingFileRef(change.entityType, rawValue)
+                    if (resolved == null) {
+                        changeDownloadFailed = true
+                        rawValue
+                    } else {
+                        resolved
+                    }
                 }
-                change.copy(payload = resolvedPayload)
+                if (changeDownloadFailed) {
+                    failedDownloads++
+                } else {
+                    resolvedIncoming.add(change.copy(payload = resolvedPayload))
+                }
             }
 
-            // 5. Apply incoming changes with LWW inside a Room transaction
+            // 6. Apply incoming changes with LWW inside a Room transaction
             val affectedPetUuids = HashSet<String>()
             var appliedCount = 0
             if (resolvedIncoming.isNotEmpty()) {
                 database.withTransaction {
                     for (change in resolvedIncoming) {
-                        val applied = applyIncomingChange(change)
-                        if (applied) {
+                        val appliedResult = runCatching { applyIncomingChange(change) }
+                        if (appliedResult.isFailure) {
+                            failedApplies++
+                        } else if (appliedResult.getOrDefault(false)) {
                             appliedCount++
-                            if (change.entityType == SyncPayloadHelper.ENTITY_WEIGHT_RECORDS ||
-                                change.entityType == SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS
-                            ) {
-                                SyncPayloadHelper.extractPayloadString(change.payload, "petUuid")
-                                    ?.let { affectedPetUuids.add(it) }
+                            when (change.entityType) {
+                                SyncPayloadHelper.ENTITY_WEIGHT_RECORDS,
+                                SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> {
+                                    SyncPayloadHelper.extractPayloadString(change.payload, "petUuid")
+                                        ?.let { affectedPetUuids.add(it) }
+                                }
+                                SyncPayloadHelper.ENTITY_PETS -> {
+                                    affectedPetUuids.add(change.uuid)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 6. Recalculate cached latest weight/temp for affected pets without bumping syncStatus
+            // 7. Recalculate cached latest weight/temp for affected pets without bumping syncStatus
             for (petUuid in affectedPetUuids) {
                 val latestWeight = vitalsDao.getLatestWeightForPet(petUuid)?.weightGrams
                 val latestTemp = vitalsDao.getLatestTemperatureForPet(petUuid)?.tempCelsius
@@ -183,102 +211,107 @@ class SyncEngine @Inject constructor(
                 )
             }
 
-            // 7. Reschedule reminders if care data changed
+            // 8. Reschedule reminders if care data changed
             if (resolvedIncoming.any { it.entityType in CARE_ENTITY_TYPES }) {
                 rescheduler.rescheduleAll()
             }
 
-            // 8. Persist new cursor
+            // 9. Advance cursor only when every incoming change downloaded & applied cleanly
             val finalServerTs = if (latestServerTime > 0L) latestServerTime else System.currentTimeMillis()
-            sessionStore.updateSyncCursor(serverTs = finalServerTs, localSyncedAt = System.currentTimeMillis())
+            if (failedDownloads == 0 && failedApplies == 0) {
+                sessionStore.updateSyncCursor(serverTs = finalServerTs, localSyncedAt = System.currentTimeMillis())
+            }
+
+            val warning = buildList {
+                if (skippedUploads > 0) add("Не удалось загрузить файлов: $skippedUploads")
+                if (failedDownloads > 0) add("Не удалось скачать файлов: $failedDownloads")
+                if (failedApplies > 0) add("Пропущено записей с ошибкой: $failedApplies")
+            }.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
             SyncOutcome.Success(
                 pushedCount = allAcceptedUuids.size,
                 pulledCount = appliedCount,
-                serverTime = finalServerTs
+                serverTime = finalServerTs,
+                warningMessage = warning
             )
         }
     }
 
-    private suspend fun collectPendingChanges(): List<SyncChangeItemDto> {
+    private suspend fun collectPendingChanges(onSkipped: () -> Unit): List<SyncChangeItemDto> {
         val result = ArrayList<SyncChangeItemDto>()
 
+        suspend fun <T> push(
+            entityType: String,
+            uuid: String,
+            updatedAt: Long,
+            isDeleted: Boolean,
+            domainModel: T,
+            serializer: KSerializer<T>
+        ) {
+            val encoded = encodeChangeOrNull(entityType, uuid, updatedAt, isDeleted, domainModel, serializer)
+            if (encoded != null) result.add(encoded) else onSkipped()
+        }
+
         petDao.getPendingPets().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_PETS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), Pet.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_PETS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), Pet.serializer())
         }
         vitalsDao.getPendingWeights().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_WEIGHT_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), WeightRecord.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_WEIGHT_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), WeightRecord.serializer())
         }
         vitalsDao.getPendingTemperatures().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), TemperatureRecord.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), TemperatureRecord.serializer())
         }
         vitalsDao.getPendingBreathings().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_BREATHING_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), BreathingRecord.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_BREATHING_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), BreathingRecord.serializer())
         }
         vitalsDao.getPendingSymptoms().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_SYMPTOM_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), SymptomLog.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_SYMPTOM_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), SymptomLog.serializer())
         }
         careDao.getPendingEpisodes().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_TREATMENT_EPISODES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), TreatmentEpisode.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_TREATMENT_EPISODES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), TreatmentEpisode.serializer())
         }
         careDao.getPendingMedicationSchedules().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), MedicationSchedule.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), MedicationSchedule.serializer())
         }
         careDao.getPendingPreventatives().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), PreventativeRecord.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), PreventativeRecord.serializer())
         }
         careDao.getPendingFoodProfiles().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_FOOD_PROFILES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), FoodProfile.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_FOOD_PROFILES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), FoodProfile.serializer())
         }
         careDao.getPendingFoodTransitions().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), FoodTransition.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), FoodTransition.serializer())
         }
         careDao.getPendingTaskActionLogs().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), TaskActionLog.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), TaskActionLog.serializer())
         }
         clinicDao.getPendingClinics().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_VET_CLINICS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), VetClinic.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_VET_CLINICS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), VetClinic.serializer())
         }
         clinicDao.getPendingDoctors().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_VET_DOCTORS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), VetDoctor.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_VET_DOCTORS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), VetDoctor.serializer())
         }
         clinicDao.getPendingVisits().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_VET_VISITS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), VetVisit.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_VET_VISITS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), VetVisit.serializer())
         }
         aiChatDao.getPendingThreads().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_AI_CHAT_THREADS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChatThread.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_AI_CHAT_THREADS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChatThread.serializer())
         }
         aiChatDao.getPendingMessages().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChatMessage.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChatMessage.serializer())
         }
         aiChatDao.getPendingChangeLogs().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChangeLogEntry.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), AiChangeLogEntry.serializer())
         }
         customMetricDao.getPendingMetrics().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_CUSTOM_METRICS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), CustomMetricDefinition.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_CUSTOM_METRICS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), CustomMetricDefinition.serializer())
         }
         customMetricDao.getPendingRecords().forEach { e ->
-            encodeChangeOrNull(SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), CustomMetricRecord.serializer())?.let(result::add)
+            push(SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS, e.uuid, e.updatedAt, e.isDeleted, e.toDomain(), CustomMetricRecord.serializer())
         }
 
         return result
     }
-
-    private suspend fun <T> encodeChange(
-        entityType: String,
-        uuid: String,
-        updatedAt: Long,
-        isDeleted: Boolean,
-        domainModel: T,
-        serializer: KSerializer<T>
-    ): SyncChangeItemDto = encodeChangeOrNull(entityType, uuid, updatedAt, isDeleted, domainModel, serializer)
-        ?: SyncChangeItemDto(
-            entityType = entityType,
-            uuid = uuid,
-            updatedAt = updatedAt,
-            isDeleted = isDeleted,
-            payload = ApiJson.instance.encodeToJsonElement(serializer, domainModel).jsonObject
-        )
 
     private suspend fun <T> encodeChangeOrNull(
         entityType: String,
@@ -314,8 +347,8 @@ class SyncEngine @Inject constructor(
         if (SyncPayloadHelper.isRemoteFileRef(path)) return path
         val file = File(path)
         if (!file.exists() || !file.isFile || file.length() <= 0L) {
-            // File missing locally (e.g. deleted or broken path) -> don't block other syncs
-            return ""
+            // Never overwrite a valid remote file path with empty string if local copy is missing
+            return null
         }
         val currentSha = computeSha256(file)
         val cached = syncAndAiDao.getFileMappingByLocalPath(path)
@@ -354,14 +387,15 @@ class SyncEngine @Inject constructor(
         digest.digest().joinToString("") { "%02x".format(it) }
     }.getOrDefault("")
 
-    private suspend fun resolveIncomingFileRef(entityType: String, value: String): String {
+    private suspend fun resolveIncomingFileRef(entityType: String, value: String): String? {
         val fileId = SyncPayloadHelper.extractRemoteFileId(value) ?: return value
         val cached = syncAndAiDao.getFileMappingByRemoteId(fileId)
         if (cached != null && File(cached.localPath).exists() && File(cached.localPath).length() > 0L) {
             return cached.localPath
         }
 
-        val folder = File(context.filesDir, SyncPayloadHelper.folderNameFor(entityType))
+        val folderName = SyncPayloadHelper.folderNameFor(entityType)
+        val folder = File(context.filesDir, folderName)
         if (!folder.exists()) folder.mkdirs()
         val needsSniff = entityType == SyncPayloadHelper.ENTITY_VET_VISITS ||
             entityType == SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES
@@ -370,7 +404,15 @@ class SyncEngine @Inject constructor(
 
         return when (val downloaded = apiClient.downloadFile(fileId, destFile)) {
             is ApiResult.Success -> {
-                val finalFile = adjustExtensionIfSniffed(downloaded.data, fileId, folder)
+                val sniffedExt = sniffExtension(downloaded.data)
+                val targetFolder = if (entityType == SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES &&
+                    sniffedExt in AUDIO_EXTENSIONS
+                ) {
+                    File(context.filesDir, "ai_chat_audio").apply { if (!exists()) mkdirs() }
+                } else {
+                    folder
+                }
+                val finalFile = adjustExtensionIfSniffed(downloaded.data, fileId, targetFolder, sniffedExt)
                 syncAndAiDao.upsertFileMapping(
                     SyncedFileMappingEntity(
                         localPath = finalFile.absolutePath,
@@ -381,12 +423,12 @@ class SyncEngine @Inject constructor(
                 )
                 finalFile.absolutePath
             }
-            is ApiResult.Error -> value
+            // Return null so we never persist raw petpulse-file:// as SYNCED and skip advancing cursor
+            is ApiResult.Error -> null
         }
     }
 
-    private fun adjustExtensionIfSniffed(file: File, fileId: String, folder: File): File {
-        if (!file.name.endsWith(".bin")) return file
+    private fun sniffExtension(file: File): String {
         val header = runCatching {
             file.inputStream().use { input ->
                 val buf = ByteArray(12)
@@ -394,19 +436,45 @@ class SyncEngine @Inject constructor(
                 if (read > 0) buf.copyOf(read) else ByteArray(0)
             }
         }.getOrDefault(ByteArray(0))
-        val ext = when {
+        return when {
             header.size >= 4 && header[0] == 0x25.toByte() && header[1] == 0x50.toByte() &&
                 header[2] == 0x44.toByte() && header[3] == 0x46.toByte() -> ".pdf"
             header.size >= 8 && header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
                 header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte() -> ".m4a"
             header.size >= 4 && header[0] == 'O'.code.toByte() && header[1] == 'g'.code.toByte() &&
                 header[2] == 'g'.code.toByte() && header[3] == 'S'.code.toByte() -> ".ogg"
+            header.size >= 4 && header[0] == 0x1A.toByte() && header[1] == 0x45.toByte() &&
+                header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte() -> ".webm"
+            header.size >= 12 && header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+                header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte() -> ".webp"
+            header.size >= 12 && header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() && header[9] == 'A'.code.toByte() &&
+                header[10] == 'V'.code.toByte() && header[11] == 'E'.code.toByte() -> ".wav"
+            header.size >= 3 && header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() &&
+                header[2] == '3'.code.toByte() -> ".mp3"
+            header.size >= 2 && header[0] == 0xFF.toByte() && (header[1].toInt() and 0xF0) == 0xF0 -> ".aac"
+            header.size >= 2 && header[0] == 0xFF.toByte() && (header[1].toInt() and 0xE0) == 0xE0 -> ".mp3"
             header.size >= 4 && header[0] == 0x89.toByte() && header[1] == 0x50.toByte() -> ".png"
             else -> ".jpg"
         }
+    }
+
+    private fun adjustExtensionIfSniffed(file: File, fileId: String, folder: File, ext: String): File {
+        if (!file.name.endsWith(".bin") && file.parentFile?.canonicalPath == folder.canonicalPath) return file
         val target = File(folder, "$fileId$ext")
         if (target.exists()) target.delete()
-        return if (file.renameTo(target)) target else file
+        return if (file.renameTo(target)) {
+            target
+        } else {
+            runCatching {
+                file.copyTo(target, overwrite = true)
+                file.delete()
+                target
+            }.getOrDefault(file)
+        }
     }
 
     private suspend fun markAcceptedSynced(
@@ -472,144 +540,144 @@ class SyncEngine @Inject constructor(
         else -> null
     }
 
-    private suspend fun applyIncomingChange(change: SyncChangeItemDto): Boolean = runCatching {
-        when (change.entityType) {
+    private suspend fun applyIncomingChange(change: SyncChangeItemDto): Boolean {
+        return when (change.entityType) {
             SyncPayloadHelper.ENTITY_PETS -> {
                 val local = petDao.getPetById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, Pet.serializer())
                 petDao.upsertPet(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> {
                 val local = vitalsDao.getWeightById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, WeightRecord.serializer())
                 vitalsDao.upsertWeight(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> {
                 val local = vitalsDao.getTemperatureById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, TemperatureRecord.serializer())
                 vitalsDao.upsertTemperature(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> {
                 val local = vitalsDao.getBreathingById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, BreathingRecord.serializer())
                 vitalsDao.upsertBreathing(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_SYMPTOM_LOGS -> {
                 val local = vitalsDao.getSymptomById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, SymptomLog.serializer())
                 vitalsDao.upsertSymptom(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_TREATMENT_EPISODES -> {
                 val local = careDao.getEpisodeById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, TreatmentEpisode.serializer())
                 careDao.upsertEpisode(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_MEDICATION_SCHEDULES -> {
                 val local = careDao.getMedicationScheduleById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, MedicationSchedule.serializer())
                 careDao.upsertMedicationSchedule(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS -> {
                 val local = careDao.getPreventativeById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, PreventativeRecord.serializer())
                 careDao.upsertPreventative(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_FOOD_PROFILES -> {
                 val local = careDao.getFoodProfileById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, FoodProfile.serializer())
                 careDao.upsertFoodProfile(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS -> {
                 val local = careDao.getFoodTransitionById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, FoodTransition.serializer())
                 careDao.upsertFoodTransition(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS -> {
                 val local = careDao.getTaskActionLogById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, TaskActionLog.serializer())
                 careDao.upsertTaskActionLog(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_VET_CLINICS -> {
                 val local = clinicDao.getClinicById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, VetClinic.serializer())
                 clinicDao.upsertClinic(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_VET_DOCTORS -> {
                 val local = clinicDao.getDoctorById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, VetDoctor.serializer())
                 clinicDao.upsertDoctor(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_VET_VISITS -> {
                 val local = clinicDao.getVisitById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, VetVisit.serializer())
                 clinicDao.upsertVisit(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_AI_CHAT_THREADS -> {
                 val local = aiChatDao.getThreadById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, AiChatThread.serializer())
                 aiChatDao.upsertThread(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_AI_CHAT_MESSAGES -> {
                 val local = aiChatDao.getMessageById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, AiChatMessage.serializer())
                 aiChatDao.upsertMessage(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_AI_CHANGE_LOGS -> {
                 val local = aiChatDao.getChangeLogById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, AiChangeLogEntry.serializer())
                 aiChatDao.upsertChangeLog(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_CUSTOM_METRICS -> {
                 val local = customMetricDao.getMetricById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, CustomMetricDefinition.serializer())
                 customMetricDao.upsertMetric(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             SyncPayloadHelper.ENTITY_CUSTOM_METRIC_RECORDS -> {
                 val local = customMetricDao.getRecordById(change.uuid)
-                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return@runCatching false
+                if (!SyncPayloadHelper.shouldApplyIncoming(change.updatedAt, local?.updatedAt)) return false
                 val item = decodePayload(change.payload, CustomMetricRecord.serializer())
                 customMetricDao.upsertRecord(item.copy(uuid = change.uuid, updatedAt = change.updatedAt, isDeleted = change.isDeleted, syncStatus = SyncStatus.SYNCED).toEntity())
                 true
             }
             else -> false
         }
-    }.getOrDefault(false)
+    }
 
     private fun <T> decodePayload(payload: JsonObject, serializer: KSerializer<T>): T =
         ApiJson.instance.decodeFromJsonElement(serializer, payload)
@@ -617,6 +685,7 @@ class SyncEngine @Inject constructor(
     companion object {
         private const val SYNC_CHUNK_SIZE = 500
         private const val SQL_IN_CHUNK_SIZE = 500
+        private val AUDIO_EXTENSIONS = setOf(".m4a", ".aac", ".ogg", ".webm", ".wav", ".mp3")
         private val CARE_ENTITY_TYPES = setOf(
             SyncPayloadHelper.ENTITY_PETS,
             SyncPayloadHelper.ENTITY_TREATMENT_EPISODES,

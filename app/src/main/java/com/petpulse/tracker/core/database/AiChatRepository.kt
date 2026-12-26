@@ -87,7 +87,9 @@ class AiChatRepositoryImpl(
     }
 
     override suspend fun softDeleteThread(uuid: String) {
-        aiChatDao.softDeleteThread(uuid, clock(), SyncStatus.PENDING_UPLOAD)
+        val now = clock()
+        aiChatDao.softDeleteThread(uuid, now, SyncStatus.PENDING_UPLOAD)
+        aiChatDao.softDeleteMessagesForThread(uuid, now, SyncStatus.PENDING_UPLOAD)
         onLocalChange()
     }
 

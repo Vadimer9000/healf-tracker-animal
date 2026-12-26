@@ -267,7 +267,6 @@ fun AccountSettingsSheet(
                     onClick = {
                         haptics.confirm()
                         onChangeEmail(newEmail, emailCurrentPassword)
-                        emailCurrentPassword = ""
                     }
                 )
             }
@@ -315,9 +314,6 @@ fun AccountSettingsSheet(
                     onClick = {
                         haptics.confirm()
                         onChangePassword(currentPassword, newPassword, confirmNewPassword)
-                        currentPassword = ""
-                        newPassword = ""
-                        confirmNewPassword = ""
                     }
                 )
             }
@@ -410,9 +406,7 @@ fun AccountSettingsSheet(
                 TextButton(
                     onClick = {
                         showDeleteAccountConfirm = false
-                        val pwd = deletePassword
-                        deletePassword = ""
-                        onDeleteAccount(pwd)
+                        onDeleteAccount(deletePassword)
                     }
                 ) {
                     Text("Удалить", color = colors.terracotta)

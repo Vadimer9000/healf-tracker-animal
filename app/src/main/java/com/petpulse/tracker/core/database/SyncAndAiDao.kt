@@ -30,13 +30,22 @@ interface SyncAndAiDao {
     @Query("SELECT * FROM ai_analysis_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getAiRecordById(uuid: String): AiAnalysisRecordEntity?
 
+    @Query("SELECT * FROM ai_analysis_records ORDER BY createdAt DESC")
+    suspend fun getAllAiRecords(): List<AiAnalysisRecordEntity>
+
     @Upsert
     suspend fun upsertAiRecord(entity: AiAnalysisRecordEntity)
+
+    @Upsert
+    suspend fun upsertAiRecords(entities: List<AiAnalysisRecordEntity>)
 
     @Query("DELETE FROM ai_analysis_records WHERE uuid = :uuid")
     suspend fun deleteAiRecord(uuid: String)
 
-    // --- Pending upload counter across all 17 synced tables ---
+    @Query("DELETE FROM ai_analysis_records")
+    suspend fun deleteAllAiRecords()
+
+    // --- Pending upload counter across all 19 synced tables ---
     @Query(
         "SELECT " +
             "(SELECT COUNT(*) FROM pets WHERE syncStatus = 'PENDING_UPLOAD') + " +

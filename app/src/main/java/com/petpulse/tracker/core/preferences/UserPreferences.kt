@@ -16,15 +16,9 @@ enum class ColorPalette(val labelRu: String, val descriptionRu: String) {
     DYNAMIC("Material You", "Цвета обоев (Android 12+)")
 }
 
-enum class HandednessMode(val labelRu: String) {
-    STANDARD("Правша"),
-    LEFT_HANDED("Левша")
-}
-
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorPalette: ColorPalette = ColorPalette.MINT_TEAL,
-    val handednessMode: HandednessMode = HandednessMode.STANDARD,
     val selectedCity: String = "",
     val lastSelectedPetUuid: String? = null,
     val hapticsEnabled: Boolean = true,
@@ -33,8 +27,51 @@ data class UserPreferences(
     val quietHoursEnabled: Boolean = false,
     val quietHoursStartMinutes: Int = 22 * 60,
     val quietHoursEndMinutes: Int = 8 * 60,
-    val snoozeMinutes: Int = 60
+    val snoozeMinutes: Int = 60,
+    // Configurable notifications
+    val aiRepliesNotifyEnabled: Boolean = true,
+    val aiRepliesShowPreview: Boolean = true,
+    val notifyMedicationsEnabled: Boolean = true,
+    val notifyFeedingsEnabled: Boolean = true,
+    val notifyVaccinationsEnabled: Boolean = true,
+    val vaccinationLeadDaysCsv: String = "14,7,1",
+    val vaccinationClinicBookingEnabled: Boolean = true,
+    val vaccinationClinicBookingDays: Int = 7,
+    val notifyDewormingEnabled: Boolean = true,
+    val dewormingLeadDaysCsv: String = "3,1",
+    val notifyFleaTickEnabled: Boolean = true,
+    val fleaTickLeadDaysCsv: String = "3,1",
+    val notifyCareEventsEnabled: Boolean = true,
+    val careEventsLeadDaysCsv: String = "1",
+    val notifyVetVisitsEnabled: Boolean = true,
+    val vetVisitLeadDaysCsv: String = "7,1",
+    val notifyLowFoodEnabled: Boolean = true,
+    val lowFoodDaysThreshold: Int = 5,
+    val advanceNotifyTimeMinutes: Int = 10 * 60
 )
+
+object ReminderLeadDaysCodec {
+    const val DISABLED_TOKEN = "off"
+
+    fun parse(csv: String?): List<Int> {
+        val raw = csv?.trim().orEmpty()
+        if (raw.isEmpty() || raw.equals(DISABLED_TOKEN, ignoreCase = true)) return emptyList()
+        return raw.split(',', ';', ' ')
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 0..90 }
+            .distinct()
+            .sortedDescending()
+    }
+
+    fun format(days: Collection<Int>): String =
+        days.filter { it in 0..90 }.distinct().sortedDescending().joinToString(",")
+
+    fun labelRu(days: Collection<Int>): String {
+        val sorted = days.filter { it in 0..90 }.distinct().sortedDescending()
+        if (sorted.isEmpty()) return "Выкл"
+        return sorted.joinToString(", ") { d -> if (d == 0) "в день события" else "за $d дн." }
+    }
+}
 
 object PresetCities {
     val majorRussianCities: List<String> = listOf(

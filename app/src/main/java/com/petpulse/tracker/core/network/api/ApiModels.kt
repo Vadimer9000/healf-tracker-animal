@@ -485,3 +485,24 @@ data class AiChatResponseDto(
     val disclaimer: String = "",
     val quotaRemaining: Int = 0
 )
+
+@Serializable
+data class AiJobResponseDto(
+    val jobId: String,
+    val threadUuid: String? = null,
+    val clientMessageId: String? = null,
+    val kind: String = "chat",
+    val status: String = "QUEUED",
+    val result: AiChatResponseDto? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val quotaRemaining: Int? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+data class AiJobsListResponseDto(
+    val jobs: List<AiJobResponseDto> = emptyList(),
+    val serverTime: Long = 0L
+)

@@ -46,7 +46,14 @@ object BackupMergeEngine {
             taskActionLogs = mergeByUuid(existing.taskActionLogs, incoming.taskActionLogs, { it.uuid }, { it.updatedAt }),
             vetClinics = mergeByUuid(existing.vetClinics, incoming.vetClinics, { it.uuid }, { it.updatedAt }),
             vetDoctors = mergeByUuid(existing.vetDoctors, incoming.vetDoctors, { it.uuid }, { it.updatedAt }),
-            vetVisits = mergeByUuid(existing.vetVisits, incoming.vetVisits, { it.uuid }, { it.updatedAt })
+            vetVisits = mergeByUuid(existing.vetVisits, incoming.vetVisits, { it.uuid }, { it.updatedAt }),
+            customMetrics = mergeByUuid(existing.customMetrics, incoming.customMetrics, { it.uuid }, { it.updatedAt }),
+            customMetricRecords = mergeByUuid(existing.customMetricRecords, incoming.customMetricRecords, { it.uuid }, { it.updatedAt }),
+            aiChatThreads = mergeByUuid(existing.aiChatThreads, incoming.aiChatThreads, { it.uuid }, { it.updatedAt }),
+            aiChatMessages = mergeByUuid(existing.aiChatMessages, incoming.aiChatMessages, { it.uuid }, { it.updatedAt }),
+            aiChangeLogs = mergeByUuid(existing.aiChangeLogs, incoming.aiChangeLogs, { it.uuid }, { it.updatedAt }),
+            aiAnalysisRecords = mergeByUuid(existing.aiAnalysisRecords, incoming.aiAnalysisRecords, { it.uuid }, { it.createdAt }),
+            bundledMediaCount = maxOf(existing.bundledMediaCount, incoming.bundledMediaCount)
         )
     }
 

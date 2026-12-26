@@ -16,13 +16,24 @@ from app.time_utils import now_ms
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    if (
+        settings.environment == "production"
+        and settings.jwt_secret == "dev-insecure-change-me-in-production"
+    ):
+        raise RuntimeError(
+            "JWT_SECRET must be set to a strong random value in production (refusing insecure default)."
+        )
     settings.uploads_path.mkdir(parents=True, exist_ok=True)
     db = await open_db(settings.db_path)
     await init_schema(db)
     app.state.db = db
+    app.state.ai_job_tasks = set()
     try:
         yield
     finally:
+        pending = list(getattr(app.state, "ai_job_tasks", ()))
+        for task in pending:
+            task.cancel()
         await db.close()
 
 

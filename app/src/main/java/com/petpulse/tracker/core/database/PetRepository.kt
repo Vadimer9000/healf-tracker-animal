@@ -10,6 +10,7 @@ import javax.inject.Singleton
 
 interface PetRepository {
     fun observeActivePets(): Flow<List<Pet>>
+    fun observeArchivedPets(): Flow<List<Pet>>
     fun observePetById(uuid: String): Flow<Pet?>
     suspend fun getPetById(uuid: String): Pet?
     suspend fun savePet(pet: Pet): Pet
@@ -21,14 +22,22 @@ interface PetRepository {
 @Singleton
 class PetRepositoryImpl(
     private val petDao: PetDao,
-    private val clock: () -> Long
+    private val clock: () -> Long,
+    private val rescheduler: ReminderRescheduler? = null
 ) : PetRepository {
 
     @Inject
-    constructor(petDao: PetDao) : this(petDao = petDao, clock = System::currentTimeMillis)
+    constructor(petDao: PetDao, rescheduler: ReminderRescheduler) : this(
+        petDao = petDao,
+        clock = System::currentTimeMillis,
+        rescheduler = rescheduler
+    )
 
     override fun observeActivePets(): Flow<List<Pet>> =
         petDao.observeActivePets().map { list -> list.map(PetEntity::toDomain) }
+
+    override fun observeArchivedPets(): Flow<List<Pet>> =
+        petDao.observeArchivedPets().map { list -> list.map(PetEntity::toDomain) }
 
     override fun observePetById(uuid: String): Flow<Pet?> =
         petDao.observePetById(uuid).map { it?.toDomain() }
@@ -49,6 +58,7 @@ class PetRepositoryImpl(
             syncStatus = SyncStatus.PENDING_UPLOAD
         ).toEntity()
         petDao.upsertPet(entity)
+        rescheduler?.rescheduleAll()
         return entity.toDomain()
     }
 
@@ -58,6 +68,7 @@ class PetRepositoryImpl(
             updatedAt = clock(),
             syncStatus = SyncStatus.PENDING_UPLOAD
         )
+        rescheduler?.rescheduleAll()
     }
 
     override suspend fun archivePet(uuid: String, archived: Boolean) {
@@ -67,6 +78,7 @@ class PetRepositoryImpl(
             updatedAt = clock(),
             syncStatus = SyncStatus.PENDING_UPLOAD
         )
+        rescheduler?.rescheduleAll()
     }
 
     override suspend fun updateOrder(orderedUuids: List<String>) {

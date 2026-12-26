@@ -121,6 +121,31 @@ CREATE TABLE IF NOT EXISTS password_reset_codes (
 
 CREATE INDEX IF NOT EXISTS idx_password_reset_email_created
     ON password_reset_codes(email, created_at);
+
+CREATE TABLE IF NOT EXISTS ai_jobs (
+    id TEXT PRIMARY KEY,
+    household_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    thread_uuid TEXT,
+    client_message_id TEXT,
+    kind TEXT NOT NULL DEFAULT 'chat',
+    status TEXT NOT NULL DEFAULT 'QUEUED',
+    result_json TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    quota_remaining INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_jobs_user_client_msg
+    ON ai_jobs(user_id, client_message_id)
+    WHERE client_message_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ai_jobs_household_updated
+    ON ai_jobs(household_id, updated_at);
 """
 
 

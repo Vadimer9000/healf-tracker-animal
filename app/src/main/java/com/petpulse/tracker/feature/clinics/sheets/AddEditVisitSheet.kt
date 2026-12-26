@@ -166,6 +166,15 @@ fun AddEditVisitSheet(
     }
     var newPhotoUris by remember(visible, editingVisit) { mutableStateOf<List<Uri>>(emptyList()) }
     var newPdfUris by remember(visible, editingVisit) { mutableStateOf<List<Uri>>(emptyList()) }
+    var syncVitalsToMedcard by remember(visible, editingVisit) { mutableStateOf(editingVisit == null) }
+    var useCustomReminder by remember(visible, editingVisit) {
+        mutableStateOf(editingVisit?.reminderLeadDaysCsv != null)
+    }
+    var customLeadDays by remember(visible, editingVisit) {
+        mutableStateOf(
+            com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.parse(editingVisit?.reminderLeadDaysCsv).toSet()
+        )
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(5)
@@ -633,17 +642,75 @@ fun AddEditVisitSheet(
                     }
                 }
 
+                if (weightText.isNotBlank() || tempText.isNotBlank()) {
+                    com.petpulse.tracker.core.ui.components.GlassSwitchRow(
+                        title = "Записать замеры в медкарту",
+                        subtitle = "Добавить вес и/или температуру в графики питомца",
+                        checked = syncVitalsToMedcard,
+                        onCheckedChange = { syncVitalsToMedcard = it }
+                    )
+                }
+
+                if (!selectedDate.isBefore(LocalDate.now())) {
+                    com.petpulse.tracker.core.ui.components.GlassSwitchRow(
+                        title = "Свои сроки напоминания о визите",
+                        subtitle = if (useCustomReminder) {
+                            com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.labelRu(customLeadDays)
+                        } else {
+                            "Используется шаблон из Настроек"
+                        },
+                        checked = useCustomReminder,
+                        onCheckedChange = {
+                            haptics.tick()
+                            useCustomReminder = it
+                            if (it && customLeadDays.isEmpty()) customLeadDays = setOf(7, 1)
+                        }
+                    )
+                    if (useCustomReminder) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(14, 7, 3, 1, 0).forEach { d ->
+                                val selected = d in customLeadDays
+                                SelectablePillChip(
+                                    label = if (d == 0) "В день" else "за $d дн.",
+                                    selected = selected,
+                                    onClick = {
+                                        haptics.tick()
+                                        customLeadDays = if (selected) customLeadDays - d else customLeadDays + d
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (reason.isBlank()) {
+                    Text(
+                        text = "Укажите причину визита, чтобы сохранить",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+
                 GlassPrimaryButton(
                     text = if (editingVisit == null) "Сохранить приём" else "Обновить приём",
                     enabled = reason.isNotBlank(),
                     onClick = {
                         haptics.confirm()
                         val parsedWeight = weightText.replace(',', '.').toFloatOrNull()
-                            ?.takeIf { it > 0f }
+                            ?.takeIf { it.isFinite() && it > 0f }
                             ?.let { WeightFormatter.toGrams(it, pet.weightUnit) }
-                        val parsedTemp = tempText.replace(',', '.').toFloatOrNull()?.takeIf { it in 25f..45f }
-                        val parsedCost = costText.replace(',', '.').toFloatOrNull()?.takeIf { it >= 0f }
+                        val parsedTemp = tempText.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() && it in 25f..45f }
+                        val parsedCost = costText.replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f }
                         val visitedAt = localDateTimeToEpochMillis(LocalDateTime.of(selectedDate, selectedTime))
+                        val resolvedLeadCsv = if (!selectedDate.isBefore(LocalDate.now()) && useCustomReminder) {
+                            if (customLeadDays.isEmpty()) com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.DISABLED_TOKEN
+                            else com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec.format(customLeadDays)
+                        } else {
+                            null
+                        }
 
                         // Keep doctor name cleanly separated from any accidental trailing comment
                         val (cleanDocName, extraDocComment) = DoctorSuggestionHelper.splitDoctorNameAndComment(doctorNameText)
@@ -674,6 +741,8 @@ fun AddEditVisitSheet(
                                 keptAttachmentPaths = keptAttachmentPaths,
                                 newPhotoUris = newPhotoUris,
                                 newPdfUris = newPdfUris,
+                                reminderLeadDaysCsv = resolvedLeadCsv,
+                                syncVitalsToMedcard = syncVitalsToMedcard && (parsedWeight != null || parsedTemp != null),
                                 note = mergedNote
                             )
                         )

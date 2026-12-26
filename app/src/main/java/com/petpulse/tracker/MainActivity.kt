@@ -1,5 +1,6 @@
 package com.petpulse.tracker
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -8,29 +9,48 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.navigation.AiChatRoute
+import com.petpulse.tracker.core.navigation.CalendarRoute
 import com.petpulse.tracker.core.navigation.MainShellRoute
+import com.petpulse.tracker.core.navigation.NotificationSettingsRoute
 import com.petpulse.tracker.core.navigation.ShowcaseRoute
 import com.petpulse.tracker.core.notifications.CareEntryPoint
+import com.petpulse.tracker.core.notifications.NotificationDeepLink
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.feature.account.AccountViewModel
 import com.petpulse.tracker.feature.account.AuthGateScreen
 import com.petpulse.tracker.feature.account.AuthLoadingScreen
 import com.petpulse.tracker.feature.aichat.AiChatScreen
+import com.petpulse.tracker.feature.calendar.CalendarScreen
+import com.petpulse.tracker.feature.main.DockTab
 import com.petpulse.tracker.feature.main.MainAppShell
 import com.petpulse.tracker.feature.main.MainAppViewModel
+import com.petpulse.tracker.feature.settings.NotificationSettingsScreen
 import com.petpulse.tracker.feature.showcase.DesignShowcaseScreen
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 
+private data class PendingDeepLink(
+    val route: String,
+    val threadUuid: String? = null,
+    val petUuid: String? = null,
+    val nonce: Long = System.nanoTime()
+)
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private var pendingDeepLink by mutableStateOf<PendingDeepLink?>(null)
+
     override fun onStart() {
         super.onStart()
         EntryPointAccessors.fromApplication(applicationContext, CareEntryPoint::class.java)
@@ -45,9 +65,27 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLink(intent)?.let { pendingDeepLink = it }
+    }
+
+    private fun extractDeepLink(intent: Intent?): PendingDeepLink? {
+        val route = intent?.getStringExtra(NotificationDeepLink.EXTRA_OPEN_ROUTE)?.takeIf { it.isNotBlank() }
+            ?: return null
+        val threadUuid = intent.getStringExtra(NotificationDeepLink.EXTRA_THREAD_UUID)?.takeIf { it.isNotBlank() }
+        val petUuid = intent.getStringExtra(NotificationDeepLink.EXTRA_PET_UUID)?.takeIf { it.isNotBlank() }
+        intent.removeExtra(NotificationDeepLink.EXTRA_OPEN_ROUTE)
+        intent.removeExtra(NotificationDeepLink.EXTRA_THREAD_UUID)
+        intent.removeExtra(NotificationDeepLink.EXTRA_PET_UUID)
+        return PendingDeepLink(route = route, threadUuid = threadUuid, petUuid = petUuid)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingDeepLink = extractDeepLink(intent)
 
         setContent {
             val mainViewModel: MainAppViewModel = hiltViewModel()
@@ -103,6 +141,43 @@ class MainActivity : ComponentActivity() {
                     }
                     else -> {
                         val navController = rememberNavController()
+                        val safePopBack: () -> Unit = {
+                            if (navController.currentBackStackEntry?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+                                navController.popBackStack()
+                            }
+                        }
+
+                        val link = pendingDeepLink
+                        LaunchedEffect(link?.nonce) {
+                            if (link == null) return@LaunchedEffect
+                            when (link.route) {
+                                NotificationDeepLink.ROUTE_AI_CHAT -> {
+                                    navController.navigate(
+                                        AiChatRoute(petUuid = link.petUuid, threadUuid = link.threadUuid)
+                                    ) { launchSingleTop = true }
+                                }
+                                NotificationDeepLink.ROUTE_CALENDAR -> {
+                                    navController.navigate(CalendarRoute(petUuid = link.petUuid)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                                NotificationDeepLink.ROUTE_NOTIFICATIONS -> {
+                                    navController.navigate(NotificationSettingsRoute) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                                NotificationDeepLink.ROUTE_CARE -> {
+                                    link.petUuid?.let { mainViewModel.selectPet(it) }
+                                    mainViewModel.selectTab(DockTab.CARE)
+                                }
+                                NotificationDeepLink.ROUTE_TODAY -> {
+                                    link.petUuid?.let { mainViewModel.selectPet(it) }
+                                    mainViewModel.selectTab(DockTab.TODAY)
+                                }
+                            }
+                            pendingDeepLink = null
+                        }
+
                         NavHost(
                             navController = navController,
                             startDestination = MainShellRoute
@@ -111,15 +186,48 @@ class MainActivity : ComponentActivity() {
                                 MainAppShell(
                                     viewModel = mainViewModel,
                                     accountViewModel = accountViewModel,
-                                    onOpenShowcase = { navController.navigate(ShowcaseRoute) },
-                                    onOpenAiChat = { navController.navigate(AiChatRoute) }
+                                    onOpenShowcase = {
+                                        navController.navigate(ShowcaseRoute) { launchSingleTop = true }
+                                    },
+                                    onOpenAiChat = {
+                                        navController.navigate(AiChatRoute(petUuid = state.activePet?.uuid)) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenCalendar = {
+                                        navController.navigate(CalendarRoute(petUuid = state.activePet?.uuid)) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenNotificationSettings = {
+                                        navController.navigate(NotificationSettingsRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    }
                                 )
                             }
-                            composable<AiChatRoute> {
+                            composable<AiChatRoute> { backStackEntry ->
+                                val route = backStackEntry.toRoute<AiChatRoute>()
                                 AiChatScreen(
-                                    onBack = { navController.popBackStack() },
-                                    activePetUuid = state.activePet?.uuid
+                                    onBack = safePopBack,
+                                    activePetUuid = route.petUuid ?: state.activePet?.uuid,
+                                    initialThreadUuid = route.threadUuid
                                 )
+                            }
+                            composable<CalendarRoute> { backStackEntry ->
+                                val route = backStackEntry.toRoute<CalendarRoute>()
+                                CalendarScreen(
+                                    onBack = safePopBack,
+                                    onOpenNotifications = {
+                                        navController.navigate(NotificationSettingsRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    initialPetUuid = route.petUuid
+                                )
+                            }
+                            composable<NotificationSettingsRoute> {
+                                NotificationSettingsScreen(onBack = safePopBack)
                             }
                             composable<ShowcaseRoute> {
                                 DesignShowcaseScreen()

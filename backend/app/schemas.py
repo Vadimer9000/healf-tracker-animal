@@ -249,12 +249,14 @@ class SyncChangeItem(BaseModel):
 class SyncRequest(BaseModel):
     sinceServerTs: int = Field(default=0, ge=0)
     changes: list[SyncChangeItem] = Field(default_factory=list, max_length=2000)
+    limit: int = Field(default=500, ge=1, le=2000)
 
 
 class SyncResponse(BaseModel):
     serverTime: int
     acceptedUuids: list[str]
     changes: list[SyncChangeItem]
+    hasMore: bool = False
 
 
 # ---------- Files ----------

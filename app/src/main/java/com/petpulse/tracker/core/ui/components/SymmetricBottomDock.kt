@@ -325,17 +325,39 @@ fun SymmetricBottomDock(
                 .pointerInput(actions, arcOffsetsPx, hitRadiusPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val upBeforeLongPress = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            waitForUpOrCancellation()
+                        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                        var released = false
+                        var cancelled = false
+                        val startTime = System.currentTimeMillis()
+                        while (System.currentTimeMillis() - startTime < longPressTimeoutMs) {
+                            val event = withTimeoutOrNull(
+                                (longPressTimeoutMs - (System.currentTimeMillis() - startTime)).coerceAtLeast(1L)
+                            ) {
+                                awaitPointerEvent()
+                            } ?: break
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null) {
+                                cancelled = true
+                                break
+                            }
+                            if (change.isConsumed) {
+                                cancelled = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                released = true
+                                break
+                            }
                         }
 
-                        if (upBeforeLongPress != null) {
+                        if (cancelled) return@awaitEachGesture
+                        if (released) {
                             haptics.tick()
                             onQuickAddClick()
                             return@awaitEachGesture
                         }
 
-                        // Long press triggered -> open radial menu and track finger
+                        // Genuine long press -> open radial menu and track finger
                         isRadialOpen = true
                         hoveredIndex = -1
                         haptics.heavyAction()

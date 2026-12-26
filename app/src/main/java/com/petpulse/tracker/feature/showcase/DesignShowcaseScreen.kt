@@ -55,7 +55,6 @@ import com.petpulse.tracker.core.designsystem.OrganicMeshBackground
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
-import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.preferences.PresetCities
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.ui.components.AmbidextrousSwipeCard
@@ -253,10 +252,10 @@ fun DesignShowcaseScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp)
                     ) {
-                        SectionTitle("Задачи дня (Ambidextrous Swipe)")
+                        SectionTitle("Задачи дня (Swipe)")
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${HandednessLogic.swipeHint(HandednessMode.STANDARD)} · удержание — панель действий",
+                            text = "${HandednessLogic.swipeHint()} · удержание — панель действий",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -271,7 +270,6 @@ fun DesignShowcaseScreen(
                         subtitle = task.subtitle,
                         timeBadge = task.timeBadge,
                         completed = task.completed,
-                        handednessMode = HandednessMode.STANDARD,
                         onComplete = {
                             val prev = task
                             val updated = task.copy(completed = !task.completed, skipped = false)

@@ -100,10 +100,10 @@ fun BreathingCounterSheet(
 
     LaunchedEffect(isRunning, targetDurationSec, visible) {
         if (!visible || !isRunning) return@LaunchedEffect
-        val startWall = System.currentTimeMillis() - elapsedMillis
+        val startElapsed = android.os.SystemClock.elapsedRealtime() - elapsedMillis
         val targetMillis = targetDurationSec * 1000L
         while (isRunning) {
-            val nowElapsed = (System.currentTimeMillis() - startWall).coerceAtMost(targetMillis)
+            val nowElapsed = (android.os.SystemClock.elapsedRealtime() - startElapsed).coerceAtMost(targetMillis)
             elapsedMillis = nowElapsed
             if (nowElapsed >= targetMillis) {
                 isRunning = false
@@ -118,8 +118,8 @@ fun BreathingCounterSheet(
     val elapsedSeconds = (elapsedMillis / 1000L).toInt()
     val remainingSeconds = ceil(((targetDurationSec * 1000L - elapsedMillis).coerceAtLeast(0L)) / 1000.0).toInt()
     val progress = (elapsedMillis.toFloat() / (targetDurationSec * 1000f)).coerceIn(0f, 1f)
-    val liveBpm = if (elapsedMillis >= 2000L) {
-        BreathingCounterLogic.calculateBpm(tapCount, (elapsedMillis / 1000.0).toInt().coerceAtLeast(1))
+    val liveBpm = if (elapsedMillis >= 2000L && tapCount > 0) {
+        ((tapCount.toDouble() / (elapsedMillis / 1000.0)) * 60.0).toInt()
     } else {
         0
     }
@@ -130,7 +130,6 @@ fun BreathingCounterSheet(
         isFinished = false
         tapCount = 0
         elapsedMillis = 0L
-        note = ""
     }
 
     GlassBottomSheet(visible = visible, onDismiss = onDismiss) {

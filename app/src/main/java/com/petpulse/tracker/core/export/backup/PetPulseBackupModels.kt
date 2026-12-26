@@ -1,6 +1,11 @@
 package com.petpulse.tracker.core.export.backup
 
+import com.petpulse.tracker.core.model.AiChangeLogEntry
+import com.petpulse.tracker.core.model.AiChatMessage
+import com.petpulse.tracker.core.model.AiChatThread
 import com.petpulse.tracker.core.model.BreathingRecord
+import com.petpulse.tracker.core.model.CustomMetricDefinition
+import com.petpulse.tracker.core.model.CustomMetricRecord
 import com.petpulse.tracker.core.model.FoodProfile
 import com.petpulse.tracker.core.model.FoodTransition
 import com.petpulse.tracker.core.model.MedicationSchedule
@@ -34,7 +39,14 @@ data class PetPulseBackupPayload(
     val taskActionLogs: List<TaskActionLog> = emptyList(),
     val vetClinics: List<VetClinic> = emptyList(),
     val vetDoctors: List<VetDoctor> = emptyList(),
-    val vetVisits: List<VetVisit> = emptyList()
+    val vetVisits: List<VetVisit> = emptyList(),
+    val customMetrics: List<CustomMetricDefinition> = emptyList(),
+    val customMetricRecords: List<CustomMetricRecord> = emptyList(),
+    val aiChatThreads: List<AiChatThread> = emptyList(),
+    val aiChatMessages: List<AiChatMessage> = emptyList(),
+    val aiChangeLogs: List<AiChangeLogEntry> = emptyList(),
+    val aiAnalysisRecords: List<BackupAiAnalysisRecord> = emptyList(),
+    val bundledMediaCount: Int = 0
 ) {
     val activePetsCount: Int
         get() = pets.count { !it.isDeleted }
@@ -53,12 +65,29 @@ data class PetPulseBackupPayload(
             taskActionLogs.size +
             vetClinics.size +
             vetDoctors.size +
-            vetVisits.size
+            vetVisits.size +
+            customMetrics.size +
+            customMetricRecords.size +
+            aiChatThreads.size +
+            aiChatMessages.size +
+            aiChangeLogs.size +
+            aiAnalysisRecords.size
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
+
+@Serializable
+data class BackupAiAnalysisRecord(
+    val uuid: String,
+    val petUuid: String,
+    val kind: String,
+    val title: String,
+    val summary: String,
+    val responseJson: String,
+    val createdAt: Long
+)
 
 enum class BackupImportMode(val labelRu: String, val descriptionRu: String) {
     MERGE_BY_UPDATED_AT(
@@ -73,5 +102,6 @@ enum class BackupImportMode(val labelRu: String, val descriptionRu: String) {
 
 data class BackupSummary(
     val petsCount: Int,
-    val totalRecordsCount: Int
+    val totalRecordsCount: Int,
+    val mediaFilesCount: Int = 0
 )

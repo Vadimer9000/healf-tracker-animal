@@ -156,6 +156,7 @@ class MockAIProvider(AIProvider):
 def test_settings(tmp_path: Path) -> Settings:
     return Settings(
         jwt_secret="test-jwt-secret-key-for-unit-tests-only",
+        environment="test",
         admin_token="test-admin-secret-token",
         database_path=str(tmp_path / "test_petpulse.db"),
         uploads_dir=str(tmp_path / "uploads"),

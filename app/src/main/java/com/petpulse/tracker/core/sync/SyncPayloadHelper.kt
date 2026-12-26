@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object SyncPayloadHelper {
     const val FILE_REF_PREFIX = "petpulse-file://"
 
-    // Strict 17 entityType names matching backend/app/config.py
+    // Strict 19 entityType names matching backend/app/config.py
     const val ENTITY_PETS = "pets"
     const val ENTITY_WEIGHT_RECORDS = "weightRecords"
     const val ENTITY_TEMPERATURE_RECORDS = "temperatureRecords"
@@ -101,10 +101,17 @@ object SyncPayloadHelper {
 
     fun extensionForMimeOrName(mimeType: String?, fileId: String): String {
         val lowerId = fileId.lowercase()
+        val lowerMime = mimeType?.lowercase().orEmpty()
         return when {
-            lowerId.endsWith(".pdf") || mimeType == "application/pdf" -> ".pdf"
-            lowerId.endsWith(".png") || mimeType == "image/png" -> ".png"
-            lowerId.endsWith(".webp") || mimeType == "image/webp" -> ".webp"
+            lowerId.endsWith(".pdf") || lowerMime == "application/pdf" -> ".pdf"
+            lowerId.endsWith(".png") || lowerMime == "image/png" -> ".png"
+            lowerId.endsWith(".webp") || lowerMime == "image/webp" -> ".webp"
+            lowerId.endsWith(".m4a") || lowerMime in setOf("audio/mp4", "audio/m4a", "audio/x-m4a") -> ".m4a"
+            lowerId.endsWith(".aac") || lowerMime == "audio/aac" -> ".aac"
+            lowerId.endsWith(".ogg") || lowerMime == "audio/ogg" -> ".ogg"
+            lowerId.endsWith(".webm") || lowerMime == "audio/webm" -> ".webm"
+            lowerId.endsWith(".wav") || lowerMime in setOf("audio/wav", "audio/x-wav") -> ".wav"
+            lowerId.endsWith(".mp3") || lowerMime == "audio/mpeg" -> ".mp3"
             else -> ".jpg"
         }
     }

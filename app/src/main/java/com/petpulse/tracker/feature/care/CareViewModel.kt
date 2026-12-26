@@ -449,12 +449,48 @@ class CareViewModel @Inject constructor(
                     administeredAt = request.administeredAtMillis,
                     nextDueDateEpochDay = request.nextDueDateEpochDay,
                     autoDewormingDaysBefore = request.autoDewormingDaysBefore,
+                    reminderLeadDaysCsv = request.reminderLeadDaysCsv,
+                    clinicBookingEnabled = request.clinicBookingEnabled,
                     stickerPhotoPath = photoPath,
                     note = request.note,
                     createdAt = existing?.createdAt ?: request.administeredAtMillis
                 )
             )
             onSaved()
+        }
+    }
+
+    fun completePreventativeCycle(
+        record: PreventativeRecord,
+        brandOrVaccine: String?,
+        batchNumber: String?,
+        nextDueDateEpochDay: Long?,
+        onDone: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            careRepository.savePreventative(record.copy(nextDueDateEpochDay = null, updatedAt = now))
+            careRepository.savePreventative(
+                PreventativeRecord(
+                    uuid = UUID.randomUUID().toString(),
+                    petUuid = record.petUuid,
+                    type = record.type,
+                    title = record.title,
+                    brandOrVaccine = brandOrVaccine ?: record.brandOrVaccine,
+                    batchNumber = batchNumber,
+                    isRabies = record.isRabies,
+                    administeredAt = now,
+                    nextDueDateEpochDay = nextDueDateEpochDay,
+                    autoDewormingDaysBefore = record.autoDewormingDaysBefore,
+                    reminderLeadDaysCsv = record.reminderLeadDaysCsv,
+                    reminderTimeMinutes = record.reminderTimeMinutes,
+                    clinicBookingEnabled = record.clinicBookingEnabled,
+                    note = record.note,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            onDone()
         }
     }
 

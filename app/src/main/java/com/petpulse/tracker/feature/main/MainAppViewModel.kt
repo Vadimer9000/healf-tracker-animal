@@ -44,7 +44,6 @@ import com.petpulse.tracker.core.model.TemperatureRecord
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
-import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.preferences.UserPreferences
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
@@ -568,12 +567,6 @@ class MainAppViewModel @Inject constructor(
             todayFilterPetUuid.value = null
             reminderScheduler.rescheduleAll()
             onDone()
-        }
-    }
-
-    fun setHandednessMode(mode: HandednessMode) {
-        viewModelScope.launch {
-            preferencesRepository.setHandednessMode(mode)
         }
     }
 

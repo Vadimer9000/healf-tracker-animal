@@ -49,7 +49,7 @@ fun CityPickerSheet(
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
-    var query by remember(visible, currentCity) { mutableStateOf(currentCity) }
+    var query by remember(visible) { mutableStateOf("") }
 
     val filteredCities = remember(query) {
         val trimmed = query.trim()

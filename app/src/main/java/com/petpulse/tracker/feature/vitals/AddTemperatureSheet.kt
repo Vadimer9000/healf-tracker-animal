@@ -204,7 +204,8 @@ fun AddTemperatureSheet(
                         listOf(
                             TempMeasurementSite.RECTAL,
                             TempMeasurementSite.EAR,
-                            TempMeasurementSite.SURFACE
+                            TempMeasurementSite.SURFACE,
+                            TempMeasurementSite.OTHER
                         ).forEach { candidate ->
                             SelectablePillChip(
                                 label = candidate.labelRu,

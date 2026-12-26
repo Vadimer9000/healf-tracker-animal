@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Strict whitelist matching all 17 record lists synced with Android PetPulse
+# Strict whitelist matching all 19 record lists synced with Android PetPulse
 SYNC_ENTITY_TYPES: tuple[str, ...] = (
     "pets",
     "weightRecords",
@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     )
 
     jwt_secret: str = Field(default="dev-insecure-change-me-in-production")
+    environment: Literal["dev", "development", "test", "production"] = Field(default="production")
     admin_token: str = Field(default="")
 
     database_path: str = Field(default="/data/petpulse.db")
@@ -89,6 +90,8 @@ class Settings(BaseSettings):
 
     default_ai_monthly_quota: int = Field(default=50, ge=0)
     max_upload_mb: int = Field(default=10, ge=1, le=50)
+    max_total_ai_upload_mb: int = Field(default=20, ge=1, le=100)
+    ai_rate_limit_per_minute: int = Field(default=12, ge=1, le=120)
 
     # SMTP settings for password recovery emails
     smtp_host: str = Field(default="")
@@ -121,6 +124,10 @@ class Settings(BaseSettings):
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def max_total_ai_upload_bytes(self) -> int:
+        return self.max_total_ai_upload_mb * 1024 * 1024
 
     @property
     def db_path(self) -> Path:

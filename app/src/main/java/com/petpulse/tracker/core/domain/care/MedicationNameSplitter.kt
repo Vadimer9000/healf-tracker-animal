@@ -5,9 +5,11 @@ package com.petpulse.tracker.core.domain.care
  * so the user can optionally split them into independent MedicationSchedule items.
  */
 object MedicationNameSplitter {
+    private val SPLIT_REGEX = Regex("""(?<!\d),(?!\d)|;""")
+
     fun split(rawName: String): List<String> {
         val parts = rawName
-            .split(',', ';')
+            .split(SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.length >= 2 }
         val unique = LinkedHashSet<String>()

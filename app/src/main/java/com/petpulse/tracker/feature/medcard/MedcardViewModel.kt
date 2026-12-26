@@ -83,10 +83,12 @@ sealed interface TimelineFilter {
 fun PreventativeType.toPetModule(): PetModule = when (this) {
     PreventativeType.VACCINATION -> PetModule.VACCINATIONS
     PreventativeType.DEWORMING, PreventativeType.FLEA_TICK -> PetModule.ANTIPARASITIC
-    PreventativeType.CLAWS_BEAK_TEETH -> PetModule.TEETH_CLAWS_BEAK
+    PreventativeType.CLAWS_BEAK_TEETH, PreventativeType.GROOMING_BATH,
+    PreventativeType.EAR_CLEANING, PreventativeType.TEETH_CLEANING,
+    PreventativeType.ANAL_GLANDS -> PetModule.TEETH_CLAWS_BEAK
     PreventativeType.CAGE_CLEANING -> PetModule.CAGE_CLEANING
     PreventativeType.VITAMIN_C -> PetModule.VITAMIN_C
-    PreventativeType.OTHER -> PetModule.SYMPTOMS
+    PreventativeType.CHECKUP, PreventativeType.OTHER -> PetModule.SYMPTOMS
 }
 
 @Immutable

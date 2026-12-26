@@ -10,7 +10,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.petpulse.tracker.core.preferences.ColorPalette
 
@@ -21,7 +23,7 @@ private fun PetPulseColors.toMaterialColorScheme() = if (isDark) {
         primary = primary,
         onPrimary = onPrimary,
         secondary = honey,
-        onSecondary = honeyText,
+        onSecondary = Color(0xFF261A00),
         background = canvas,
         onBackground = textPrimary,
         surface = glassSurfaceFallback,
@@ -30,14 +32,14 @@ private fun PetPulseColors.toMaterialColorScheme() = if (isDark) {
         onSurfaceVariant = textSecondary,
         error = terracotta,
         onError = onTerracotta,
-        outline = glassBorder
+        outline = textSecondary.copy(alpha = 0.32f)
     )
 } else {
     lightColorScheme(
         primary = primary,
         onPrimary = onPrimary,
         secondary = honey,
-        onSecondary = honeyText,
+        onSecondary = Color(0xFF2D1E00),
         background = canvas,
         onBackground = textPrimary,
         surface = glassSurfaceFallback,
@@ -46,7 +48,7 @@ private fun PetPulseColors.toMaterialColorScheme() = if (isDark) {
         onSurfaceVariant = textSecondary,
         error = terracotta,
         onError = onTerracotta,
-        outline = glassBorder
+        outline = textSecondary.copy(alpha = 0.32f)
     )
 }
 
@@ -73,12 +75,14 @@ fun PetPulseTheme(
     }
     val haptics = rememberAppHaptics(enabled = hapticsEnabled)
 
+    val colorScheme = remember(palette) { palette.toMaterialColorScheme() }
+
     CompositionLocalProvider(
         LocalPetPulseColors provides palette,
         LocalAppHaptics provides haptics
     ) {
         MaterialTheme(
-            colorScheme = palette.toMaterialColorScheme(),
+            colorScheme = colorScheme,
             typography = PetPulseTypography,
             shapes = PetPulseShapes,
             content = content

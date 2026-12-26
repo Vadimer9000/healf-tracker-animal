@@ -2,7 +2,6 @@ package com.petpulse.tracker.feature.showcase
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.petpulse.tracker.core.preferences.HandednessMode
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.preferences.UserPreferences
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
@@ -28,12 +27,6 @@ class ShowcaseViewModel @Inject constructor(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             preferencesRepository.setThemeMode(mode)
-        }
-    }
-
-    fun setHandednessMode(mode: HandednessMode) {
-        viewModelScope.launch {
-            preferencesRepository.setHandednessMode(mode)
         }
     }
 

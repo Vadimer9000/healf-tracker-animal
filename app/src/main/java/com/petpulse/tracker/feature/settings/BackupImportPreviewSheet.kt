@@ -123,10 +123,41 @@ fun BackupImportPreviewSheet(
                     color = colors.textSecondary
                 )
                 Text(
-                    text = "Приёмов: ${payload.vetVisits.size} · Клиник: ${payload.vetClinics.size} · Курсов: ${payload.treatmentEpisodes.size} · Замеров веса: ${payload.weightRecords.size}",
+                    text = "Приёмов: ${payload.vetVisits.size} · Клиник: ${payload.vetClinics.size} · Врачей: ${payload.vetDoctors.size} · Курсов: ${payload.treatmentEpisodes.size}",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
+                Text(
+                    text = "Вес: ${payload.weightRecords.size} · Темп.: ${payload.temperatureRecords.size} · ЧДД: ${payload.breathingRecords.size} · Симпт.: ${payload.symptomLogs.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = "Лекарств: ${payload.medicationSchedules.size} · Профил.: ${payload.preventativeRecords.size} · Кормов: ${payload.foodProfiles.size} · Метрик: ${payload.customMetrics.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = "Чатов ИИ: ${payload.aiChatThreads.size} (сообщ.: ${payload.aiChatMessages.size}) · Анализов ИИ: ${payload.aiAnalysisRecords.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = if (payload.bundledMediaCount > 0) {
+                        "Медиафайлов в архиве: ${payload.bundledMediaCount}"
+                    } else {
+                        "Внимание: в этом файле нет вложенных фото/PDF/аудио."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (payload.bundledMediaCount > 0) colors.primary else colors.honeyText
+                )
+                if (payload.schemaVersion > PetPulseBackupPayload.CURRENT_SCHEMA_VERSION) {
+                    Text(
+                        text = "Копия создана в более новой версии приложения (схема ${payload.schemaVersion}). Обновите приложение перед импортом.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.terracotta
+                    )
+                }
             }
 
             Text(
@@ -186,6 +217,7 @@ fun BackupImportPreviewSheet(
                     text = if (selectedMode == BackupImportMode.REPLACE_ALL) "Заменить" else "Объединить",
                     containerColor = if (selectedMode == BackupImportMode.REPLACE_ALL) colors.terracotta else colors.primary,
                     contentColor = if (selectedMode == BackupImportMode.REPLACE_ALL) colors.onTerracotta else colors.onPrimary,
+                    enabled = payload.schemaVersion <= PetPulseBackupPayload.CURRENT_SCHEMA_VERSION,
                     onClick = {
                         haptics.confirm()
                         onConfirmImport(selectedMode)
