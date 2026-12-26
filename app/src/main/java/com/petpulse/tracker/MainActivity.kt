@@ -31,8 +31,8 @@ import com.petpulse.tracker.feature.account.AccountViewModel
 import com.petpulse.tracker.feature.account.AuthGateScreen
 import com.petpulse.tracker.feature.account.AuthLoadingScreen
 import com.petpulse.tracker.feature.aichat.AiChatScreen
+import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.feature.calendar.CalendarScreen
-import com.petpulse.tracker.feature.main.DockTab
 import com.petpulse.tracker.feature.main.MainAppShell
 import com.petpulse.tracker.feature.main.MainAppViewModel
 import com.petpulse.tracker.feature.settings.NotificationSettingsScreen

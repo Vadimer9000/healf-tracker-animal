@@ -594,14 +594,11 @@ async def test_gemini_chat_runs_post_proposal_verification_pass(monkeypatch):
     }, ensure_ascii=False)
 
     # 1. With proposedActions + photo + PDF: runs 2nd pass with temp=0.0, high res, and all media
-    monkeypatch.setattr(
-        provider,
-        "_make_client",
-        lambda: FakeClient([
-            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": draft_json}]}}]}),
-            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": verify_json}]}}]}),
-        ]),
-    )
+    client_1 = FakeClient([
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": draft_json}]}}]}),
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": verify_json}]}}]}),
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: client_1)
     payload = ChatProviderInput(
         household_context_json='{"pets":[{"uuid":"pet-1","name":"Рекс","species":"DOG"}]}',
         history_json="[]",
@@ -654,14 +651,14 @@ async def test_gemini_chat_runs_post_proposal_verification_pass(monkeypatch):
 
     # 3. Verification pass failure degrades gracefully to SKIPPED without losing draft
     captured_bodies.clear()
-    monkeypatch.setattr(
-        provider,
-        "_make_client",
-        lambda: FakeClient([
-            httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": draft_json}]}}]}),
-            httpx.Response(503),
-        ]),
-    )
+    client_3 = FakeClient([
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": draft_json}]}}]}),
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(503),
+        httpx.Response(503),
+    ])
+    monkeypatch.setattr(provider, "_make_client", lambda: client_3)
     skip_res = await provider.chat(payload)
     assert len(skip_res.proposedActions) == 1
     assert skip_res.verification is not None

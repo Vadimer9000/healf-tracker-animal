@@ -201,11 +201,11 @@ fun CompletePreventativeSheet(
     GlassCalendarSheet(
         visible = showDatePicker,
         initialDate = nextDueDate ?: today.plusMonths(1),
-        minDate = today.plusDays(1),
+        minYear = today.year,
         title = "Следующая дата",
         onDismiss = { showDatePicker = false },
         onConfirm = { picked ->
-            nextDueDate = picked
+            nextDueDate = if (picked.isBefore(today.plusDays(1))) today.plusDays(1) else picked
             showDatePicker = false
         }
     )
