@@ -497,6 +497,24 @@ class MainAppViewModel @Inject constructor(
         }
     }
 
+    fun setSeasonalThemesEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSeasonalThemesEnabled(enabled)
+        }
+    }
+
+    fun setBirthdayThemeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setBirthdayThemeEnabled(enabled)
+        }
+    }
+
+    fun setBackgroundPawsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setBackgroundPawsEnabled(enabled)
+        }
+    }
+
     fun setHapticsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setHapticsEnabled(enabled)

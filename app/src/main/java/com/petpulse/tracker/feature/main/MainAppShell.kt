@@ -653,6 +653,11 @@ fun MainAppShell(
                 onDismiss = { showSettingsSheet = false },
                 onThemeModeChange = viewModel::setThemeMode,
                 onColorPaletteChange = viewModel::setColorPalette,
+                onSeasonalThemesEnabledChange = viewModel::setSeasonalThemesEnabled,
+                onBirthdayThemeEnabledChange = viewModel::setBirthdayThemeEnabled,
+                onBackgroundPawsEnabledChange = viewModel::setBackgroundPawsEnabled,
+                activeSeasonalOverlay = com.petpulse.tracker.core.designsystem.LocalPetPulseSeasonalOverlay.current,
+                hasAccountBirthDate = !accountState.session.birthDate.isNullOrBlank(),
                 onHapticsEnabledChange = viewModel::setHapticsEnabled,
                 onAutoSyncEnabledChange = viewModel::setAutoSyncEnabled,
                 onAutoSyncWifiOnlyChange = viewModel::setAutoSyncWifiOnly,
@@ -1706,6 +1711,9 @@ fun MainAppShell(
                 },
                 onUpdateDisplayName = { newName ->
                     accountViewModel.updateDisplayName(newName) { _, msg -> toastState.show(msg) }
+                },
+                onUpdateBirthDate = { isoDate ->
+                    accountViewModel.updateBirthDate(isoDate) { _, msg -> toastState.show(msg) }
                 },
                 onChangeEmail = { newEmail, currentPass ->
                     accountViewModel.changeEmail(newEmail, currentPass) { _, msg -> toastState.show(msg) }

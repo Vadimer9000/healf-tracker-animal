@@ -482,3 +482,111 @@ fun dynamicPetPulseColors(scheme: ColorScheme, darkTheme: Boolean): PetPulseColo
         onTerracotta = scheme.onError
     )
 }
+
+// Seasonal: New Year (Dec 15 – Jan 15) — frosted winter spruce, muted cranberry, champagne gold
+val NewYearLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFF2F6FA),
+    blobPrimary = Color(0xFFD6EADF),
+    blobSecondary = Color(0xFFF5E3E6),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.44f),
+    glassBorder = Color(0xFF15322A).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFFE7EFF3),
+    surfaceLevel3 = Color(0xFFD8E4EA),
+    primary = Color(0xFF1B6B52),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFC9962B),
+    honeyBg = Color(0xFFFBF2D7),
+    honeyText = Color(0xFF5A3F09),
+    textPrimary = Color(0xFF112026),
+    textSecondary = Color(0xFF4B5D66),
+    terracotta = Color(0xFFA82E3B),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF0A161C).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF0E232B).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val NewYearDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF0B1416),
+    blobPrimary = Color(0xFF122C24),
+    blobSecondary = Color(0xFF2B171D),
+    glassSurface = Color(0xFF121E21).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF121E21),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.05f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.09f),
+    secondarySurface = Color(0xFF1A292C),
+    surfaceLevel3 = Color(0xFF24363A),
+    primary = Color(0xFF58D0A8),
+    onPrimary = Color(0xFF06241B),
+    honey = Color(0xFFF0C665),
+    honeyBg = Color(0xFF2E2716),
+    honeyText = Color(0xFFF8DFA0),
+    textPrimary = Color(0xFFEDF5F7),
+    textSecondary = Color(0xFF8EA5AE),
+    terracotta = Color(0xFFE87886),
+    onTerracotta = Color(0xFF280D11),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.44f),
+    petAccents = DarkPetAccents
+)
+
+// Seasonal: Birthday — warm ivory-blush, festive berry-plum, champagne gold
+val BirthdayLightColors = PetPulseColors(
+    isDark = false,
+    canvas = Color(0xFFFBF5F6),
+    blobPrimary = Color(0xFFF3DEF0),
+    blobSecondary = Color(0xFFFAEBCE),
+    glassSurface = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+    glassSurfaceFallback = Color(0xFFFFFFFF),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.42f),
+    glassBorder = Color(0xFF331B30).copy(alpha = 0.08f),
+    secondarySurface = Color(0xFFF3EAF0),
+    surfaceLevel3 = Color(0xFFE8DBE4),
+    primary = Color(0xFF8E4182),
+    onPrimary = Color(0xFFFFFFFF),
+    honey = Color(0xFFC99220),
+    honeyBg = Color(0xFFFDF2D3),
+    honeyText = Color(0xFF5B3F06),
+    textPrimary = Color(0xFF231722),
+    textSecondary = Color(0xFF5F4E5D),
+    terracotta = Color(0xFFB83E46),
+    onTerracotta = Color(0xFFFFFFFF),
+    scrim = Color(0xFF1A0E19).copy(alpha = 0.42f),
+    dockShadow = Color(0xFF231722).copy(alpha = 0.10f),
+    petAccents = LightPetAccents
+)
+
+val BirthdayDarkColors = PetPulseColors(
+    isDark = true,
+    canvas = Color(0xFF150F17),
+    blobPrimary = Color(0xFF2D192B),
+    blobSecondary = Color(0xFF2E2313),
+    glassSurface = Color(0xFF1E1621).copy(alpha = 0.94f),
+    glassSurfaceFallback = Color(0xFF1E1621),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.05f),
+    glassBorder = Color(0xFFFFFFFF).copy(alpha = 0.09f),
+    secondarySurface = Color(0xFF281F2B),
+    surfaceLevel3 = Color(0xFF35293A),
+    primary = Color(0xFFDE9AD3),
+    onPrimary = Color(0xFF2A0F26),
+    honey = Color(0xFFF3C866),
+    honeyBg = Color(0xFF312814),
+    honeyText = Color(0xFFFBE19F),
+    textPrimary = Color(0xFFF6F0F5),
+    textSecondary = Color(0xFFAC9AA9),
+    terracotta = Color(0xFFED8189),
+    onTerracotta = Color(0xFF2A0F11),
+    scrim = Color(0xFF000000).copy(alpha = 0.68f),
+    dockShadow = Color(0xFF000000).copy(alpha = 0.44f),
+    petAccents = DarkPetAccents
+)
+
+fun seasonalPetPulseColorsFor(overlay: SeasonalThemeOverlay, darkTheme: Boolean): PetPulseColors? = when (overlay) {
+    SeasonalThemeOverlay.NONE -> null
+    SeasonalThemeOverlay.NEW_YEAR -> if (darkTheme) NewYearDarkColors else NewYearLightColors
+    SeasonalThemeOverlay.BIRTHDAY -> if (darkTheme) BirthdayDarkColors else BirthdayLightColors
+}

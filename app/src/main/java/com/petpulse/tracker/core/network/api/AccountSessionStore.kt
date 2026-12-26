@@ -30,6 +30,7 @@ data class AccountSession(
     val displayName: String = "",
     val avatarFileId: String? = null,
     val localAvatarPath: String? = null,
+    val birthDate: String? = null,
     val householdId: String = "",
     val householdName: String = "",
     val isHouseholdOwner: Boolean = false,
@@ -77,6 +78,7 @@ class AccountSessionStore @Inject constructor(
         val DISPLAY_NAME = stringPreferencesKey("display_name")
         val AVATAR_FILE_ID = stringPreferencesKey("avatar_file_id")
         val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
+        val BIRTH_DATE = stringPreferencesKey("birth_date")
         val HOUSEHOLD_ID = stringPreferencesKey("household_id")
         val HOUSEHOLD_NAME = stringPreferencesKey("household_name")
         val IS_HOUSEHOLD_OWNER = booleanPreferencesKey("is_household_owner")
@@ -113,6 +115,7 @@ class AccountSessionStore @Inject constructor(
                 displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
                 avatarFileId = prefs[Keys.AVATAR_FILE_ID]?.takeIf { it.isNotBlank() },
                 localAvatarPath = prefs[Keys.LOCAL_AVATAR_PATH]?.takeIf { it.isNotBlank() },
+                birthDate = prefs[Keys.BIRTH_DATE]?.takeIf { it.isNotBlank() },
                 householdId = prefs[Keys.HOUSEHOLD_ID].orEmpty(),
                 householdName = prefs[Keys.HOUSEHOLD_NAME].orEmpty(),
                 isHouseholdOwner = prefs[Keys.IS_HOUSEHOLD_OWNER] ?: false,
@@ -212,6 +215,17 @@ class AccountSessionStore @Inject constructor(
         }
     }
 
+    suspend fun setBirthDate(isoDate: String?) {
+        dataStore.edit { prefs ->
+            val cleaned = isoDate?.trim().orEmpty()
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.BIRTH_DATE)
+            } else {
+                prefs[Keys.BIRTH_DATE] = cleaned
+            }
+        }
+    }
+
     suspend fun clearAuthKeepingServerUrl() {
         dataStore.edit { prefs ->
             prefs.remove(Keys.ACCESS_TOKEN_ENC)
@@ -221,6 +235,7 @@ class AccountSessionStore @Inject constructor(
             prefs.remove(Keys.DISPLAY_NAME)
             prefs.remove(Keys.AVATAR_FILE_ID)
             prefs.remove(Keys.LOCAL_AVATAR_PATH)
+            prefs.remove(Keys.BIRTH_DATE)
             prefs.remove(Keys.HOUSEHOLD_ID)
             prefs.remove(Keys.HOUSEHOLD_NAME)
             prefs.remove(Keys.IS_HOUSEHOLD_OWNER)
@@ -262,6 +277,9 @@ class AccountSessionStore @Inject constructor(
         } else {
             prefs.remove(Keys.AVATAR_FILE_ID)
             prefs.remove(Keys.LOCAL_AVATAR_PATH)
+        }
+        if (!profile.birthDate.isNullOrBlank()) {
+            prefs[Keys.BIRTH_DATE] = profile.birthDate.trim()
         }
         prefs[Keys.HOUSEHOLD_ID] = profile.householdId
         profile.household?.let { hh ->

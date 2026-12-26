@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -50,6 +52,7 @@ import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
+import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
 import com.petpulse.tracker.core.ui.components.GlassDestructiveTextButton
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
@@ -57,6 +60,9 @@ import com.petpulse.tracker.core.ui.components.GlassPasswordField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
 import java.io.File
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
 fun AccountSettingsSheet(
@@ -66,6 +72,7 @@ fun AccountSettingsSheet(
     onUploadAvatar: (Uri) -> Unit,
     onDeleteAvatar: () -> Unit,
     onUpdateDisplayName: (String) -> Unit,
+    onUpdateBirthDate: (String?) -> Unit = {},
     onChangeEmail: (newEmail: String, currentPassword: String) -> Unit,
     onChangePassword: (currentPassword: String, newPassword: String, confirmPassword: String) -> Unit,
     onLogoutAll: () -> Unit,
@@ -91,6 +98,11 @@ fun AccountSettingsSheet(
     var deletePassword by remember(visible) { mutableStateOf("") }
     var showLogoutAllConfirm by remember(visible) { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember(visible) { mutableStateOf(false) }
+    var showBirthDatePicker by remember(visible) { mutableStateOf(false) }
+    val birthDateFormatter = remember { DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru")) }
+    val parsedBirthDate = remember(session.birthDate) {
+        session.birthDate?.let { raw -> runCatching { LocalDate.parse(raw) }.getOrNull() }
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -238,6 +250,63 @@ fun AccountSettingsSheet(
                 )
             }
 
+            // Birth date (activates birthday theme on that day)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PetPulseRadii.Card))
+                    .background(colors.secondarySurface)
+                    .clickable {
+                        haptics.tick()
+                        showBirthDatePicker = true
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cake,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Дата рождения",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = parsedBirthDate?.format(birthDateFormatter)
+                                ?: "Не указана · для праздничной темы",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (parsedBirthDate != null) colors.primary else colors.textSecondary
+                        )
+                    }
+                }
+                if (parsedBirthDate != null) {
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            onUpdateBirthDate(null)
+                        }
+                    ) {
+                        Text("Убрать", color = colors.textSecondary)
+                    }
+                } else {
+                    Text(
+                        text = "Выбрать",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.primary
+                    )
+                }
+            }
+
             // Email
             CollapsibleGlassSection(
                 title = "Email",
@@ -372,6 +441,22 @@ fun AccountSettingsSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
         }
+    }
+
+    if (showBirthDatePicker) {
+        GlassCalendarSheet(
+            visible = true,
+            initialDate = parsedBirthDate ?: LocalDate.of(1995, 1, 1),
+            maxDate = LocalDate.now(),
+            minYear = 1920,
+            title = "Дата рождения",
+            onDismiss = { showBirthDatePicker = false },
+            onConfirm = { picked ->
+                haptics.confirm()
+                onUpdateBirthDate(picked.toString())
+                showBirthDatePicker = false
+            }
+        )
     }
 
     if (showLogoutAllConfirm) {

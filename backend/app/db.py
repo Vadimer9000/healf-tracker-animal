@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
     display_name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     household_id TEXT NOT NULL,
+    avatar_file_id TEXT,
+    birth_date TEXT,
     is_premium INTEGER NOT NULL DEFAULT 0 CHECK (is_premium IN (0, 1)),
     premium_until INTEGER,
     ai_quota_limit INTEGER NOT NULL DEFAULT 50,
@@ -167,6 +169,8 @@ async def init_schema(conn: aiosqlite.Connection) -> None:
         user_cols = {row["name"] for row in await cur.fetchall()}
     if "avatar_file_id" not in user_cols:
         await conn.execute("ALTER TABLE users ADD COLUMN avatar_file_id TEXT")
+    if "birth_date" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN birth_date TEXT")
     await conn.commit()
 
 

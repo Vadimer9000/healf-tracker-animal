@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -91,15 +92,34 @@ class ResetPasswordRequest(BaseModel):
 
 
 class UpdateProfileRequest(BaseModel):
-    displayName: str = Field(..., min_length=1, max_length=80)
+    displayName: str | None = Field(default=None, min_length=1, max_length=80)
+    birthDate: str | None = Field(default=None, max_length=16)
 
     @field_validator("displayName")
     @classmethod
-    def strip_name(cls, v: str) -> str:
+    def strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         name = v.strip()
         if not name:
             raise ValueError("Имя не может быть пустым")
         return name
+
+    @field_validator("birthDate")
+    @classmethod
+    def validate_birth_date(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return ""
+        try:
+            parsed = date.fromisoformat(cleaned)
+        except ValueError as exc:
+            raise ValueError("Дата рождения должна быть в формате ГГГГ-ММ-ДД") from exc
+        if parsed.year < 1900 or parsed > date.today():
+            raise ValueError("Укажите корректную дату рождения")
+        return parsed.isoformat()
 
 
 class ChangeEmailRequest(BaseModel):
@@ -157,6 +177,7 @@ class UserProfile(BaseModel):
     displayName: str
     householdId: str
     avatarFileId: str | None = None
+    birthDate: str | None = None
     createdAt: int
     updatedAt: int
     premiumStatus: PremiumStatus

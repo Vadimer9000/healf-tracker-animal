@@ -7,18 +7,23 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
+import com.petpulse.tracker.core.designsystem.SeasonalThemeResolver
 import com.petpulse.tracker.core.navigation.AiChatRoute
 import com.petpulse.tracker.core.navigation.CalendarRoute
 import com.petpulse.tracker.core.navigation.MainShellRoute
@@ -39,6 +44,7 @@ import com.petpulse.tracker.feature.settings.NotificationSettingsScreen
 import com.petpulse.tracker.feature.showcase.DesignShowcaseScreen
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
+import java.time.LocalDate
 
 private data class PendingDeepLink(
     val route: String,
@@ -98,6 +104,31 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var today by remember { mutableStateOf(LocalDate.now()) }
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        val nowDate = LocalDate.now()
+                        if (nowDate != today) today = nowDate
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            val seasonalOverlay = remember(
+                today,
+                state.userPreferences.seasonalThemesEnabled,
+                state.userPreferences.birthdayThemeEnabled,
+                accountState.session.birthDate
+            ) {
+                SeasonalThemeResolver.resolve(
+                    today = today,
+                    seasonalThemesEnabled = state.userPreferences.seasonalThemesEnabled,
+                    birthdayThemeEnabled = state.userPreferences.birthdayThemeEnabled,
+                    accountBirthDateIso = accountState.session.birthDate
+                )
+            }
 
             LaunchedEffect(useDarkTheme) {
                 val style = if (useDarkTheme) {
@@ -114,7 +145,9 @@ class MainActivity : ComponentActivity() {
             PetPulseTheme(
                 darkTheme = useDarkTheme,
                 colorPalette = state.userPreferences.colorPalette,
-                hapticsEnabled = state.userPreferences.hapticsEnabled
+                hapticsEnabled = state.userPreferences.hapticsEnabled,
+                seasonalOverlay = seasonalOverlay,
+                showBackgroundPaws = state.userPreferences.backgroundPawsEnabled
             ) {
                 when {
                     !accountState.isSessionLoaded -> {

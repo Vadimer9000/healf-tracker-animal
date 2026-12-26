@@ -203,7 +203,8 @@ data class ResetPasswordRequest(
 
 @Serializable
 data class UpdateProfileRequest(
-    val displayName: String
+    val displayName: String? = null,
+    val birthDate: String? = null
 )
 
 @Serializable
@@ -260,6 +261,7 @@ data class UserProfileDto(
     val displayName: String,
     val householdId: String,
     val avatarFileId: String? = null,
+    val birthDate: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val isPremium: Boolean = false,

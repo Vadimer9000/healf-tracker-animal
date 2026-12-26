@@ -314,3 +314,28 @@ async def test_password_recovery_flow(client: AsyncClient, app_instance, tmp_pat
         json={"email": "recover@example.com", "password": "BrandNewPassword1"},
     )
     assert login_new.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_update_profile_birth_date(client: AsyncClient):
+    reg = await register_user(client, "bday@example.com", display_name="Иван")
+    headers = auth_headers(reg["accessToken"])
+    assert reg["user"]["birthDate"] is None
+
+    bad = await client.patch("/v1/auth/me", json={"birthDate": "26-12-1995"}, headers=headers)
+    assert bad.status_code == 422
+
+    saved = await client.patch("/v1/auth/me", json={"birthDate": "1995-12-26"}, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json()["birthDate"] == "1995-12-26"
+    assert saved.json()["displayName"] == "Иван"
+
+    # Updating only displayName must preserve birthDate
+    renamed = await client.patch("/v1/auth/me", json={"displayName": "Иван П."}, headers=headers)
+    assert renamed.status_code == 200
+    assert renamed.json()["displayName"] == "Иван П."
+    assert renamed.json()["birthDate"] == "1995-12-26"
+
+    cleared = await client.patch("/v1/auth/me", json={"birthDate": ""}, headers=headers)
+    assert cleared.status_code == 200
+    assert cleared.json()["birthDate"] is None

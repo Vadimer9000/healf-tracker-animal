@@ -133,6 +133,9 @@ fun AddEditPetSheet(
     val initialModules = editingPet?.enabledModules ?: initialPreset.defaultModules
     val initialTempMin = editingPet?.customTempMin ?: initialPreset.tempNormalMin
     val initialTempMax = editingPet?.customTempMax ?: initialPreset.tempNormalMax
+    val initialHasCustomTemp = editingPet?.customTempMin != null || editingPet?.customTempMax != null
+    val initialWeightDrop = editingPet?.customWeightDropPercent ?: initialPreset.weightDropAlertPercent
+    val initialHasCustomWeightDrop = editingPet?.customWeightDropPercent != null
 
     val initialPeriod = remember(sessionKey, editingPet?.birthDateEpochDay) {
         editingPet?.birthDateEpochDay?.let {
@@ -184,6 +187,9 @@ fun AddEditPetSheet(
 
     var customTempMin by remember(sessionKey) { mutableFloatStateOf(initialTempMin) }
     var customTempMax by remember(sessionKey) { mutableFloatStateOf(initialTempMax) }
+    var hasCustomTempNorm by remember(sessionKey) { mutableStateOf(initialHasCustomTemp) }
+    var customWeightDropPercent by remember(sessionKey) { mutableFloatStateOf(initialWeightDrop) }
+    var hasCustomWeightDrop by remember(sessionKey) { mutableStateOf(initialHasCustomWeightDrop) }
     var enabledModules by remember(sessionKey) { mutableStateOf(initialModules) }
 
     var passportExpanded by remember(sessionKey) { mutableStateOf(false) }
@@ -203,7 +209,7 @@ fun AddEditPetSheet(
         pickedPhotoUri, removeExistingPhoto, sex, isNeutered, breed,
         birthDateEpochDay, isBirthDateApproximate, weightUnit, hasStartWeight,
         microchipNumber, bloodType, allergies, chronicConditions, vetNotes,
-        customTempMin, customTempMax, enabledModules
+        customTempMin, customTempMax, hasCustomTempNorm, customWeightDropPercent, hasCustomWeightDrop, enabledModules
     ) {
         if (editingPet == null) {
             name.isNotBlank() ||
@@ -237,6 +243,9 @@ fun AddEditPetSheet(
                 vetNotes.trim() != editingPet.vetNotes.orEmpty() ||
                 customTempMin != initialTempMin ||
                 customTempMax != initialTempMax ||
+                hasCustomTempNorm != initialHasCustomTemp ||
+                customWeightDropPercent != initialWeightDrop ||
+                hasCustomWeightDrop != initialHasCustomWeightDrop ||
                 enabledModules != editingPet.enabledModules
         }
     }
@@ -276,11 +285,23 @@ fun AddEditPetSheet(
                 weightUnit = newPreset.defaultWeightUnit
                 startWeight = newPreset.defaultWeight
                 enabledModules = newPreset.defaultModules
-                customTempMin = newPreset.tempNormalMin
-                customTempMax = newPreset.tempNormalMax
+                if (!hasCustomTempNorm) {
+                    customTempMin = newPreset.tempNormalMin
+                    customTempMax = newPreset.tempNormalMax
+                }
+                if (!hasCustomWeightDrop) {
+                    customWeightDropPercent = newPreset.weightDropAlertPercent
+                }
             } else {
                 val cfg = newPreset.weightConfigFor(weightUnit)
                 startWeight = startWeight.coerceIn(cfg.min, cfg.max)
+                if (!hasCustomTempNorm) {
+                    customTempMin = newPreset.tempNormalMin
+                    customTempMax = newPreset.tempNormalMax
+                }
+                if (!hasCustomWeightDrop) {
+                    customWeightDropPercent = newPreset.weightDropAlertPercent
+                }
             }
             if (newSpecies == PetSpecies.CUSTOM) {
                 advancedExpanded = true
@@ -338,9 +359,9 @@ fun AddEditPetSheet(
             vetNotes = vetNotes.trim().takeIf { it.isNotEmpty() },
             weightUnit = weightUnit,
             startWeightInUnit = if (!isEditing && hasStartWeight) startWeight else null,
-            customTempMin = if (species == PetSpecies.CUSTOM) customTempMin else editingPet?.customTempMin,
-            customTempMax = if (species == PetSpecies.CUSTOM) customTempMax else editingPet?.customTempMax,
-            customWeightDropPercent = editingPet?.customWeightDropPercent,
+            customTempMin = if (hasCustomTempNorm || species == PetSpecies.CUSTOM) customTempMin else null,
+            customTempMax = if (hasCustomTempNorm || species == PetSpecies.CUSTOM) customTempMax else null,
+            customWeightDropPercent = if (hasCustomWeightDrop) customWeightDropPercent else null,
             enabledModules = enabledModules.ifEmpty { currentPreset.defaultModules },
             removeExistingPhoto = removeExistingPhoto
         )
@@ -1034,12 +1055,37 @@ fun AddEditPetSheet(
                                     )
                                 }
                             }
+                        }
 
-                            Text(
-                                text = "Норма температуры (°C)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textSecondary
-                            )
+                        // Individual health norms (editable for ALL species)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Норма температуры (°C)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textSecondary
+                                )
+                                if (hasCustomTempNorm) {
+                                    Text(
+                                        text = "Сбросить (${String.format(Locale.US, "%.1f", currentPreset.tempNormalMin)}–${String.format(Locale.US, "%.1f", currentPreset.tempNormalMax)})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .clickable {
+                                                customTempMin = currentPreset.tempNormalMin
+                                                customTempMax = currentPreset.tempNormalMax
+                                                hasCustomTempNorm = false
+                                                haptics.tick()
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1050,12 +1096,14 @@ fun AddEditPetSheet(
                                     onDecrement = {
                                         val next = (((customTempMin - 0.1f) * 10f).roundToInt() / 10f).coerceAtLeast(30f)
                                         customTempMin = next
+                                        hasCustomTempNorm = true
                                         haptics.tick()
                                     },
                                     onIncrement = {
                                         val next = ((customTempMin + 0.1f) * 10f).roundToInt() / 10f
                                         if (next <= customTempMax) {
                                             customTempMin = next
+                                            hasCustomTempNorm = true
                                             haptics.tick()
                                         }
                                     },
@@ -1068,16 +1116,98 @@ fun AddEditPetSheet(
                                         val next = ((customTempMax - 0.1f) * 10f).roundToInt() / 10f
                                         if (next >= customTempMin) {
                                             customTempMax = next
+                                            hasCustomTempNorm = true
                                             haptics.tick()
                                         }
                                     },
                                     onIncrement = {
                                         val next = (((customTempMax + 0.1f) * 10f).roundToInt() / 10f).coerceAtMost(45f)
                                         customTempMax = next
+                                        hasCustomTempNorm = true
                                         haptics.tick()
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Порог тревоги снижения веса",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.textSecondary
+                                )
+                                if (hasCustomWeightDrop) {
+                                    Text(
+                                        text = "Сбросить (${String.format(Locale.US, "%.0f", currentPreset.weightDropAlertPercent)}%)",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                            .clickable {
+                                                customWeightDropPercent = currentPreset.weightDropAlertPercent
+                                                hasCustomWeightDrop = false
+                                                haptics.tick()
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                    .background(colors.secondarySurface)
+                                    .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.canvas.copy(alpha = 0.7f))
+                                        .clickable {
+                                            customWeightDropPercent = (customWeightDropPercent - 1f).coerceAtLeast(2f)
+                                            hasCustomWeightDrop = true
+                                            haptics.tick()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Уменьшить порог", tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "${String.format(Locale.US, "%.0f", customWeightDropPercent)}%",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = if (hasCustomWeightDrop) "Индивидуальный порог" else "По умолчанию для вида",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.canvas.copy(alpha = 0.7f))
+                                        .clickable {
+                                            customWeightDropPercent = (customWeightDropPercent + 1f).coerceAtMost(30f)
+                                            hasCustomWeightDrop = true
+                                            haptics.tick()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Увеличить порог", tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
 

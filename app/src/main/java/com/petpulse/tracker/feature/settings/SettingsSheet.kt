@@ -90,6 +90,7 @@ import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.OrganicMeshBackground
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
+import com.petpulse.tracker.core.designsystem.SeasonalThemeOverlay
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.designsystem.petPulseColorsFor
 import com.petpulse.tracker.core.model.Pet
@@ -120,6 +121,11 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onColorPaletteChange: (ColorPalette) -> Unit,
+    onSeasonalThemesEnabledChange: (Boolean) -> Unit = {},
+    onBirthdayThemeEnabledChange: (Boolean) -> Unit = {},
+    onBackgroundPawsEnabledChange: (Boolean) -> Unit = {},
+    activeSeasonalOverlay: SeasonalThemeOverlay = SeasonalThemeOverlay.NONE,
+    hasAccountBirthDate: Boolean = false,
     onHapticsEnabledChange: (Boolean) -> Unit,
     onAutoSyncEnabledChange: (Boolean) -> Unit,
     onAutoSyncWifiOnlyChange: (Boolean) -> Unit,
@@ -342,6 +348,57 @@ fun SettingsSheet(
                                 )
                             }
                         }
+
+                        if (activeSeasonalOverlay != SeasonalThemeOverlay.NONE) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val bannerLabel = when (activeSeasonalOverlay) {
+                                SeasonalThemeOverlay.NEW_YEAR -> "Сейчас активна: Новогодняя тема (15 дек – 15 янв)"
+                                SeasonalThemeOverlay.BIRTHDAY -> "Сейчас активна: Праздничная тема — с днём рождения!"
+                                SeasonalThemeOverlay.NONE -> ""
+                            }
+                            Text(
+                                text = bannerLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.primary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.20f else 0.11f))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+
+                        GlassSwitchRow(
+                            title = "Новогодняя тема",
+                            subtitle = "Автоматически с 15 декабря по 15 января",
+                            checked = preferences.seasonalThemesEnabled,
+                            onCheckedChange = {
+                                haptics.tick()
+                                onSeasonalThemesEnabledChange(it)
+                            }
+                        )
+                        GlassSwitchRow(
+                            title = "Тема дня рождения",
+                            subtitle = if (hasAccountBirthDate) {
+                                "Включается автоматически в ваш день рождения"
+                            } else {
+                                "Укажите дату рождения в настройках аккаунта"
+                            },
+                            checked = preferences.birthdayThemeEnabled,
+                            onCheckedChange = {
+                                haptics.tick()
+                                onBirthdayThemeEnabledChange(it)
+                            }
+                        )
+                        GlassSwitchRow(
+                            title = "Лапки на фоне",
+                            subtitle = "Мягкие силуэты лапок по краям экрана",
+                            checked = preferences.backgroundPawsEnabled,
+                            onCheckedChange = {
+                                haptics.tick()
+                                onBackgroundPawsEnabledChange(it)
+                            }
+                        )
                     }
 
                     // 3. Cloud Sync settings

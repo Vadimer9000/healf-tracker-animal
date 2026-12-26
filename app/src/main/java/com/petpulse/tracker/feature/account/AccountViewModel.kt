@@ -331,6 +331,34 @@ class AccountViewModel @Inject constructor(
         }
     }
 
+    fun updateBirthDate(birthDateIso: String?, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        val cleaned = birthDateIso?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            // Always persist locally so the birthday theme works immediately even against an older backend
+            sessionStore.setBirthDate(cleaned)
+            val msg = if (cleaned != null) "Дата рождения сохранена" else "Дата рождения очищена"
+            if (sessionStore.current().isAuthenticated) {
+                when (val res = apiClient.updateBirthDate(cleaned)) {
+                    is ApiResult.Success -> {
+                        household.value = res.data.household
+                        infoMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    is ApiResult.Error -> {
+                        infoMessage.value = "$msg (локально; сервер обновится позже)"
+                        onDone(true, "$msg (локально)")
+                    }
+                }
+            } else {
+                infoMessage.value = msg
+                onDone(true, msg)
+            }
+            isAuthBusy.value = false
+        }
+    }
+
     fun changeEmail(
         newEmail: String,
         currentPassword: String,

@@ -22,6 +22,9 @@ class UserPreferencesRepository @Inject constructor(
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
+        val SEASONAL_THEMES_ENABLED = booleanPreferencesKey("seasonal_themes_enabled")
+        val BIRTHDAY_THEME_ENABLED = booleanPreferencesKey("birthday_theme_enabled")
+        val BACKGROUND_PAWS_ENABLED = booleanPreferencesKey("background_paws_enabled")
         val SELECTED_CITY = stringPreferencesKey("selected_city")
         val LAST_SELECTED_PET_UUID = stringPreferencesKey("last_selected_pet_uuid")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
@@ -72,6 +75,9 @@ class UserPreferencesRepository @Inject constructor(
             UserPreferences(
                 themeMode = themeMode,
                 colorPalette = colorPalette,
+                seasonalThemesEnabled = prefs[Keys.SEASONAL_THEMES_ENABLED] ?: true,
+                birthdayThemeEnabled = prefs[Keys.BIRTHDAY_THEME_ENABLED] ?: true,
+                backgroundPawsEnabled = prefs[Keys.BACKGROUND_PAWS_ENABLED] ?: true,
                 selectedCity = prefs[Keys.SELECTED_CITY].orEmpty(),
                 lastSelectedPetUuid = prefs[Keys.LAST_SELECTED_PET_UUID]?.takeIf { it.isNotBlank() },
                 hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
@@ -111,6 +117,18 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setColorPalette(palette: ColorPalette) {
         dataStore.edit { prefs -> prefs[Keys.COLOR_PALETTE] = palette.name }
+    }
+
+    suspend fun setSeasonalThemesEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.SEASONAL_THEMES_ENABLED] = enabled }
+    }
+
+    suspend fun setBirthdayThemeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.BIRTHDAY_THEME_ENABLED] = enabled }
+    }
+
+    suspend fun setBackgroundPawsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[Keys.BACKGROUND_PAWS_ENABLED] = enabled }
     }
 
     suspend fun setSelectedCity(city: String) {

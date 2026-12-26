@@ -19,6 +19,9 @@ enum class ColorPalette(val labelRu: String, val descriptionRu: String) {
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorPalette: ColorPalette = ColorPalette.MINT_TEAL,
+    val seasonalThemesEnabled: Boolean = true,
+    val birthdayThemeEnabled: Boolean = true,
+    val backgroundPawsEnabled: Boolean = true,
     val selectedCity: String = "",
     val lastSelectedPetUuid: String? = null,
     val hapticsEnabled: Boolean = true,

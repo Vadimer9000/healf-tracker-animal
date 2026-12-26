@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.petpulse.tracker.core.preferences.ColorPalette
 
 val LocalPetPulseColors = staticCompositionLocalOf<PetPulseColors> { MintTealLightColors }
+val LocalPetPulseSeasonalOverlay = staticCompositionLocalOf { SeasonalThemeOverlay.NONE }
+val LocalPetPulseShowPaws = staticCompositionLocalOf { true }
 
 private fun PetPulseColors.toMaterialColorScheme() = if (isDark) {
     darkColorScheme(
@@ -64,14 +66,19 @@ fun PetPulseTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     colorPalette: ColorPalette = ColorPalette.MINT_TEAL,
     hapticsEnabled: Boolean = true,
+    seasonalOverlay: SeasonalThemeOverlay = SeasonalThemeOverlay.NONE,
+    showBackgroundPaws: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val palette = if (colorPalette == ColorPalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val dynScheme = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dynamicPetPulseColors(dynScheme, darkTheme)
-    } else {
-        petPulseColorsFor(colorPalette, darkTheme)
+    val seasonalPalette = seasonalPetPulseColorsFor(seasonalOverlay, darkTheme)
+    val palette = when {
+        seasonalPalette != null -> seasonalPalette
+        colorPalette == ColorPalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val dynScheme = if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            dynamicPetPulseColors(dynScheme, darkTheme)
+        }
+        else -> petPulseColorsFor(colorPalette, darkTheme)
     }
     val haptics = rememberAppHaptics(enabled = hapticsEnabled)
 
@@ -79,6 +86,8 @@ fun PetPulseTheme(
 
     CompositionLocalProvider(
         LocalPetPulseColors provides palette,
+        LocalPetPulseSeasonalOverlay provides seasonalOverlay,
+        LocalPetPulseShowPaws provides showBackgroundPaws,
         LocalAppHaptics provides haptics
     ) {
         MaterialTheme(

@@ -190,6 +190,23 @@ class PetPulseApiClient @Inject constructor(
         result
     }
 
+    suspend fun updateBirthDate(birthDateIso: String?): ApiResult<UserProfileDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            UpdateProfileRequest.serializer(),
+            UpdateProfileRequest(birthDate = birthDateIso?.trim().orEmpty())
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/auth/me",
+            serializer = UserProfileDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).patch(body) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.updateUserProfile(result.data)
+        }
+        result
+    }
+
     suspend fun changeEmail(
         newEmail: String,
         currentPassword: String

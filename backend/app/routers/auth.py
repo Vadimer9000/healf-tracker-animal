@@ -170,6 +170,7 @@ async def build_user_profile(
         displayName=user["display_name"],
         householdId=user["household_id"],
         avatarFileId=user.get("avatar_file_id"),
+        birthDate=user.get("birth_date"),
         createdAt=user["created_at"],
         updatedAt=user["updated_at"],
         premiumStatus=prem,
@@ -440,13 +441,20 @@ async def update_me(
     db: aiosqlite.Connection = Depends(get_db),
 ) -> UserProfile:
     ts = now_ms()
+    new_display_name = body.displayName if "displayName" in body.model_fields_set and body.displayName is not None else user["display_name"]
+    if "birthDate" in body.model_fields_set:
+        new_birth_date = None if not body.birthDate else body.birthDate
+    else:
+        new_birth_date = user.get("birth_date")
+
     await db.execute(
-        "UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?",
-        (body.displayName, ts, user["id"]),
+        "UPDATE users SET display_name = ?, birth_date = ?, updated_at = ? WHERE id = ?",
+        (new_display_name, new_birth_date, ts, user["id"]),
     )
     await db.commit()
     updated_user = dict(user)
-    updated_user["display_name"] = body.displayName
+    updated_user["display_name"] = new_display_name
+    updated_user["birth_date"] = new_birth_date
     updated_user["updated_at"] = ts
     return await build_user_profile(db, updated_user, include_household=True)
 
