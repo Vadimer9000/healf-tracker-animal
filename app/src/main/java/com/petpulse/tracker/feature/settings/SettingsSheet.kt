@@ -123,9 +123,9 @@ fun SettingsSheet(
     onColorPaletteChange: (ColorPalette) -> Unit,
     onSeasonalThemesEnabledChange: (Boolean) -> Unit = {},
     onBirthdayThemeEnabledChange: (Boolean) -> Unit = {},
-    onBackgroundPawsEnabledChange: (Boolean) -> Unit = {},
     activeSeasonalOverlay: SeasonalThemeOverlay = SeasonalThemeOverlay.NONE,
-    hasAccountBirthDate: Boolean = false,
+    isNewYearSeasonActive: Boolean = false,
+    isBirthdayActive: Boolean = false,
     onHapticsEnabledChange: (Boolean) -> Unit,
     onAutoSyncEnabledChange: (Boolean) -> Unit,
     onAutoSyncWifiOnlyChange: (Boolean) -> Unit,
@@ -368,37 +368,28 @@ fun SettingsSheet(
                             )
                         }
 
-                        GlassSwitchRow(
-                            title = "Новогодняя тема",
-                            subtitle = "Автоматически с 15 декабря по 15 января",
-                            checked = preferences.seasonalThemesEnabled,
-                            onCheckedChange = {
-                                haptics.tick()
-                                onSeasonalThemesEnabledChange(it)
-                            }
-                        )
-                        GlassSwitchRow(
-                            title = "Тема дня рождения",
-                            subtitle = if (hasAccountBirthDate) {
-                                "Включается автоматически в ваш день рождения"
-                            } else {
-                                "Укажите дату рождения в настройках аккаунта"
-                            },
-                            checked = preferences.birthdayThemeEnabled,
-                            onCheckedChange = {
-                                haptics.tick()
-                                onBirthdayThemeEnabledChange(it)
-                            }
-                        )
-                        GlassSwitchRow(
-                            title = "Лапки на фоне",
-                            subtitle = "Мягкие силуэты лапок по краям экрана",
-                            checked = preferences.backgroundPawsEnabled,
-                            onCheckedChange = {
-                                haptics.tick()
-                                onBackgroundPawsEnabledChange(it)
-                            }
-                        )
+                        if (isNewYearSeasonActive) {
+                            GlassSwitchRow(
+                                title = "Новогодняя тема",
+                                subtitle = "Действует с 15 декабря по 15 января",
+                                checked = preferences.seasonalThemesEnabled,
+                                onCheckedChange = {
+                                    haptics.tick()
+                                    onSeasonalThemesEnabledChange(it)
+                                }
+                            )
+                        }
+                        if (isBirthdayActive) {
+                            GlassSwitchRow(
+                                title = "Тема дня рождения",
+                                subtitle = "Включена в ваш день рождения",
+                                checked = preferences.birthdayThemeEnabled,
+                                onCheckedChange = {
+                                    haptics.tick()
+                                    onBirthdayThemeEnabledChange(it)
+                                }
+                            )
+                        }
                     }
 
                     // 3. Cloud Sync settings

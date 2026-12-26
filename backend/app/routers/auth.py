@@ -444,10 +444,18 @@ async def update_me(
 ) -> UserProfile:
     ts = now_ms()
     new_display_name = body.displayName if "displayName" in body.model_fields_set and body.displayName is not None else user["display_name"]
+    existing_birth_date = user.get("birth_date")
     if "birthDate" in body.model_fields_set:
-        new_birth_date = None if not body.birthDate else body.birthDate
+        requested = None if not body.birthDate else body.birthDate
+        if existing_birth_date and requested != existing_birth_date:
+            raise AppError(
+                status.HTTP_400_BAD_REQUEST,
+                "BIRTH_DATE_ALREADY_SET",
+                "Дату рождения можно указать только один раз",
+            )
+        new_birth_date = existing_birth_date or requested
     else:
-        new_birth_date = user.get("birth_date")
+        new_birth_date = existing_birth_date
 
     await db.execute(
         "UPDATE users SET display_name = ?, birth_date = ?, updated_at = ? WHERE id = ?",

@@ -146,8 +146,7 @@ class MainActivity : ComponentActivity() {
                 darkTheme = useDarkTheme,
                 colorPalette = state.userPreferences.colorPalette,
                 hapticsEnabled = state.userPreferences.hapticsEnabled,
-                seasonalOverlay = seasonalOverlay,
-                showBackgroundPaws = state.userPreferences.backgroundPawsEnabled
+                seasonalOverlay = seasonalOverlay
             ) {
                 when {
                     !accountState.isSessionLoaded -> {

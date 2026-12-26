@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,7 +67,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -77,8 +83,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.petpulse.tracker.core.designsystem.GlassSurface
+import com.petpulse.tracker.core.designsystem.LocalPetPulseSeasonalOverlay
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
+import com.petpulse.tracker.core.designsystem.SeasonalThemeOverlay
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.domain.care.CareTaskItem
 import com.petpulse.tracker.core.domain.care.FoodFeedingLogic
@@ -208,11 +216,20 @@ fun TodayScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Сегодня",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = colors.textPrimary
-                    )
+                    val isNewYear = LocalPetPulseSeasonalOverlay.current == SeasonalThemeOverlay.NEW_YEAR
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Сегодня",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = colors.textPrimary
+                        )
+                        if (isNewYear) {
+                            SantaHatBadge(modifier = Modifier.size(28.dp))
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = formattedDate,
@@ -929,6 +946,63 @@ fun PetFilterPillBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SantaHatBadge(modifier: Modifier = Modifier) {
+    val isDark = PetPulseTheme.colors.isDark
+    val hatRed = if (isDark) Color(0xFFE0525E) else Color(0xFFC42F3B)
+    val hatShadow = if (isDark) Color(0xFFB3323E) else Color(0xFF96202A)
+    val furColor = if (isDark) Color(0xFFF6F7F9) else Color(0xFFFFFFFF)
+    val furBorder = if (isDark) Color(0xFFD0D6DE).copy(alpha = 0.55f) else Color(0xFFBFC8D2).copy(alpha = 0.65f)
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        withTransform({
+            rotate(degrees = 14f, pivot = Offset(w * 0.45f, h * 0.68f))
+        }) {
+            val conePath = Path().apply {
+                moveTo(w * 0.14f, h * 0.68f)
+                quadraticTo(w * 0.34f, h * 0.10f, w * 0.78f, h * 0.24f)
+                quadraticTo(w * 0.66f, h * 0.40f, w * 0.76f, h * 0.68f)
+                close()
+            }
+            drawPath(path = conePath, color = hatRed)
+
+            val foldPath = Path().apply {
+                moveTo(w * 0.52f, h * 0.30f)
+                quadraticTo(w * 0.68f, h * 0.44f, w * 0.76f, h * 0.68f)
+                lineTo(w * 0.56f, h * 0.68f)
+                close()
+            }
+            drawPath(path = foldPath, color = hatShadow.copy(alpha = 0.55f))
+
+            drawRoundRect(
+                color = furBorder,
+                topLeft = Offset(w * 0.08f, h * 0.61f),
+                size = Size(w * 0.74f, h * 0.24f),
+                cornerRadius = CornerRadius(h * 0.12f, h * 0.12f)
+            )
+            drawRoundRect(
+                color = furColor,
+                topLeft = Offset(w * 0.10f, h * 0.62f),
+                size = Size(w * 0.70f, h * 0.20f),
+                cornerRadius = CornerRadius(h * 0.10f, h * 0.10f)
+            )
+
+            drawCircle(
+                color = furBorder,
+                radius = w * 0.135f,
+                center = Offset(w * 0.84f, h * 0.28f)
+            )
+            drawCircle(
+                color = furColor,
+                radius = w * 0.115f,
+                center = Offset(w * 0.84f, h * 0.28f)
+            )
         }
     }
 }

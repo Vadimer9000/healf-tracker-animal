@@ -334,12 +334,20 @@ class AccountViewModel @Inject constructor(
     fun updateBirthDate(birthDateIso: String?, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
         val cleaned = birthDateIso?.trim()?.takeIf { it.isNotEmpty() }
         viewModelScope.launch {
+            val currentSession = sessionStore.current()
+            if (!currentSession.birthDate.isNullOrBlank()) {
+                val msg = "Дату рождения можно указать только один раз"
+                errorMessage.value = msg
+                onDone(false, msg)
+                return@launch
+            }
+            if (cleaned == null) {
+                return@launch
+            }
             isAuthBusy.value = true
             clearMessages()
-            // Always persist locally so the birthday theme works immediately even against an older backend
-            sessionStore.setBirthDate(cleaned)
-            val msg = if (cleaned != null) "Дата рождения сохранена" else "Дата рождения очищена"
-            if (sessionStore.current().isAuthenticated) {
+            val msg = "Дата рождения сохранена"
+            if (currentSession.isAuthenticated) {
                 when (val res = apiClient.updateBirthDate(cleaned)) {
                     is ApiResult.Success -> {
                         household.value = res.data.household
@@ -347,11 +355,19 @@ class AccountViewModel @Inject constructor(
                         onDone(true, msg)
                     }
                     is ApiResult.Error -> {
-                        infoMessage.value = "$msg (локально; сервер обновится позже)"
-                        onDone(true, "$msg (локально)")
+                        if (res.errorCode == "BIRTH_DATE_ALREADY_SET") {
+                            errorMessage.value = res.message
+                            onDone(false, res.message)
+                        } else {
+                            // Older backend or temporary offline state: store once locally
+                            sessionStore.setBirthDate(cleaned)
+                            infoMessage.value = "$msg (локально; сервер обновится позже)"
+                            onDone(true, "$msg (локально)")
+                        }
                     }
                 }
             } else {
+                sessionStore.setBirthDate(cleaned)
                 infoMessage.value = msg
                 onDone(true, msg)
             }

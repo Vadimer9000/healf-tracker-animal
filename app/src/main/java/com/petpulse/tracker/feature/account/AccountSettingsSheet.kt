@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -99,6 +100,7 @@ fun AccountSettingsSheet(
     var showLogoutAllConfirm by remember(visible) { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember(visible) { mutableStateOf(false) }
     var showBirthDatePicker by remember(visible) { mutableStateOf(false) }
+    var pendingBirthDate by remember(visible) { mutableStateOf<LocalDate?>(null) }
     val birthDateFormatter = remember { DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru")) }
     val parsedBirthDate = remember(session.birthDate) {
         session.birthDate?.let { raw -> runCatching { LocalDate.parse(raw) }.getOrNull() }
@@ -250,16 +252,23 @@ fun AccountSettingsSheet(
                 )
             }
 
-            // Birth date (activates birthday theme on that day)
+            // Birth date (can only be set once; activates birthday theme on that day)
+            val isBirthDateLocked = parsedBirthDate != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(PetPulseRadii.Card))
                     .background(colors.secondarySurface)
-                    .clickable {
-                        haptics.tick()
-                        showBirthDatePicker = true
-                    }
+                    .then(
+                        if (!isBirthDateLocked) {
+                            Modifier.clickable {
+                                haptics.tick()
+                                showBirthDatePicker = true
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -282,25 +291,26 @@ fun AccountSettingsSheet(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = parsedBirthDate?.format(birthDateFormatter)
-                                ?: "Не указана · для праздничной темы",
+                            text = if (parsedBirthDate != null) {
+                                "${parsedBirthDate.format(birthDateFormatter)} · указана навсегда"
+                            } else {
+                                "Не указана · можно указать 1 раз"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (parsedBirthDate != null) colors.primary else colors.textSecondary
                         )
                     }
                 }
-                if (parsedBirthDate != null) {
-                    TextButton(
-                        onClick = {
-                            haptics.tick()
-                            onUpdateBirthDate(null)
-                        }
-                    ) {
-                        Text("Убрать", color = colors.textSecondary)
-                    }
+                if (isBirthDateLocked) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Изменение недоступно",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 } else {
                     Text(
-                        text = "Выбрать",
+                        text = "Указать",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.primary
                     )
@@ -443,18 +453,46 @@ fun AccountSettingsSheet(
         }
     }
 
-    if (showBirthDatePicker) {
+    if (showBirthDatePicker && parsedBirthDate == null) {
         GlassCalendarSheet(
             visible = true,
-            initialDate = parsedBirthDate ?: LocalDate.of(1995, 1, 1),
+            initialDate = LocalDate.of(1995, 1, 1),
             maxDate = LocalDate.now(),
             minYear = 1920,
-            title = "Дата рождения",
+            title = "Дата рождения (1 раз)",
             onDismiss = { showBirthDatePicker = false },
             onConfirm = { picked ->
-                haptics.confirm()
-                onUpdateBirthDate(picked.toString())
                 showBirthDatePicker = false
+                pendingBirthDate = picked
+            }
+        )
+    }
+
+    pendingBirthDate?.let { chosen ->
+        AlertDialog(
+            onDismissRequest = { pendingBirthDate = null },
+            title = { Text("Сохранить дату рождения?") },
+            text = {
+                Text(
+                    "Вы выбрали ${chosen.format(birthDateFormatter)}. " +
+                        "Дату рождения можно указать только один раз — изменить или удалить её потом нельзя."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingBirthDate = null
+                        haptics.confirm()
+                        onUpdateBirthDate(chosen.toString())
+                    }
+                ) {
+                    Text("Сохранить навсегда", color = colors.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBirthDate = null }) {
+                    Text("Отмена")
+                }
             }
         )
     }

@@ -336,6 +336,16 @@ async def test_update_profile_birth_date(client: AsyncClient):
     assert renamed.json()["displayName"] == "Иван П."
     assert renamed.json()["birthDate"] == "1995-12-26"
 
+    # Once set, changing or clearing birthDate is rejected
+    changed = await client.patch("/v1/auth/me", json={"birthDate": "1990-01-01"}, headers=headers)
+    assert changed.status_code == 400
+    assert changed.json()["code"] == "BIRTH_DATE_ALREADY_SET"
+
     cleared = await client.patch("/v1/auth/me", json={"birthDate": ""}, headers=headers)
-    assert cleared.status_code == 200
-    assert cleared.json()["birthDate"] is None
+    assert cleared.status_code == 400
+    assert cleared.json()["code"] == "BIRTH_DATE_ALREADY_SET"
+
+    # Re-sending the exact same birthDate is idempotent
+    same = await client.patch("/v1/auth/me", json={"birthDate": "1995-12-26"}, headers=headers)
+    assert same.status_code == 200
+    assert same.json()["birthDate"] == "1995-12-26"

@@ -647,6 +647,16 @@ fun MainAppShell(
                 accountState.session.isPremium -> "Premium активен · ${accountState.session.email}"
                 else -> "Тариф Free · ${accountState.session.email}"
             }
+            val settingsToday = remember(showSettingsSheet, accountState.session.birthDate) { LocalDate.now() }
+            val isNewYearSeasonActive = remember(settingsToday) {
+                com.petpulse.tracker.core.designsystem.SeasonalThemeResolver.isNewYearSeason(settingsToday)
+            }
+            val isBirthdayActive = remember(settingsToday, accountState.session.birthDate) {
+                com.petpulse.tracker.core.designsystem.SeasonalThemeResolver.isBirthdayOn(
+                    settingsToday,
+                    accountState.session.birthDate
+                )
+            }
             SettingsSheet(
                 visible = showSettingsSheet,
                 preferences = state.userPreferences,
@@ -655,9 +665,9 @@ fun MainAppShell(
                 onColorPaletteChange = viewModel::setColorPalette,
                 onSeasonalThemesEnabledChange = viewModel::setSeasonalThemesEnabled,
                 onBirthdayThemeEnabledChange = viewModel::setBirthdayThemeEnabled,
-                onBackgroundPawsEnabledChange = viewModel::setBackgroundPawsEnabled,
                 activeSeasonalOverlay = com.petpulse.tracker.core.designsystem.LocalPetPulseSeasonalOverlay.current,
-                hasAccountBirthDate = !accountState.session.birthDate.isNullOrBlank(),
+                isNewYearSeasonActive = isNewYearSeasonActive,
+                isBirthdayActive = isBirthdayActive,
                 onHapticsEnabledChange = viewModel::setHapticsEnabled,
                 onAutoSyncEnabledChange = viewModel::setAutoSyncEnabled,
                 onAutoSyncWifiOnlyChange = viewModel::setAutoSyncWifiOnly,

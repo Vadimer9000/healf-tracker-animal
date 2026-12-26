@@ -21,7 +21,6 @@ data class UserPreferences(
     val colorPalette: ColorPalette = ColorPalette.MINT_TEAL,
     val seasonalThemesEnabled: Boolean = true,
     val birthdayThemeEnabled: Boolean = true,
-    val backgroundPawsEnabled: Boolean = true,
     val selectedCity: String = "",
     val lastSelectedPetUuid: String? = null,
     val hapticsEnabled: Boolean = true,

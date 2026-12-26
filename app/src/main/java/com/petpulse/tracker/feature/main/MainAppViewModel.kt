@@ -509,12 +509,6 @@ class MainAppViewModel @Inject constructor(
         }
     }
 
-    fun setBackgroundPawsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            preferencesRepository.setBackgroundPawsEnabled(enabled)
-        }
-    }
-
     fun setHapticsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setHapticsEnabled(enabled)
