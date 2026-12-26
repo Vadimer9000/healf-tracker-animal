@@ -152,7 +152,8 @@ class CareDomainLogicTest {
             preventatives = emptyList(),
             foodProfiles = emptyList(),
             foodTransitions = emptyList(),
-            actionLogs = listOf(completedLog)
+            actionLogs = listOf(completedLog),
+            includeOverdueCarryOver = false
         )
 
         assertEquals(3, feed.totalCount)
@@ -162,5 +163,21 @@ class CareDomainLogicTest {
         assertEquals(1, feed.sections[TodaySection.EVENING]?.size)
         assertEquals(1, feed.sections[TodaySection.COMPLETED_OR_SKIPPED]?.size)
         assertEquals("День 3 из 10", feed.allTasks.first().courseBadgeText)
+
+        val feedWithCarryOver = TodayTaskGenerator.generateForToday(
+            todayEpochDay = baseDay,
+            nowMillis = nowMillis,
+            zoneId = zone,
+            pets = listOf(pet),
+            medicationSchedules = listOf(med),
+            preventatives = emptyList(),
+            foodProfiles = emptyList(),
+            foodTransitions = emptyList(),
+            actionLogs = listOf(completedLog),
+            includeOverdueCarryOver = true
+        )
+        assertEquals(6, feedWithCarryOver.totalCount)
+        assertEquals(4, feedWithCarryOver.overdueCriticalCount)
+        assertTrue(feedWithCarryOver.allTasks.any { it.subtitle.startsWith("Вчера · ") })
     }
 }
