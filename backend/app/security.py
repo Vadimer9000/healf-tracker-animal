@@ -130,7 +130,7 @@ async def get_current_user(
     user_id = str(payload["sub"])
     async with db.execute(
         """
-        SELECT id, email, display_name, household_id, avatar_file_id,
+        SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit,
                created_at, updated_at
         FROM users

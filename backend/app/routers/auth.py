@@ -256,6 +256,7 @@ async def register(
             "display_name": body.displayName,
             "household_id": household_id,
             "avatar_file_id": None,
+            "birth_date": None,
             "is_premium": 0,
             "premium_until": None,
             "ai_quota_limit": settings.default_ai_monthly_quota,
@@ -292,7 +293,7 @@ async def login(
 ) -> AuthTokensResponse:
     async with db.execute(
         """
-        SELECT id, email, display_name, password_hash, household_id, avatar_file_id,
+        SELECT id, email, display_name, password_hash, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit, created_at, updated_at
         FROM users
         WHERE email = ?
@@ -342,7 +343,7 @@ async def refresh_tokens(
         async with db.execute(
             """
             SELECT rt.token_hash, rt.user_id, rt.expires_at, rt.revoked,
-                   u.id, u.email, u.display_name, u.household_id, u.avatar_file_id,
+                   u.id, u.email, u.display_name, u.household_id, u.avatar_file_id, u.birth_date,
                    u.is_premium, u.premium_until, u.ai_quota_limit,
                    u.created_at, u.updated_at
             FROM refresh_tokens rt
@@ -389,6 +390,7 @@ async def refresh_tokens(
             "display_name": row["display_name"],
             "household_id": row["household_id"],
             "avatar_file_id": row["avatar_file_id"],
+            "birth_date": row["birth_date"],
             "is_premium": row["is_premium"],
             "premium_until": row["premium_until"],
             "ai_quota_limit": row["ai_quota_limit"],
