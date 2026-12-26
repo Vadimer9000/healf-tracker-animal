@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Guinea pig plump loaf silhouette: compact body, no tail, small folded ear, cute stubby paws -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M7.6,8.2 C7.9,7.3 8.8,7.0 9.6,7.4 C10.1,7.6 10.5,8.1 10.7,8.7 C12.0,8.2 13.7,8.1 15.3,8.5 C18.7,9.3 21.0,11.8 21.0,14.6 C21.0,16.4 20.0,17.7 18.4,18.2 L18.4,18.8 C18.4,19.4 17.9,19.8 17.3,19.8 L16.2,19.8 C15.6,19.8 15.2,19.4 15.2,18.8 L15.2,18.6 L9.4,18.6 L9.4,18.8 C9.4,19.4 8.9,19.8 8.3,19.8 L7.2,19.8 C6.6,19.8 6.2,19.4 6.2,18.8 L6.2,18.1 C4.2,17.6 3.0,16.2 3.0,14.4 C3.0,12.5 4.4,10.7 6.5,9.7 C6.8,9.1 7.2,8.6 7.6,8.2 Z M6.5,12.3 A0.9,0.9 0 1,0 6.5,14.1 A0.9,0.9 0 1,0 6.5,12.3 Z" />
+</vector>

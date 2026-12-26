@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +87,7 @@ import com.petpulse.tracker.core.ui.components.PrecisionRulerPicker
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import com.petpulse.tracker.core.ui.components.StickySheetFooter
 import com.petpulse.tracker.core.ui.components.moduleIcon
-import com.petpulse.tracker.core.ui.components.speciesIcon
+import com.petpulse.tracker.core.ui.components.speciesIconRes
 import com.petpulse.tracker.feature.main.PetDraft
 import kotlinx.coroutines.launch
 import java.io.File
@@ -474,10 +475,10 @@ fun AddEditPetSheet(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = speciesIcon(species),
+                                    painter = painterResource(id = speciesIconRes(species)),
                                     contentDescription = null,
                                     tint = accent.badgeText,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
                         }
@@ -584,10 +585,10 @@ fun AddEditPetSheet(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = speciesIcon(sp),
+                                        painter = painterResource(id = speciesIconRes(sp)),
                                         contentDescription = null,
                                         tint = if (selected) colors.primary else colors.textSecondary,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Text(
                                         text = sp.labelRu,

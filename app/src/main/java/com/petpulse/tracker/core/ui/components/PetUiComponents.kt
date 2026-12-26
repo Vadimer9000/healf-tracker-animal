@@ -1,5 +1,6 @@
 package com.petpulse.tracker.core.ui.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -70,6 +71,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +79,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.petpulse.tracker.R
 import com.petpulse.tracker.core.designsystem.PetPulseDimens
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
@@ -95,13 +98,14 @@ fun formatThousandsRu(value: Int): String {
 
 fun formatThousandsRu(value: Float): String = formatThousandsRu(value.toInt())
 
-fun speciesIcon(species: PetSpecies): ImageVector = when (species) {
-    PetSpecies.CAT -> Icons.Rounded.Pets
-    PetSpecies.DOG -> Icons.Rounded.Pets
-    PetSpecies.RAT -> Icons.Rounded.CrueltyFree
-    PetSpecies.GUINEA_PIG -> Icons.Rounded.Spa
-    PetSpecies.PARROT -> Icons.Rounded.FlutterDash
-    PetSpecies.CUSTOM -> Icons.Rounded.AutoAwesome
+@DrawableRes
+fun speciesIconRes(species: PetSpecies): Int = when (species) {
+    PetSpecies.CAT -> R.drawable.ic_species_cat
+    PetSpecies.DOG -> R.drawable.ic_species_dog
+    PetSpecies.RAT -> R.drawable.ic_species_rat
+    PetSpecies.GUINEA_PIG -> R.drawable.ic_species_guinea_pig
+    PetSpecies.PARROT -> R.drawable.ic_species_parrot
+    PetSpecies.CUSTOM -> R.drawable.ic_species_custom
 }
 
 fun moduleIcon(module: PetModule): ImageVector = when (module) {
@@ -166,10 +170,10 @@ fun PetAvatar(
             )
         } else {
             Icon(
-                imageVector = speciesIcon(species),
+                painter = painterResource(id = speciesIconRes(species)),
                 contentDescription = contentDescription,
                 tint = accent.badgeText,
-                modifier = Modifier.size(size * 0.48f)
+                modifier = Modifier.size(size * 0.56f)
             )
         }
     }

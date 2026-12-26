@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Cute rat side profile: big round ears, pointed snout, rounded body, curved long tail -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M6.8,16.8 C4.6,16.8 3.2,15.6 3.2,13.8 C3.2,12.4 4.2,11.4 5.5,11.1 C5.3,10.6 5.2,10.1 5.2,9.6 C5.2,8.1 6.4,6.9 7.9,6.9 C8.7,6.9 9.4,7.3 9.9,7.9 C10.6,7.6 11.4,7.6 12.1,7.9 C13.4,7.1 15.1,7.2 16.5,8.2 C18.1,9.3 19.1,11.1 19.4,13.2 L19.4,15.1 C20.7,14.9 21.6,13.9 21.6,12.6 C21.6,11.9 21.3,11.3 20.8,10.8 C20.5,10.5 20.5,10.0 20.8,9.7 C21.1,9.4 21.6,9.4 21.9,9.7 C22.7,10.5 23.1,11.5 23.1,12.6 C23.1,14.9 21.3,16.7 19.0,16.7 L17.9,16.7 C17.6,17.2 17.0,17.5 16.3,17.5 L13.8,17.5 C13.4,17.5 13.0,17.2 13.0,16.8 L10.2,16.8 C10.1,17.2 9.7,17.5 9.2,17.5 L7.6,17.5 C7.1,17.5 6.8,17.2 6.8,16.8 Z M7.9,8.4 A1.2,1.2 0 1,0 7.9,10.8 A1.2,1.2 0 1,0 7.9,8.4 Z M6.6,12.6 A0.7,0.7 0 1,0 6.6,14.0 A0.7,0.7 0 1,0 6.6,12.6 Z" />
+    <!-- Pointed snout facing left -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M3.7,13.0 L1.8,14.2 C1.4,14.4 1.5,15.0 2.0,15.1 L4.4,15.4 Z" />
+</vector>
