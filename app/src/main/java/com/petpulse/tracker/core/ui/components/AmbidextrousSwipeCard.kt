@@ -376,6 +376,7 @@ fun AmbidextrousSwipeCard(
                             )
                         }
                     }
+                    }
 
                     Spacer(modifier = Modifier.width(12.dp))
 

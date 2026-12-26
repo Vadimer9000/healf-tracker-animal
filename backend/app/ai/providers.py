@@ -270,14 +270,17 @@ class AIProvider(ABC):
 class _BaseHttpAIProvider(AIProvider):
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self._timeout_override: float | None = None
 
     @property
     def is_configured(self) -> bool:
         return bool(self._settings.ai_api_key.strip())
 
-    def _make_client(self, timeout_seconds: float | None = None) -> httpx.AsyncClient:
+    def _make_client(self) -> httpx.AsyncClient:
         proxy = self._settings.ai_proxy_url.strip() or None
-        effective_timeout = float(timeout_seconds if timeout_seconds is not None else self._settings.ai_timeout_seconds)
+        effective_timeout = float(
+            self._timeout_override if self._timeout_override is not None else self._settings.ai_timeout_seconds
+        )
         timeout = httpx.Timeout(max(3.0, effective_timeout))
         kwargs: dict[str, Any] = {"timeout": timeout}
         if proxy:
@@ -356,43 +359,47 @@ class GeminiProvider(_BaseHttpAIProvider):
                 **body,
                 "generationConfig": model_gen_config,
             }
-            async with self._make_client(timeout_seconds=per_call_timeout) as client:
-                try:
-                    resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
-                    # Graceful retry without mediaResolution if an older/lite model rejects the field
-                    if "mediaResolution" in model_gen_config and _is_media_resolution_error(resp):
-                        logger.warning(
-                            "Gemini model %s rejected mediaResolution; retrying without it",
-                            model,
-                        )
-                        model_gen_config.pop("mediaResolution", None)
+            self._timeout_override = per_call_timeout
+            try:
+                async with self._make_client() as client:
+                    try:
                         resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
-                except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
-                    logger.warning(
-                        "Gemini model %s timed out (%s); fallback=%s",
-                        model,
-                        exc.__class__.__name__,
-                        has_next,
-                    )
-                    if has_next:
-                        continue
-                    raise AppError(
-                        status.HTTP_504_GATEWAY_TIMEOUT,
-                        "AI_TIMEOUT",
-                        "Превышено время ожидания ответа от ИИ-провайдера",
-                    ) from exc
-                except httpx.TimeoutException as exc:
-                    raise AppError(
-                        status.HTTP_504_GATEWAY_TIMEOUT,
-                        "AI_TIMEOUT",
-                        "Превышено время ожидания ответа от ИИ-провайдера",
-                    ) from exc
-                except httpx.HTTPError as exc:
-                    raise AppError(
-                        status.HTTP_502_BAD_GATEWAY,
-                        "AI_PROVIDER_ERROR",
-                        f"Ошибка сетевого запроса к Gemini: {exc.__class__.__name__}",
-                    ) from exc
+                        # Graceful retry without mediaResolution if an older/lite model rejects the field
+                        if "mediaResolution" in model_gen_config and _is_media_resolution_error(resp):
+                            logger.warning(
+                                "Gemini model %s rejected mediaResolution; retrying without it",
+                                model,
+                            )
+                            model_gen_config.pop("mediaResolution", None)
+                            resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
+                    except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+                        logger.warning(
+                            "Gemini model %s timed out (%s); fallback=%s",
+                            model,
+                            exc.__class__.__name__,
+                            has_next,
+                        )
+                        if has_next:
+                            continue
+                        raise AppError(
+                            status.HTTP_504_GATEWAY_TIMEOUT,
+                            "AI_TIMEOUT",
+                            "Превышено время ожидания ответа от ИИ-провайдера",
+                        ) from exc
+                    except httpx.TimeoutException as exc:
+                        raise AppError(
+                            status.HTTP_504_GATEWAY_TIMEOUT,
+                            "AI_TIMEOUT",
+                            "Превышено время ожидания ответа от ИИ-провайдера",
+                        ) from exc
+                    except httpx.HTTPError as exc:
+                        raise AppError(
+                            status.HTTP_502_BAD_GATEWAY,
+                            "AI_PROVIDER_ERROR",
+                            f"Ошибка сетевого запроса к Gemini: {exc.__class__.__name__}",
+                        ) from exc
+            finally:
+                self._timeout_override = None
 
             if resp.status_code in _TRANSIENT_HTTP_STATUSES:
                 logger.warning(

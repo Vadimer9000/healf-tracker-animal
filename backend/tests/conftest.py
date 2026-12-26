@@ -166,6 +166,7 @@ def test_settings(tmp_path: Path) -> Settings:
         ai_api_key="fake-key-for-mock",
         default_ai_monthly_quota=5,
         max_upload_mb=1,
+        auth_rate_limit_per_minute=300,
     )
 
 
