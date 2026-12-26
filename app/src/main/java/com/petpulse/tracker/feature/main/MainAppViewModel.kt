@@ -13,6 +13,7 @@ import com.petpulse.tracker.core.database.PetPulseDatabase
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.VitalsRepository
 import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.notifications.AiChatPendingJobsStore
 import com.petpulse.tracker.core.notifications.ReminderScheduler
 import com.petpulse.tracker.core.notifications.WeightAlertNotifier
 import com.petpulse.tracker.core.preferences.ColorPalette
@@ -343,7 +344,8 @@ class MainAppViewModel @Inject constructor(
                 latestWeightGrams = if (isNew) initialWeightGrams else draft.existingPet?.latestWeightGrams,
                 latestTempCelsius = draft.existingPet?.latestTempCelsius,
                 isArchived = false,
-                sortOrder = draft.existingPet?.sortOrder ?: uiState.value.pets.size
+                sortOrder = draft.existingPet?.sortOrder ?: uiState.value.pets.size,
+                ownerUserId = draft.existingPet?.ownerUserId ?: sessionStore.current().userId.takeIf { it.isNotBlank() }
             )
 
             val saved = petRepository.savePet(petToSave)
@@ -385,7 +387,12 @@ class MainAppViewModel @Inject constructor(
             val pet = petRepository.getPetById(petUuid)
             val alertMessage = if (pet != null) {
                 val allWeights = vitalsRepository.observeWeightsForPet(petUuid).first()
-                WeightAlertNotifier.checkAndNotify(context, pet, allWeights)
+                WeightAlertNotifier.checkAndNotify(
+                    context = context,
+                    pet = pet,
+                    allPetWeights = allWeights,
+                    editedRecordedAtMillis = recordedAt
+                )
             } else {
                 null
             }
@@ -598,6 +605,8 @@ class MainAppViewModel @Inject constructor(
     fun resetAllLocalData(onDone: () -> Unit) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                AiChatPendingJobsStore.clearAll(context)
+                context.getSharedPreferences("petpulse_alarm_prefs", Context.MODE_PRIVATE).edit().clear().apply()
                 database.clearAllTables()
                 photoStorage.clearAllMedia()
                 runCatching { context.imageLoader.memoryCache?.clear() }

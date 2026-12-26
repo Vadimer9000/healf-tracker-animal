@@ -61,6 +61,171 @@ async def test_household_invite_join_leave_and_owner_protection(client: AsyncCli
 
 
 @pytest.mark.asyncio
+async def test_household_merge_on_join_and_split_by_pet_owner_on_leave(client: AsyncClient, app_instance):
+    owner1 = await register_user(client, "own1@example.com", display_name="Хозяин 1")
+    owner2 = await register_user(client, "own2@example.com", display_name="Хозяин 2")
+    db = app_instance.state.db
+    await grant_premium_for_email(db, "own1@example.com", days=30)
+    await grant_premium_for_email(db, "own2@example.com", days=30)
+
+    h1 = auth_headers(owner1["accessToken"])
+    h2 = auth_headers(owner2["accessToken"])
+
+    # Owner 1 has Pet 1; Owner 2 has Pet 2 and Pet 3
+    p1 = await client.post(
+        "/v1/sync",
+        json={
+            "sinceServerTs": 0,
+            "changes": [
+                {
+                    "entityType": "pets",
+                    "uuid": "pet-1",
+                    "updatedAt": 1000,
+                    "isDeleted": False,
+                    "payload": {"uuid": "pet-1", "name": "Мурка", "species": "CAT"},
+                },
+                {
+                    "entityType": "weightRecords",
+                    "uuid": "w-pet1",
+                    "updatedAt": 1001,
+                    "isDeleted": False,
+                    "payload": {"uuid": "w-pet1", "petUuid": "pet-1", "weightGrams": 4100.0},
+                },
+            ],
+        },
+        headers=h1,
+    )
+    assert p1.status_code == 200
+    c1 = p1.json()["serverTime"]
+
+    p2 = await client.post(
+        "/v1/sync",
+        json={
+            "sinceServerTs": 0,
+            "changes": [
+                {
+                    "entityType": "pets",
+                    "uuid": "pet-2",
+                    "updatedAt": 1000,
+                    "isDeleted": False,
+                    "payload": {"uuid": "pet-2", "name": "Рекс", "species": "DOG"},
+                },
+                {
+                    "entityType": "pets",
+                    "uuid": "pet-3",
+                    "updatedAt": 1001,
+                    "isDeleted": False,
+                    "payload": {"uuid": "pet-3", "name": "Буся", "species": "RAT"},
+                },
+                {
+                    "entityType": "weightRecords",
+                    "uuid": "w-pet2",
+                    "updatedAt": 1002,
+                    "isDeleted": False,
+                    "payload": {"uuid": "w-pet2", "petUuid": "pet-2", "weightGrams": 18000.0},
+                },
+            ],
+        },
+        headers=h2,
+    )
+    assert p2.status_code == 200
+
+    # Owner 2 joins Owner 1's household -> all 3 pets merge cleanly
+    inv = await client.post("/v1/households/invite", headers=h1)
+    assert inv.status_code == 201
+    join_resp = await client.post("/v1/households/join", json={"code": inv.json()["code"]}, headers=h2)
+    assert join_resp.status_code == 200
+
+    merged_pull = await client.post("/v1/sync", json={"sinceServerTs": 0, "changes": []}, headers=h1)
+    merged_pets = {
+        c["uuid"]: c["payload"].get("ownerUserId")
+        for c in merged_pull.json()["changes"]
+        if c["entityType"] == "pets" and not c["isDeleted"]
+    }
+    assert merged_pets == {
+        "pet-1": owner1["user"]["id"],
+        "pet-2": owner2["user"]["id"],
+        "pet-3": owner2["user"]["id"],
+    }
+    before_leave_cursor = merged_pull.json()["serverTime"]
+
+    # Owner 2 leaves -> Pet 2 & Pet 3 go to Owner 2, Pet 1 stays with Owner 1
+    leave_resp = await client.post("/v1/households/leave", headers=h2)
+    assert leave_resp.status_code == 200
+    assert leave_resp.json()["id"] != owner1["user"]["householdId"]
+
+    o2_after = await client.post("/v1/sync", json={"sinceServerTs": 0, "changes": []}, headers=h2)
+    o2_live_pets = {c["uuid"] for c in o2_after.json()["changes"] if c["entityType"] == "pets" and not c["isDeleted"]}
+    o2_live_weights = {c["uuid"] for c in o2_after.json()["changes"] if c["entityType"] == "weightRecords" and not c["isDeleted"]}
+    assert o2_live_pets == {"pet-2", "pet-3"}
+    assert o2_live_weights == {"w-pet2"}
+
+    # Owner 1 sees tombstones on incremental sync & only Pet 1 remains alive
+    o1_delta = await client.post("/v1/sync", json={"sinceServerTs": before_leave_cursor, "changes": []}, headers=h1)
+    deleted_pets = {c["uuid"] for c in o1_delta.json()["changes"] if c["entityType"] == "pets" and c["isDeleted"]}
+    assert deleted_pets == {"pet-2", "pet-3"}
+
+    o1_full = await client.post("/v1/sync", json={"sinceServerTs": 0, "changes": []}, headers=h1)
+    o1_live_pets = {c["uuid"] for c in o1_full.json()["changes"] if c["entityType"] == "pets" and not c["isDeleted"]}
+    assert o1_live_pets == {"pet-1"}
+
+
+@pytest.mark.asyncio
+async def test_delta_sync_composite_cursor_pagination_same_timestamp(client: AsyncClient, app_instance):
+    user = await register_user(client, "page@example.com", display_name="Pager")
+    db = app_instance.state.db
+    await grant_premium_for_email(db, "page@example.com", days=30)
+    hh_id = user["user"]["householdId"]
+    uid = user["user"]["id"]
+
+    # Insert 5 records sharing the exact same server_modified_at (legacy batch shape)
+    for i in range(5):
+        await db.execute(
+            """
+            INSERT INTO sync_records (
+                household_id, entity_type, uuid, updated_at, is_deleted,
+                payload_json, server_modified_at, updated_by_user_id
+            )
+            VALUES (?, 'weightRecords', ?, ?, 0, '{}', 50000, ?)
+            """,
+            (hh_id, f"w-{i}", 1000 + i, uid),
+        )
+    await db.commit()
+
+    headers = auth_headers(user["accessToken"])
+    seen: list[str] = []
+    since_ts = 0
+    after_type = None
+    after_uuid = None
+    pages = 0
+    while True:
+        pages += 1
+        resp = await client.post(
+            "/v1/sync",
+            json={
+                "sinceServerTs": since_ts,
+                "afterEntityType": after_type,
+                "afterUuid": after_uuid,
+                "limit": 2,
+                "changes": [],
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        seen.extend(c["uuid"] for c in data["changes"])
+        if not data["hasMore"]:
+            break
+        since_ts = data["serverTime"]
+        after_type = data["lastEntityType"]
+        after_uuid = data["lastUuid"]
+        assert pages <= 5
+
+    assert set(seen) == {f"w-{i}" for i in range(5)}
+    assert len(seen) == 5
+
+
+@pytest.mark.asyncio
 async def test_delta_sync_lww_conflicts_and_isolation(client: AsyncClient, app_instance):
     alice = await register_user(client, "sync_a@example.com", display_name="Алиса")
     bob = await register_user(client, "sync_b@example.com", display_name="Боб")

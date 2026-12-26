@@ -5,7 +5,6 @@ import json
 import logging
 import time
 import uuid
-from collections import defaultdict, deque
 
 import aiosqlite
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
@@ -28,10 +27,11 @@ from app.config import (
     Settings,
     get_settings,
 )
-from app.db import get_db
+from app.db import db_transaction, get_db
 from app.errors import AppError
-from app.premium import AccessContext, require_premium
+from app.premium import AccessContext, require_premium, resolve_access_context
 from app.routers.files import read_and_validate_upload
+from app.security import SlidingRateLimiter
 from app.time_utils import now_ms
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
@@ -42,23 +42,18 @@ MAX_CHAT_CONTEXT_CHARS = 120_000
 MAX_CHAT_MESSAGE_CHARS = 8_000
 STALE_ACTIVE_JOB_MS = 15 * 60 * 1000
 
-# Lightweight in-memory sliding-window rate limiter per user
-_rate_windows: dict[str, deque[float]] = defaultdict(deque)
+# Bounded sliding-window rate limiter & memory guard for 256 MB ARM64 container
+_ai_limiter = SlidingRateLimiter()
+_heavy_ai_semaphore = asyncio.Semaphore(2)
 
 
 def _check_rate_limit(user_id: str, limit_per_minute: int) -> None:
-    now_mono = time.monotonic()
-    window = _rate_windows[user_id]
-    cutoff = now_mono - 60.0
-    while window and window[0] < cutoff:
-        window.popleft()
-    if len(window) >= limit_per_minute:
-        raise AppError(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "AI_RATE_LIMITED",
-            "Слишком много запросов к ИИ. Подождите немного и попробуйте снова.",
-        )
-    window.append(now_mono)
+    _ai_limiter.check(
+        f"ai:{user_id}",
+        limit_per_minute,
+        error_code="AI_RATE_LIMITED",
+        message="Слишком много запросов к ИИ. Подождите немного и попробуйте снова.",
+    )
 
 
 def _ensure_quota_and_provider(ctx: AccessContext, provider: AIProvider) -> None:
@@ -108,6 +103,21 @@ def _sanitize_proposed_actions(
             if isinstance(p, dict) and isinstance(p.get("uuid"), str):
                 known_pet_uuids.add(p["uuid"])
 
+    known_records_by_type: dict[str, set[str]] = {}
+    recent_records = household_context.get("recentRecords")
+    if isinstance(recent_records, dict):
+        for etype, items in recent_records.items():
+            if isinstance(items, list):
+                ids = {
+                    item["uuid"]
+                    for item in items
+                    if isinstance(item, dict) and isinstance(item.get("uuid"), str) and item["uuid"]
+                }
+                if ids:
+                    known_records_by_type[str(etype)] = ids
+    if known_pet_uuids:
+        known_records_by_type.setdefault("pets", set()).update(known_pet_uuids)
+
     seen_ids: set[str] = set()
     sanitized = []
     for idx, action in enumerate(result.proposedActions):
@@ -134,18 +144,105 @@ def _sanitize_proposed_actions(
             target_pet = None
             confidence = "AMBIGUOUS"
 
+        target_record = action.targetRecordUuid
+        warnings = list(action.warnings)
+        if action.operation in ("UPDATE", "DELETE") and target_record:
+            known_for_type = known_records_by_type.get(action.entityType)
+            if known_for_type is not None and target_record not in known_for_type:
+                target_record = None
+                from app.ai.schemas import ChatActionWarning
+                warnings.append(
+                    ChatActionWarning(
+                        severity="WARNING",
+                        title="Запись не найдена в контексте",
+                        detail="ИИ указал идентификатор записи, отсутствующий в текущих данных. Проверьте выбор вручную.",
+                    )
+                )
+
         sanitized.append(
             action.model_copy(
                 update={
                     "actionId": aid,
                     "attachUploadedIndices": valid_indices,
                     "targetPetUuid": target_pet,
+                    "targetRecordUuid": target_record,
                     "petResolutionConfidence": confidence,
+                    "warnings": warnings,
                 }
             )
         )
 
     return result.model_copy(update={"proposedActions": sanitized})
+
+
+async def _reserve_usage_log(
+    db: aiosqlite.Connection,
+    ctx: AccessContext,
+    endpoint: str,
+    pet_species: str | None,
+) -> str:
+    """Atomically check monthly quota (including PENDING/RUNNING jobs) and insert a PENDING reservation."""
+    log_id = str(uuid.uuid4())
+    ts = now_ms()
+    async with db_transaction(db):
+        fresh = await resolve_access_context(db, ctx.user, current_ms=ts)
+        stale_cutoff = ts - STALE_ACTIVE_JOB_MS
+        if fresh.quota_scope == "HOUSEHOLD":
+            async with db.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM ai_jobs
+                WHERE household_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
+                """,
+                (ctx.user["household_id"], stale_cutoff),
+            ) as cur:
+                active_jobs = int((await cur.fetchone())["cnt"])
+        else:
+            async with db.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM ai_jobs
+                WHERE user_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
+                """,
+                (ctx.user["id"], stale_cutoff),
+            ) as cur:
+                active_jobs = int((await cur.fetchone())["cnt"])
+
+        if fresh.quota_used + active_jobs >= fresh.quota_limit:
+            raise AppError(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "AI_QUOTA_EXCEEDED",
+                f"Месячная квота ИИ исчерпана ({fresh.quota_limit}/{fresh.quota_limit})",
+            )
+
+        await db.execute(
+            """
+            INSERT INTO ai_usage_logs (
+                id, user_id, household_id, endpoint, month_key, pet_species, status, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
+            """,
+            (
+                log_id,
+                ctx.user["id"],
+                ctx.user["household_id"],
+                endpoint,
+                fresh.month_key,
+                (pet_species or "")[:40] or None,
+                ts,
+            ),
+        )
+    return log_id
+
+
+async def _finalize_usage_log(
+    db: aiosqlite.Connection,
+    log_id: str,
+    status_value: str,
+) -> None:
+    async with db_transaction(db):
+        await db.execute(
+            "UPDATE ai_usage_logs SET status = ? WHERE id = ?",
+            (status_value, log_id),
+        )
 
 
 async def _log_ai_usage(
@@ -155,25 +252,25 @@ async def _log_ai_usage(
     pet_species: str | None,
     status_value: str,
 ) -> None:
-    await db.execute(
-        """
-        INSERT INTO ai_usage_logs (
-            id, user_id, household_id, endpoint, month_key, pet_species, status, created_at
+    async with db_transaction(db):
+        await db.execute(
+            """
+            INSERT INTO ai_usage_logs (
+                id, user_id, household_id, endpoint, month_key, pet_species, status, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                ctx.user["id"],
+                ctx.user["household_id"],
+                endpoint,
+                ctx.month_key,
+                (pet_species or "")[:40] or None,
+                status_value,
+                now_ms(),
+            ),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            str(uuid.uuid4()),
-            ctx.user["id"],
-            ctx.user["household_id"],
-            endpoint,
-            ctx.month_key,
-            (pet_species or "")[:40] or None,
-            status_value,
-            now_ms(),
-        ),
-    )
-    await db.commit()
 
 
 async def _parse_and_validate_chat_input(
@@ -324,65 +421,67 @@ async def _run_chat_job_background(
 ) -> None:
     species = _extract_active_pet_species(parsed_household)
     try:
-        await db.execute(
-            "UPDATE ai_jobs SET status = 'RUNNING', updated_at = ? WHERE id = ?",
-            (now_ms(), job_id),
-        )
-        await db.commit()
+        async with db_transaction(db):
+            await db.execute(
+                "UPDATE ai_jobs SET status = 'RUNNING', updated_at = ? WHERE id = ?",
+                (now_ms(), job_id),
+            )
 
-        raw_result = await provider.chat(chat_input)
+        async with _heavy_ai_semaphore:
+            raw_result = await provider.chat(chat_input)
         sanitized = _sanitize_proposed_actions(raw_result, parsed_household, len(chat_input.files))
-        quota_rem = max(0, ctx.quota_remaining - 1)
+        await _log_ai_usage(db, ctx, "chat", species, "SUCCESS")
+        fresh_ctx = await resolve_access_context(db, ctx.user)
+        quota_rem = fresh_ctx.quota_remaining
         response_payload = AiChatResponse(**sanitized.model_dump(), quotaRemaining=quota_rem)
 
-        await _log_ai_usage(db, ctx, "chat", species, "SUCCESS")
-        await db.execute(
-            """
-            UPDATE ai_jobs
-            SET status = 'DONE',
-                result_json = ?,
-                quota_remaining = ?,
-                error_code = NULL,
-                error_message = NULL,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (response_payload.model_dump_json(), quota_rem, now_ms(), job_id),
-        )
-        await db.commit()
+        async with db_transaction(db):
+            await db.execute(
+                """
+                UPDATE ai_jobs
+                SET status = 'DONE',
+                    result_json = ?,
+                    quota_remaining = ?,
+                    error_code = NULL,
+                    error_message = NULL,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (response_payload.model_dump_json(), quota_rem, now_ms(), job_id),
+            )
     except AppError as exc:
         logger.warning("AI chat job %s failed (%s): %s", job_id, exc.code, exc.message)
         await _log_ai_usage(db, ctx, "chat", species, "ERROR")
-        await db.execute(
-            """
-            UPDATE ai_jobs
-            SET status = 'ERROR',
-                error_code = ?,
-                error_message = ?,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (exc.code, exc.message, now_ms(), job_id),
-        )
-        await db.commit()
+        async with db_transaction(db):
+            await db.execute(
+                """
+                UPDATE ai_jobs
+                SET status = 'ERROR',
+                    error_code = ?,
+                    error_message = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (exc.code, exc.message, now_ms(), job_id),
+            )
     except asyncio.CancelledError:
         logger.info("AI chat job %s cancelled on shutdown", job_id)
         raise
     except Exception as exc:
         logger.exception("AI chat job %s crashed: %s", job_id, exc)
         await _log_ai_usage(db, ctx, "chat", species, "ERROR")
-        await db.execute(
-            """
-            UPDATE ai_jobs
-            SET status = 'ERROR',
-                error_code = 'AI_INTERNAL_ERROR',
-                error_message = 'Внутренняя ошибка при обработке запроса ИИ',
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (now_ms(), job_id),
-        )
-        await db.commit()
+        async with db_transaction(db):
+            await db.execute(
+                """
+                UPDATE ai_jobs
+                SET status = 'ERROR',
+                    error_code = 'AI_INTERNAL_ERROR',
+                    error_message = 'Внутренняя ошибка при обработке запроса ИИ',
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (now_ms(), job_id),
+            )
 
 
 @router.post("/analyze-document", response_model=AnalyzeDocumentResponse)
@@ -435,16 +534,19 @@ async def analyze_document(
             DocumentAttachment(filename=original_name, mime_type=mime_type, data=data)
         )
 
+    log_id = await _reserve_usage_log(db, ctx, "analyze_document", pet_context.species)
     try:
-        result = await provider.analyze_document(pet_context, attachments)
+        async with _heavy_ai_semaphore:
+            result = await provider.analyze_document(pet_context, attachments)
     except Exception:
-        await _log_ai_usage(db, ctx, "analyze_document", pet_context.species, "ERROR")
+        await _finalize_usage_log(db, log_id, "ERROR")
         raise
 
-    await _log_ai_usage(db, ctx, "analyze_document", pet_context.species, "SUCCESS")
+    await _finalize_usage_log(db, log_id, "SUCCESS")
+    fresh_ctx = await resolve_access_context(db, ctx.user)
     return AnalyzeDocumentResponse(
         **result.model_dump(),
-        quotaRemaining=max(0, ctx.quota_remaining - 1),
+        quotaRemaining=fresh_ctx.quota_remaining,
     )
 
 
@@ -459,16 +561,18 @@ async def build_anamnesis(
     _check_rate_limit(ctx.user["id"], settings.ai_rate_limit_per_minute)
     _ensure_quota_and_provider(ctx, provider)
 
+    log_id = await _reserve_usage_log(db, ctx, "anamnesis", body.pet.species)
     try:
         result = await provider.build_anamnesis(body)
     except Exception:
-        await _log_ai_usage(db, ctx, "anamnesis", body.pet.species, "ERROR")
+        await _finalize_usage_log(db, log_id, "ERROR")
         raise
 
-    await _log_ai_usage(db, ctx, "anamnesis", body.pet.species, "SUCCESS")
+    await _finalize_usage_log(db, log_id, "SUCCESS")
+    fresh_ctx = await resolve_access_context(db, ctx.user)
     return AnamnesisResponse(
         **result.model_dump(),
-        quotaRemaining=max(0, ctx.quota_remaining - 1),
+        quotaRemaining=fresh_ctx.quota_remaining,
     )
 
 
@@ -499,17 +603,20 @@ async def ai_chat(
     )
     species = _extract_active_pet_species(parsed_household)
 
+    log_id = await _reserve_usage_log(db, ctx, "chat", species)
     try:
-        raw_result = await provider.chat(chat_input)
+        async with _heavy_ai_semaphore:
+            raw_result = await provider.chat(chat_input)
         result = _sanitize_proposed_actions(raw_result, parsed_household, len(chat_input.files))
     except Exception:
-        await _log_ai_usage(db, ctx, "chat", species, "ERROR")
+        await _finalize_usage_log(db, log_id, "ERROR")
         raise
 
-    await _log_ai_usage(db, ctx, "chat", species, "SUCCESS")
+    await _finalize_usage_log(db, log_id, "SUCCESS")
+    fresh_ctx = await resolve_access_context(db, ctx.user)
     return AiChatResponse(
         **result.model_dump(),
-        quotaRemaining=max(0, ctx.quota_remaining - 1),
+        quotaRemaining=fresh_ctx.quota_remaining,
     )
 
 
@@ -569,48 +676,55 @@ async def enqueue_ai_chat_job(
     # Atomic quota reservation accounting for in-flight QUEUED/RUNNING jobs
     ts = now_ms()
     job_id = str(uuid.uuid4())
-    await db.execute("BEGIN IMMEDIATE")
     try:
-        stale_cutoff = ts - STALE_ACTIVE_JOB_MS
-        if ctx.quota_scope == "HOUSEHOLD":
-            async with db.execute(
-                """
-                SELECT COUNT(*) AS cnt FROM ai_jobs
-                WHERE household_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
-                """,
-                (household_id, stale_cutoff),
-            ) as cur:
-                active_row = await cur.fetchone()
-        else:
-            async with db.execute(
-                """
-                SELECT COUNT(*) AS cnt FROM ai_jobs
-                WHERE user_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
-                """,
-                (user_id, stale_cutoff),
-            ) as cur:
-                active_row = await cur.fetchone()
-        active_cnt = int(active_row["cnt"]) if active_row else 0
-        if ctx.quota_used + active_cnt >= ctx.quota_limit:
-            raise AppError(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                "AI_QUOTA_EXCEEDED",
-                f"Месячная квота ИИ исчерпана ({ctx.quota_limit}/{ctx.quota_limit})",
-            )
+        async with db_transaction(db):
+            fresh_ctx = await resolve_access_context(db, ctx.user, current_ms=ts)
+            stale_cutoff = ts - STALE_ACTIVE_JOB_MS
+            if fresh_ctx.quota_scope == "HOUSEHOLD":
+                async with db.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM ai_jobs
+                    WHERE household_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
+                    """,
+                    (household_id, stale_cutoff),
+                ) as cur:
+                    active_row = await cur.fetchone()
+            else:
+                async with db.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM ai_jobs
+                    WHERE user_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
+                    """,
+                    (user_id, stale_cutoff),
+                ) as cur:
+                    active_row = await cur.fetchone()
+            active_cnt = int(active_row["cnt"]) if active_row else 0
+            if fresh_ctx.quota_used + active_cnt >= fresh_ctx.quota_limit:
+                raise AppError(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "AI_QUOTA_EXCEEDED",
+                    f"Месячная квота ИИ исчерпана ({fresh_ctx.quota_limit}/{fresh_ctx.quota_limit})",
+                )
 
-        await db.execute(
-            """
-            INSERT INTO ai_jobs (
-                id, household_id, user_id, thread_uuid, client_message_id,
-                kind, status, created_at, updated_at
+            await db.execute(
+                """
+                INSERT INTO ai_jobs (
+                    id, household_id, user_id, thread_uuid, client_message_id,
+                    kind, status, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'chat', 'QUEUED', ?, ?)
+                """,
+                (job_id, household_id, user_id, clean_thread_uuid, clean_client_msg_id, ts, ts),
             )
-            VALUES (?, ?, ?, ?, ?, 'chat', 'QUEUED', ?, ?)
-            """,
-            (job_id, household_id, user_id, clean_thread_uuid, clean_client_msg_id, ts, ts),
-        )
-        await db.execute("COMMIT")
-    except Exception:
-        await db.execute("ROLLBACK")
+    except aiosqlite.IntegrityError:
+        if clean_client_msg_id is not None:
+            async with db.execute(
+                "SELECT * FROM ai_jobs WHERE user_id = ? AND client_message_id = ? LIMIT 1",
+                (user_id, clean_client_msg_id),
+            ) as cur:
+                existing_job = await cur.fetchone()
+            if existing_job is not None:
+                return _row_to_job_response(existing_job)
         raise
 
     task = asyncio.create_task(
@@ -633,7 +747,7 @@ async def enqueue_ai_chat_job(
         clientMessageId=clean_client_msg_id,
         kind="chat",
         status="QUEUED",
-        quotaRemaining=max(0, ctx.quota_remaining - active_cnt - 1),
+        quotaRemaining=max(0, fresh_ctx.quota_remaining - active_cnt - 1),
         createdAt=ts,
         updatedAt=ts,
     )

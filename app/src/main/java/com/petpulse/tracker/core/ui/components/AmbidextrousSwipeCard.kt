@@ -329,30 +329,36 @@ fun AmbidextrousSwipeCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(
-                                when {
-                                    completed -> colors.primary
-                                    isSkipped -> colors.textSecondary.copy(alpha = 0.2f)
-                                    else -> colors.secondarySurface
-                                }
-                            )
-                            .border(
-                                width = 1.5.dp,
-                                color = when {
-                                    completed -> colors.primary
-                                    isSkipped -> colors.textSecondary.copy(alpha = 0.55f)
-                                    isCritical || isOverdue -> colors.terracotta.copy(alpha = 0.7f)
-                                    else -> colors.primary.copy(alpha = 0.55f)
-                                },
-                                shape = CircleShape
-                            )
                             .clickable {
                                 haptics.confirm()
                                 onComplete()
                             },
                         contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        completed -> colors.primary
+                                        isSkipped -> colors.textSecondary.copy(alpha = 0.2f)
+                                        else -> colors.secondarySurface
+                                    }
+                                )
+                                .border(
+                                    width = 1.5.dp,
+                                    color = when {
+                                        completed -> colors.primary
+                                        isSkipped -> colors.textSecondary.copy(alpha = 0.55f)
+                                        isCritical || isOverdue -> colors.terracotta.copy(alpha = 0.7f)
+                                        else -> colors.primary.copy(alpha = 0.55f)
+                                    },
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
                     ) {
                         if (completed) {
                             Icon(

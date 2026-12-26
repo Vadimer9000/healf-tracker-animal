@@ -42,7 +42,8 @@ data class PetEntity(
     val latestWeightGrams: Float? = null,
     val latestTempCelsius: Float? = null,
     val isArchived: Boolean = false,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val ownerUserId: String? = null
 )
 
 fun PetEntity.toDomain(): Pet = Pet(
@@ -76,7 +77,8 @@ fun PetEntity.toDomain(): Pet = Pet(
     latestWeightGrams = latestWeightGrams,
     latestTempCelsius = latestTempCelsius,
     isArchived = isArchived,
-    sortOrder = sortOrder
+    sortOrder = sortOrder,
+    ownerUserId = ownerUserId
 )
 
 fun Pet.toEntity(): PetEntity = PetEntity(
@@ -110,5 +112,6 @@ fun Pet.toEntity(): PetEntity = PetEntity(
     latestWeightGrams = latestWeightGrams,
     latestTempCelsius = latestTempCelsius,
     isArchived = isArchived,
-    sortOrder = sortOrder
+    sortOrder = sortOrder,
+    ownerUserId = ownerUserId
 )

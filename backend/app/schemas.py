@@ -269,6 +269,8 @@ class SyncChangeItem(BaseModel):
 
 class SyncRequest(BaseModel):
     sinceServerTs: int = Field(default=0, ge=0)
+    afterEntityType: str | None = Field(default=None, max_length=64)
+    afterUuid: str | None = Field(default=None, max_length=128)
     changes: list[SyncChangeItem] = Field(default_factory=list, max_length=2000)
     limit: int = Field(default=500, ge=1, le=2000)
 
@@ -276,8 +278,11 @@ class SyncRequest(BaseModel):
 class SyncResponse(BaseModel):
     serverTime: int
     acceptedUuids: list[str]
+    acceptedKeys: list[str] = Field(default_factory=list)
     changes: list[SyncChangeItem]
     hasMore: bool = False
+    lastEntityType: str | None = None
+    lastUuid: str | None = None
 
 
 # ---------- Files ----------

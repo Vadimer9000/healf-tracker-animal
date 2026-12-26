@@ -226,11 +226,14 @@ async def test_account_settings_and_avatar(client: AsyncClient):
     assert av_del.status_code == 200
     assert av_del.json()["avatarFileId"] is None
 
-    # Logout all
+    # Logout all revokes BOTH refresh token AND existing access JWT via token_version
     lo_all = await client.post("/v1/auth/logout-all", headers=headers)
     assert lo_all.status_code == 200
     after_lo = await client.post("/v1/auth/refresh", json={"refreshToken": new_refresh})
     assert after_lo.status_code == 401
+    revoked_me = await client.get("/v1/auth/me", headers=headers)
+    assert revoked_me.status_code == 401
+    assert revoked_me.json()["code"] == "TOKEN_REVOKED"
 
     # Re-login with new password and delete account
     login = await client.post(

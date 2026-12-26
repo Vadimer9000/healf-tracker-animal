@@ -201,10 +201,12 @@ class MainActivity : ComponentActivity() {
                                 NotificationDeepLink.ROUTE_CARE -> {
                                     link.petUuid?.let { mainViewModel.selectPet(it) }
                                     mainViewModel.selectTab(DockTab.CARE)
+                                    navController.popBackStack(MainShellRoute, inclusive = false)
                                 }
                                 NotificationDeepLink.ROUTE_TODAY -> {
                                     link.petUuid?.let { mainViewModel.selectPet(it) }
                                     mainViewModel.selectTab(DockTab.TODAY)
+                                    navController.popBackStack(MainShellRoute, inclusive = false)
                                 }
                             }
                             pendingDeepLink = null

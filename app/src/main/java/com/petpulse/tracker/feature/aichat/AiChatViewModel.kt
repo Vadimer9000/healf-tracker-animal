@@ -83,6 +83,7 @@ data class AiChatUiState(
     val recordingLevels: List<Float> = emptyList(),
     val sendingStageLabel: String = "Проверяю данные...",
     val playbackState: VoicePlaybackState = VoicePlaybackState(),
+    val failedMessageUuids: Set<String> = emptySet(),
     val errorMessage: String? = null,
     val infoMessage: String? = null
 ) {
@@ -117,10 +118,22 @@ class AiChatViewModel @Inject constructor(
 
     private val recorder = VoiceRecorderHelper(context)
     private var recordingTimerJob: Job? = null
+    private var recordingStartJob: Job? = null
     private var sendingStageJob: Job? = null
     private var playbackPollJob: Job? = null
+    private val failedMessageUuids = MutableStateFlow<Set<String>>(emptySet())
+    private val draftTextByThread = mutableMapOf<String, String>()
+    private val recordingLock = Any()
+    @Volatile
+    private var recordingRequested: Boolean = false
     @Volatile
     private var pendingLockOnStart: Boolean = false
+    @Volatile
+    private var pendingCancelOnStart: Boolean = false
+    @Volatile
+    private var pendingStopOnStart: Boolean = false
+    @Volatile
+    private var activeRecordingPetUuid: String? = null
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val activeMessagesFlow = activeThreadUuid.flatMapLatest { threadId ->
@@ -163,9 +176,9 @@ class AiChatViewModel @Inject constructor(
         isApplying,
         sendingStageLabel,
         recordingBundle,
-        combine(errorMessage, infoMessage) { e, i -> e to i }
+        combine(errorMessage, infoMessage, failedMessageUuids) { e, i, f -> Triple(e, i, f) }
     ) { sendTriple, applying, stage, rec, msgs ->
-        StatusBundle(sendTriple.first, applying, stage, rec, msgs.first ?: sendTriple.third, msgs.second)
+        StatusBundle(sendTriple.first, applying, stage, rec, msgs.first ?: sendTriple.third, msgs.second, msgs.third)
     }
 
     private data class StatusBundle(
@@ -174,7 +187,8 @@ class AiChatViewModel @Inject constructor(
         val stageLabel: String,
         val recording: RecordingBundle,
         val error: String?,
-        val info: String?
+        val info: String?,
+        val failedMessageUuids: Set<String>
     )
 
     val uiState: StateFlow<AiChatUiState> = combine(
@@ -220,6 +234,7 @@ class AiChatViewModel @Inject constructor(
             recordingLevels = status.recording.levels,
             sendingStageLabel = status.stageLabel,
             playbackState = playback,
+            failedMessageUuids = status.failedMessageUuids,
             errorMessage = status.error,
             infoMessage = status.info
         )
@@ -231,6 +246,14 @@ class AiChatViewModel @Inject constructor(
 
     init {
         AiChatForegroundState.setScreenVisible(true, null)
+        recorder.onMaxSizeReached = {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                if (isRecording.value) {
+                    infoMessage.value = "Достигнут лимит 10 МБ — отправляю запись"
+                    stopRecordingAndSend(activeRecordingPetUuid)
+                }
+            }
+        }
         if (AiChatPendingJobsStore.load(context).isNotEmpty()) {
             AiJobMonitorWorker.enqueue(context)
         }
@@ -247,6 +270,15 @@ class AiChatViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun getDraft(threadUuid: String?): String =
+        threadUuid?.let { draftTextByThread[it] }.orEmpty()
+
+    fun saveDraft(threadUuid: String?, text: String) {
+        if (threadUuid == null || threadUuid == CHANGE_LOG_THREAD_UUID) return
+        if (text.isEmpty()) draftTextByThread.remove(threadUuid)
+        else draftTextByThread[threadUuid] = text
     }
 
     fun clearMessages() {
@@ -342,13 +374,18 @@ class AiChatViewModel @Inject constructor(
             val added = withContext(Dispatchers.IO) {
                 uris.take(room).mapNotNull { uri ->
                     val id = UUID.randomUUID().toString()
-                    val path = photoStorage.saveAiChatPdf(uri, id) ?: return@mapNotNull null
-                    val f = File(path)
-                    if (f.length() > MAX_FILE_BYTES) {
-                        f.delete()
-                        oversized = true
+                    val path = photoStorage.saveAiChatPdf(uri, id, maxBytes = MAX_FILE_BYTES)
+                    if (path == null) {
+                        val size = queryDisplaySize(uri)
+                        if (size != null && size > MAX_FILE_BYTES) {
+                            oversized = true
+                        } else {
+                            // Also treat streaming limit rejection as oversized when size unknown
+                            oversized = true
+                        }
                         null
                     } else {
+                        val f = File(path)
                         PendingChatAttachment(
                             id = id,
                             displayName = queryDisplayName(uri) ?: "document_${id.take(6)}.pdf",
@@ -377,70 +414,139 @@ class AiChatViewModel @Inject constructor(
         pendingAttachments.value = pendingAttachments.value.filterNot { it.id == id }
     }
 
-    fun startRecording(locked: Boolean = false) {
-        if (isRecording.value) {
-            if (locked) isRecordingLocked.value = true
-            return
+    fun startRecording(locked: Boolean = false, activePetUuid: String? = null) {
+        synchronized(recordingLock) {
+            if (isRecording.value || recordingRequested) {
+                if (locked) {
+                    if (isRecording.value) isRecordingLocked.value = true
+                    else pendingLockOnStart = true
+                }
+                if (activePetUuid != null) activeRecordingPetUuid = activePetUuid
+                return
+            }
+            recordingRequested = true
+            pendingLockOnStart = locked
+            pendingCancelOnStart = false
+            pendingStopOnStart = false
+            activeRecordingPetUuid = activePetUuid
         }
-        pendingLockOnStart = locked
         val file = photoStorage.newAiChatAudioFile()
-        recorder.start(file)
-            .onSuccess {
-                val shouldLock = locked || pendingLockOnStart
-                pendingLockOnStart = false
-                isRecording.value = true
-                isRecordingLocked.value = shouldLock
-                recordingElapsedMs.value = 0L
-                recordingAmplitude.value = 0f
-                recordingLevels.value = List(24) { 0.08f }
-                recordingTimerJob?.cancel()
-                recordingTimerJob = viewModelScope.launch {
-                    val startMs = System.currentTimeMillis()
-                    while (isRecording.value) {
-                        recordingElapsedMs.value = System.currentTimeMillis() - startMs
-                        val raw = recorder.getNormalizedAmplitude()
-                        val smoothed = (recordingAmplitude.value * 0.35f + raw * 0.65f).coerceIn(0f, 1f)
-                        recordingAmplitude.value = smoothed
-                        recordingLevels.value = (recordingLevels.value.drop(1) + smoothed.coerceAtLeast(0.06f))
-                        delay(75L)
-                    }
+        recordingStartJob?.cancel()
+        recordingStartJob = viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { recorder.start(file) }
+            val actionAfterStart = synchronized(recordingLock) {
+                recordingRequested = false
+                when {
+                    pendingCancelOnStart -> "CANCEL"
+                    pendingStopOnStart -> "STOP"
+                    pendingLockOnStart -> "LOCK"
+                    else -> "HOLD"
                 }
             }
-            .onFailure {
-                pendingLockOnStart = false
+            res.onSuccess {
+                when (actionAfterStart) {
+                    "CANCEL" -> {
+                        withContext(Dispatchers.IO) { recorder.stopAndDelete() }
+                        resetRecordingUiFlags()
+                    }
+                    "STOP" -> {
+                        resetRecordingUiFlags()
+                        val recorded = withContext(Dispatchers.IO) { recorder.stopAndGetFile() }
+                        handleRecordedFile(recorded, activeRecordingPetUuid)
+                    }
+                    else -> {
+                        isRecording.value = true
+                        isRecordingLocked.value = (actionAfterStart == "LOCK")
+                        recordingElapsedMs.value = 0L
+                        recordingAmplitude.value = 0f
+                        recordingLevels.value = List(24) { 0.08f }
+                        recordingTimerJob?.cancel()
+                        recordingTimerJob = viewModelScope.launch {
+                            val startMs = System.currentTimeMillis()
+                            while (isRecording.value) {
+                                recordingElapsedMs.value = System.currentTimeMillis() - startMs
+                                val raw = withContext(Dispatchers.IO) { recorder.getNormalizedAmplitude() }
+                                val smoothed = (recordingAmplitude.value * 0.35f + raw * 0.65f).coerceIn(0f, 1f)
+                                recordingAmplitude.value = smoothed
+                                recordingLevels.value = (recordingLevels.value.drop(1) + smoothed.coerceAtLeast(0.06f))
+                                delay(75L)
+                            }
+                        }
+                    }
+                }
+            }.onFailure {
+                resetRecordingUiFlags()
                 errorMessage.value = "Не удалось начать запись аудио"
             }
+        }
+    }
+
+    private fun resetRecordingUiFlags() {
+        synchronized(recordingLock) {
+            pendingLockOnStart = false
+            pendingCancelOnStart = false
+            pendingStopOnStart = false
+        }
+        recordingTimerJob?.cancel()
+        recordingTimerJob = null
+        isRecording.value = false
+        isRecordingLocked.value = false
+        recordingElapsedMs.value = 0L
+        recordingAmplitude.value = 0f
+        recordingLevels.value = emptyList()
     }
 
     fun lockRecording() {
-        if (isRecording.value) {
-            isRecordingLocked.value = true
-        } else {
-            pendingLockOnStart = true
+        synchronized(recordingLock) {
+            if (isRecording.value) {
+                isRecordingLocked.value = true
+            } else if (recordingRequested) {
+                pendingLockOnStart = true
+            }
         }
     }
 
     fun cancelRecording() {
-        pendingLockOnStart = false
-        recordingTimerJob?.cancel()
-        recordingTimerJob = null
-        isRecording.value = false
-        isRecordingLocked.value = false
-        recordingElapsedMs.value = 0L
-        recordingAmplitude.value = 0f
-        recordingLevels.value = emptyList()
-        recorder.stopAndDelete()
+        val wasStarting = synchronized(recordingLock) {
+            if (recordingRequested) {
+                pendingCancelOnStart = true
+                pendingStopOnStart = false
+                pendingLockOnStart = false
+                true
+            } else {
+                false
+            }
+        }
+        resetRecordingUiFlags()
+        if (!wasStarting) {
+            viewModelScope.launch(Dispatchers.IO) { recorder.stopAndDelete() }
+        }
     }
 
     fun stopRecordingAndSend(activePetUuid: String?) {
-        recordingTimerJob?.cancel()
-        recordingTimerJob = null
-        isRecording.value = false
-        isRecordingLocked.value = false
-        recordingElapsedMs.value = 0L
-        recordingAmplitude.value = 0f
-        recordingLevels.value = emptyList()
-        val recorded = recorder.stopAndGetFile() ?: return
+        val wasStarting = synchronized(recordingLock) {
+            if (recordingRequested) {
+                pendingStopOnStart = true
+                pendingCancelOnStart = false
+                if (activePetUuid != null) activeRecordingPetUuid = activePetUuid
+                true
+            } else {
+                false
+            }
+        }
+        if (wasStarting) {
+            resetRecordingUiFlags()
+            return
+        }
+        resetRecordingUiFlags()
+        viewModelScope.launch {
+            val recorded = withContext(Dispatchers.IO) { recorder.stopAndGetFile() }
+            handleRecordedFile(recorded, activePetUuid ?: activeRecordingPetUuid)
+        }
+    }
+
+    private fun handleRecordedFile(recorded: Pair<File, Long>?, activePetUuid: String?) {
+        if (recorded == null) return
         val (file, durationMs) = recorded
         if (durationMs < 400L) {
             file.delete()
@@ -522,130 +628,175 @@ class AiChatViewModel @Inject constructor(
                 )
             )
             pendingAttachments.value = emptyList()
+            draftTextByThread.remove(threadId)
 
-            val existingThread = aiChatRepository.getThreadById(threadId)
-            val allMsgs = aiChatRepository.getMessages(threadId)
-            val historyJson = buildHistoryJson(allMsgs.dropLast(1).takeLast(12))
-            val pendingDraftsJson = buildPendingDraftsJson(allMsgs.dropLast(1))
-            val contextJson = actionExecutor.buildHouseholdContextJson(activePetUuid)
+            dispatchExistingMessage(threadId = threadId, userMsg = userMsg, activePetUuid = activePetUuid)
+        }
+    }
 
-            val uploadAudio = audioFile?.let { AiUploadFile(it, "audio/mp4", it.name) }
-            val uploadFiles = attachments.map {
-                AiUploadFile(File(it.localPath), it.mimeType, it.displayName)
+    fun retryMessage(userMsg: AiChatMessage, activePetUuid: String?) {
+        val threadId = userMsg.threadUuid
+        if (threadId in localSendingThreads.value ||
+            AiChatPendingJobsStore.pendingJobsFlow.value.any { it.threadUuid == threadId }
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            val session = sessionStore.current()
+            if (!session.canUseCloudFeatures) {
+                errorMessage.value = "Для ИИ-чата требуется вход и активный Premium"
+                return@launch
             }
+            failedMessageUuids.value = failedMessageUuids.value - userMsg.uuid
+            localSendingThreads.value = localSendingThreads.value + threadId
+            clearMessages()
+            sendingStageLabel.value = "Повторяю отправку..."
+            dispatchExistingMessage(threadId = threadId, userMsg = userMsg, activePetUuid = activePetUuid)
+        }
+    }
 
-            try {
-                when (
-                    val jobRes = apiClient.enqueueAiChatJob(
-                        householdContextJson = contextJson,
-                        historyJson = historyJson,
-                        pendingDraftsJson = pendingDraftsJson,
-                        messageText = trimmed,
+    private suspend fun dispatchExistingMessage(
+        threadId: String,
+        userMsg: AiChatMessage,
+        activePetUuid: String?
+    ) {
+        val existingThread = aiChatRepository.getThreadById(threadId)
+        val allMsgs = aiChatRepository.getMessages(threadId)
+        val msgIdx = allMsgs.indexOfFirst { it.uuid == userMsg.uuid }
+        val priorMsgs = if (msgIdx >= 0) allMsgs.subList(0, msgIdx) else allMsgs.dropLast(1)
+        val historyJson = buildHistoryJson(priorMsgs.takeLast(12))
+        val pendingDraftsJson = buildPendingDraftsJson(priorMsgs)
+        val contextJson = actionExecutor.buildHouseholdContextJson(activePetUuid)
+
+        val uploadAudio = userMsg.audioPath
+            ?.let { File(it) }
+            ?.takeIf { it.exists() && it.length() > 0L }
+            ?.let { AiUploadFile(it, "audio/mp4", it.name) }
+        val uploadFiles = userMsg.attachmentPaths.mapIndexedNotNull { idx, path ->
+            val file = File(path)
+            if (!file.exists() || file.length() <= 0L) return@mapIndexedNotNull null
+            val mime = if (path.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "image/jpeg"
+            val name = userMsg.attachmentNames.getOrNull(idx) ?: file.name
+            AiUploadFile(file, mime, name)
+        }
+
+        try {
+            when (
+                val jobRes = apiClient.enqueueAiChatJob(
+                    householdContextJson = contextJson,
+                    historyJson = historyJson,
+                    pendingDraftsJson = pendingDraftsJson,
+                    messageText = userMsg.text,
+                    threadUuid = threadId,
+                    clientMessageId = userMsg.uuid,
+                    audio = uploadAudio,
+                    files = uploadFiles
+                )
+            ) {
+                is ApiResult.Success -> {
+                    val dto = jobRes.data
+                    val pending = PendingAiJob(
+                        jobId = dto.jobId,
                         threadUuid = threadId,
-                        clientMessageId = userMsg.uuid,
-                        audio = uploadAudio,
-                        files = uploadFiles
+                        userMessageUuid = userMsg.uuid,
+                        petUuid = activePetUuid
                     )
-                ) {
-                    is ApiResult.Success -> {
-                        val dto = jobRes.data
-                        val pending = PendingAiJob(
-                            jobId = dto.jobId,
-                            threadUuid = threadId,
-                            userMessageUuid = userMsg.uuid,
-                            petUuid = activePetUuid
-                        )
-                        when (dto.status.uppercase()) {
-                            "DONE" -> {
-                                AiReplyNotifier.persistCompletedJobResult(context, aiChatRepository, pending, dto)
-                            }
-                            "ERROR" -> {
-                                errorMessage.value = dto.errorMessage ?: "Не удалось получить ответ ИИ"
-                            }
-                            else -> {
-                                AiChatPendingJobsStore.add(context, pending)
-                                AiJobMonitorWorker.enqueue(context)
-                            }
+                    when (dto.status.uppercase()) {
+                        "DONE" -> {
+                            failedMessageUuids.value = failedMessageUuids.value - userMsg.uuid
+                            AiReplyNotifier.persistCompletedJobResult(context, aiChatRepository, pending, dto)
+                        }
+                        "ERROR" -> {
+                            failedMessageUuids.value = failedMessageUuids.value + userMsg.uuid
+                            errorMessage.value = dto.errorMessage ?: "Не удалось получить ответ ИИ"
+                        }
+                        else -> {
+                            failedMessageUuids.value = failedMessageUuids.value - userMsg.uuid
+                            AiChatPendingJobsStore.add(context, pending)
+                            AiJobMonitorWorker.enqueue(context)
                         }
                     }
-                    is ApiResult.Error -> {
-                        // Graceful fallback if connected to an older backend without /v1/ai/chat/jobs
-                        if (jobRes.httpCode == 404) {
-                            when (
-                                val syncRes = apiClient.sendAiChatMessage(
-                                    householdContextJson = contextJson,
-                                    historyJson = historyJson,
-                                    pendingDraftsJson = pendingDraftsJson,
-                                    messageText = trimmed,
-                                    audio = uploadAudio,
-                                    files = uploadFiles
+                }
+                is ApiResult.Error -> {
+                    // Graceful fallback if connected to an older backend without /v1/ai/chat/jobs
+                    if (jobRes.httpCode == 404) {
+                        when (
+                            val syncRes = apiClient.sendAiChatMessage(
+                                householdContextJson = contextJson,
+                                historyJson = historyJson,
+                                pendingDraftsJson = pendingDraftsJson,
+                                messageText = userMsg.text,
+                                audio = uploadAudio,
+                                files = uploadFiles
+                            )
+                        ) {
+                            is ApiResult.Success -> {
+                                failedMessageUuids.value = failedMessageUuids.value - userMsg.uuid
+                                val dto = syncRes.data
+                                if (!dto.transcript.isNullOrBlank()) {
+                                    aiChatRepository.saveMessage(userMsg.copy(transcript = dto.transcript))
+                                }
+                                val assistantMsg = aiChatRepository.saveMessage(
+                                    AiChatMessage(
+                                        uuid = UUID.randomUUID().toString(),
+                                        threadUuid = threadId,
+                                        role = AiChatRole.ASSISTANT,
+                                        authorName = "PetPulse ИИ",
+                                        text = dto.replyText,
+                                        proposedActionsJson = if (dto.proposedActions.isNotEmpty()) {
+                                            ApiJson.instance.encodeToString(
+                                                ListSerializer(ProposedChatActionDto.serializer()),
+                                                dto.proposedActions
+                                            )
+                                        } else null,
+                                        appliedActionIdsJson = "[]",
+                                        warningsJson = if (dto.warnings.isNotEmpty()) {
+                                            ApiJson.instance.encodeToString(
+                                                ListSerializer(ChatActionWarningDto.serializer()),
+                                                dto.warnings
+                                            )
+                                        } else null,
+                                        questionsJson = if (dto.questions.isNotEmpty()) {
+                                            ApiJson.instance.encodeToString(
+                                                ListSerializer(String.serializer()),
+                                                dto.questions
+                                            )
+                                        } else null,
+                                        verificationJson = dto.verification?.let { ver ->
+                                            ApiJson.instance.encodeToString(AiChatVerificationDto.serializer(), ver)
+                                        },
+                                        disclaimer = dto.disclaimer
+                                    )
                                 )
-                            ) {
-                                is ApiResult.Success -> {
-                                    val dto = syncRes.data
-                                    if (!dto.transcript.isNullOrBlank()) {
-                                        aiChatRepository.saveMessage(userMsg.copy(transcript = dto.transcript))
-                                    }
-                                    val assistantMsg = aiChatRepository.saveMessage(
-                                        AiChatMessage(
-                                            uuid = UUID.randomUUID().toString(),
-                                            threadUuid = threadId,
-                                            role = AiChatRole.ASSISTANT,
-                                            authorName = "PetPulse ИИ",
-                                            text = dto.replyText,
-                                            proposedActionsJson = if (dto.proposedActions.isNotEmpty()) {
-                                                ApiJson.instance.encodeToString(
-                                                    ListSerializer(ProposedChatActionDto.serializer()),
-                                                    dto.proposedActions
-                                                )
-                                            } else null,
-                                            appliedActionIdsJson = "[]",
-                                            warningsJson = if (dto.warnings.isNotEmpty()) {
-                                                ApiJson.instance.encodeToString(
-                                                    ListSerializer(ChatActionWarningDto.serializer()),
-                                                    dto.warnings
-                                                )
-                                            } else null,
-                                            questionsJson = if (dto.questions.isNotEmpty()) {
-                                                ApiJson.instance.encodeToString(
-                                                    ListSerializer(String.serializer()),
-                                                    dto.questions
-                                                )
-                                            } else null,
-                                            verificationJson = dto.verification?.let { ver ->
-                                                ApiJson.instance.encodeToString(AiChatVerificationDto.serializer(), ver)
-                                            },
-                                            disclaimer = dto.disclaimer
+                                if (existingThread != null) {
+                                    val updatedTitle = if (existingThread.title == "Новый диалог" && !dto.threadTitle.isNullOrBlank()) {
+                                        dto.threadTitle.take(48)
+                                    } else existingThread.title
+                                    aiChatRepository.saveThread(
+                                        existingThread.copy(
+                                            title = updatedTitle,
+                                            lastMessagePreview = dto.replyText.take(90),
+                                            updatedAt = assistantMsg.createdAt
                                         )
                                     )
-                                    if (existingThread != null) {
-                                        val updatedTitle = if (existingThread.title == "Новый диалог" && !dto.threadTitle.isNullOrBlank()) {
-                                            dto.threadTitle.take(48)
-                                        } else existingThread.title
-                                        aiChatRepository.saveThread(
-                                            existingThread.copy(
-                                                title = updatedTitle,
-                                                lastMessagePreview = dto.replyText.take(90),
-                                                updatedAt = assistantMsg.createdAt
-                                            )
-                                        )
-                                    }
-                                }
-                                is ApiResult.Error -> {
-                                    errorMessage.value = syncRes.message
                                 }
                             }
-                        } else {
-                            errorMessage.value = jobRes.message
+                            is ApiResult.Error -> {
+                                failedMessageUuids.value = failedMessageUuids.value + userMsg.uuid
+                                errorMessage.value = syncRes.message
+                            }
                         }
+                    } else {
+                        failedMessageUuids.value = failedMessageUuids.value + userMsg.uuid
+                        errorMessage.value = jobRes.message
                     }
                 }
-            } finally {
-                localSendingThreads.value = localSendingThreads.value - threadId
-                if (localSendingThreads.value.isEmpty() && AiChatPendingJobsStore.pendingJobsFlow.value.isEmpty()) {
-                    sendingStageJob?.cancel()
-                    sendingStageJob = null
-                }
+            }
+        } finally {
+            localSendingThreads.value = localSendingThreads.value - threadId
+            if (localSendingThreads.value.isEmpty() && AiChatPendingJobsStore.pendingJobsFlow.value.isEmpty()) {
+                sendingStageJob?.cancel()
+                sendingStageJob = null
             }
         }
     }
@@ -703,6 +854,7 @@ class AiChatViewModel @Inject constructor(
             } else emptyList()
 
             val appliedIds = decodeAppliedIds(assistantMessage.appliedActionIdsJson).toMutableSet()
+            var latestMessage = assistantMessage
             var successCount = 0
             val failures = mutableListOf<String>()
             val weightAlerts = mutableListOf<String>()
@@ -721,21 +873,19 @@ class AiChatViewModel @Inject constructor(
                     onSuccess = {
                         appliedIds.add(act.actionId)
                         successCount++
+                        latestMessage = latestMessage.copy(
+                            appliedActionIdsJson = ApiJson.instance.encodeToString(
+                                ListSerializer(String.serializer()),
+                                appliedIds.toList()
+                            )
+                        )
+                        aiChatRepository.saveMessage(latestMessage)
                     },
                     onFailure = { err ->
                         failures.add("${act.title}: ${err.message ?: "ошибка"}")
                     }
                 )
             }
-
-            aiChatRepository.saveMessage(
-                assistantMessage.copy(
-                    appliedActionIdsJson = ApiJson.instance.encodeToString(
-                        ListSerializer(String.serializer()),
-                        appliedIds.toList()
-                    )
-                )
-            )
 
             if (successCount > 0) {
                 infoMessage.value = "Применено: $successCount (добавлено в «Историю изменений»)"
@@ -795,6 +945,12 @@ class AiChatViewModel @Inject constructor(
         if (pending.isEmpty()) return "[]"
         return ApiJson.instance.encodeToString(ListSerializer(ProposedChatActionDto.serializer()), pending)
     }
+
+    private fun queryDisplaySize(uri: Uri): Long? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+    }.getOrNull()
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

@@ -177,16 +177,17 @@ class TodayViewModel @Inject constructor(
         }
     }
 
-    fun snoozeOneHour(task: CareTaskItem, onDone: () -> Unit) {
+    fun snoozeOneHour(task: CareTaskItem, snoozeMinutes: Int = 60, onDone: () -> Unit) {
         viewModelScope.launch {
             val base = maxOf(System.currentTimeMillis(), task.effectiveAtMillis)
+            val delayMs = snoozeMinutes.coerceIn(5, 24 * 60).toLong() * 60_000L
             careRepository.markTaskSnoozed(
                 petUuid = task.petUuid,
                 occurrenceKey = task.occurrenceKey,
                 sourceType = task.sourceType,
                 sourceUuid = task.sourceUuid,
                 scheduledAt = task.scheduledAtMillis,
-                snoozedUntil = base + ONE_HOUR_MILLIS
+                snoozedUntil = base + delayMs
             )
             onDone()
         }

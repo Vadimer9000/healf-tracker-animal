@@ -104,6 +104,8 @@ fun SymmetricBottomDock(
     val arcRadiusPx = with(density) { arcRadiusDp.toPx() }
     val hitRadiusPx = with(density) { 42.dp.toPx() }
     val plusSizePx = with(density) { 56.dp.toPx() }
+    // Radial icon circles sit ~44.dp above the center '+' button (36.dp bottom pad + ~24.dp label + 26.dp radius - 42.dp '+' center)
+    val radialOriginLiftPx = with(density) { 44.dp.toPx() }
     val plusCenterOffset = Offset(plusSizePx / 2f, plusSizePx / 2f)
 
     var isRadialOpen by remember { mutableStateOf(false) }
@@ -368,7 +370,7 @@ fun SymmetricBottomDock(
                                 ?: event.changes.firstOrNull()
                                 ?: break
 
-                            val rel = pointer.position - plusCenterOffset
+                            val rel = pointer.position - plusCenterOffset + Offset(0f, radialOriginLiftPx)
                             val nearestIdx = arcOffsetsPx.withIndex()
                                 .minByOrNull { (_, target) ->
                                     hypot(rel.x - target.x, rel.y - target.y)

@@ -14,7 +14,7 @@ enum class DosageUnit(
     val decimalScale: Int
 ) {
     ML("мл", fineStep = 0.01, minValue = 0.01, maxValue = 50.0, decimalScale = 2),
-    TABLET("табл", fineStep = 0.125, minValue = 0.125, maxValue = 10.0, decimalScale = 3),
+    TABLET("табл", fineStep = 0.125, minValue = 0.0625, maxValue = 10.0, decimalScale = 4),
     DROP("капли", fineStep = 1.0, minValue = 1.0, maxValue = 100.0, decimalScale = 0),
     GRAM("г", fineStep = 0.05, minValue = 0.05, maxValue = 500.0, decimalScale = 2)
 }
@@ -34,6 +34,7 @@ object MicroDosageLogic {
         DosagePreset("0.2 мл", 0.2, DosageUnit.ML),
         DosagePreset("0.5 мл", 0.5, DosageUnit.ML),
         DosagePreset("1 мл", 1.0, DosageUnit.ML),
+        DosagePreset("1/16 табл", 0.0625, DosageUnit.TABLET),
         DosagePreset("1/8 табл", 0.125, DosageUnit.TABLET),
         DosagePreset("1/4 табл", 0.25, DosageUnit.TABLET),
         DosagePreset("1/2 табл", 0.5, DosageUnit.TABLET),
@@ -54,9 +55,10 @@ object MicroDosageLogic {
     fun clampAndRound(value: Double, unit: DosageUnit): Double {
         val clamped = value.coerceIn(unit.minValue, unit.maxValue)
         if (unit == DosageUnit.TABLET) {
-            val eighths = (clamped / 0.125).roundToInt().coerceAtLeast(1)
-            return BigDecimal.valueOf(eighths * 0.125)
-                .setScale(3, RoundingMode.HALF_UP)
+            // Preserve 1/16 tablet microdoses (common for rodents) instead of rounding UP 2x to 1/8
+            val sixteenths = (clamped / 0.0625).roundToInt().coerceAtLeast(1)
+            return BigDecimal.valueOf(sixteenths * 0.0625)
+                .setScale(4, RoundingMode.HALF_UP)
                 .toDouble()
         }
         val stepCount = (clamped / unit.fineStep).roundToInt().coerceAtLeast(1)
@@ -111,14 +113,14 @@ object MicroDosageLogic {
     }
 
     private fun formatTabletFraction(value: Double): String {
-        val totalEighths = (value * 8.0).roundToInt()
-        val whole = totalEighths / 8
-        val rem = totalEighths % 8
+        val totalSixteenths = (value * 16.0).roundToInt()
+        val whole = totalSixteenths / 16
+        val rem = totalSixteenths % 16
         if (rem == 0) return whole.toString()
 
-        val g = gcd(rem, 8)
+        val g = gcd(rem, 16)
         val num = rem / g
-        val den = 8 / g
+        val den = 16 / g
         val frac = "$num/$den"
         return if (whole > 0) "$whole $frac" else frac
     }

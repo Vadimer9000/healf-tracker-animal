@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -19,6 +22,39 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SALT_BYTES = 16
+
+
+class SlidingRateLimiter:
+    """Bounded in-memory sliding-window rate limiter with automatic stale key pruning."""
+
+    def __init__(self, *, max_keys: int = 4096) -> None:
+        self._windows: dict[str, deque[float]] = {}
+        self._max_keys = max_keys
+        self._last_prune = 0.0
+
+    def check(self, key: str, limit: int, window_seconds: float = 60.0, *, error_code: str = "RATE_LIMITED", message: str = "Слишком много запросов. Подождите немного и попробуйте снова.") -> None:
+        now_mono = time.monotonic()
+        cutoff = now_mono - window_seconds
+        if now_mono - self._last_prune >= window_seconds or len(self._windows) >= self._max_keys:
+            stale = [k for k, dq in self._windows.items() if not dq or dq[-1] < cutoff]
+            for k in stale:
+                self._windows.pop(k, None)
+            self._last_prune = now_mono
+            if len(self._windows) >= self._max_keys:
+                # Drop oldest keys to guarantee bounded memory
+                overflow = len(self._windows) - self._max_keys + 1
+                for k in list(self._windows.keys())[:overflow]:
+                    self._windows.pop(k, None)
+
+        dq = self._windows.get(key)
+        if dq is None:
+            dq = deque()
+            self._windows[key] = dq
+        while dq and dq[0] < cutoff:
+            dq.popleft()
+        if len(dq) >= limit:
+            raise AppError(status.HTTP_429_TOO_MANY_REQUESTS, error_code, message)
+        dq.append(now_mono)
 
 
 def hash_password(password: str) -> str:
@@ -57,6 +93,14 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
+async def hash_password_async(password: str) -> str:
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password: str, stored_hash: str) -> bool:
+    return await asyncio.to_thread(verify_password, password, stored_hash)
+
+
 def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
@@ -69,13 +113,20 @@ def generate_invite_code() -> str:
     return "".join(secrets.choice(INVITE_CODE_ALPHABET) for _ in range(INVITE_CODE_LENGTH))
 
 
-def create_access_token(user_id: str, email: str, settings: Settings) -> str:
+def create_access_token(
+    user_id: str,
+    email: str,
+    settings: Settings,
+    *,
+    token_version: int = 1,
+) -> str:
     now = datetime.now(timezone.utc)
     exp = now + timedelta(minutes=settings.access_token_minutes)
     payload: dict[str, Any] = {
         "sub": user_id,
         "email": email,
         "type": "access",
+        "tv": int(token_version),
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
@@ -131,7 +182,7 @@ async def get_current_user(
     async with db.execute(
         """
         SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
-               is_premium, premium_until, ai_quota_limit,
+               is_premium, premium_until, ai_quota_limit, token_version,
                created_at, updated_at
         FROM users
         WHERE id = ?
@@ -145,6 +196,14 @@ async def get_current_user(
             status.HTTP_401_UNAUTHORIZED,
             "USER_NOT_FOUND",
             "Пользователь не найден",
+        )
+    token_tv = payload.get("tv")
+    row_tv = int(row["token_version"]) if row["token_version"] is not None else 1
+    if token_tv is not None and int(token_tv) != row_tv:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED,
+            "TOKEN_REVOKED",
+            "Сессия отозвана. Войдите снова или обновите токен.",
         )
     return dict(row)
 

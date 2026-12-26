@@ -311,6 +311,8 @@ data class SyncChangeItemDto(
 @Serializable
 data class SyncRequestDto(
     val sinceServerTs: Long = 0L,
+    val afterEntityType: String? = null,
+    val afterUuid: String? = null,
     val changes: List<SyncChangeItemDto> = emptyList()
 )
 
@@ -318,7 +320,11 @@ data class SyncRequestDto(
 data class SyncResponseDto(
     val serverTime: Long,
     val acceptedUuids: List<String> = emptyList(),
-    val changes: List<SyncChangeItemDto> = emptyList()
+    val acceptedKeys: List<String> = emptyList(),
+    val changes: List<SyncChangeItemDto> = emptyList(),
+    val hasMore: Boolean = false,
+    val lastEntityType: String? = null,
+    val lastUuid: String? = null
 )
 
 // --- Files ---

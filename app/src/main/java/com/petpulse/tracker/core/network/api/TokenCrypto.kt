@@ -1,10 +1,13 @@
 package com.petpulse.tracker.core.network.api
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -13,21 +16,26 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Lightweight AES-GCM wrapper backed by Android Keystore with a safe non-crashing fallback
- * for devices with broken Keystore implementations.
+ * Fail-closed AES-GCM wrapper backed by Android Keystore.
+ * Never persists new auth tokens as plaintext/Base64 if Keystore fails.
  */
 @Singleton
 class TokenCrypto @Inject constructor() {
 
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
-        return runCatching {
+        return try {
             encryptWithKeystore(plainText, recreateKey = false)
-        }.recoverCatching {
-            encryptWithKeystore(plainText, recreateKey = true)
-        }.getOrElse { err ->
-            Log.w(TAG, "Android Keystore unavailable (${err.javaClass.simpleName}); using fallback encoding")
-            PREFIX_FALLBACK + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        } catch (err: Exception) {
+            if (err is KeyPermanentlyInvalidatedException ||
+                err is UnrecoverableKeyException ||
+                err is InvalidKeyException
+            ) {
+                encryptWithKeystore(plainText, recreateKey = true)
+            } else {
+                Log.e(TAG, "Android Keystore encryption failed (${err.javaClass.simpleName})")
+                throw IllegalStateException("Не удалось безопасно зашифровать сессию", err)
+            }
         }
     }
 
@@ -61,11 +69,15 @@ class TokenCrypto @Inject constructor() {
             }.getOrDefault("")
 
             storedValue.startsWith(PREFIX_FALLBACK) -> runCatching {
+                // Read-only legacy migration compatibility; new tokens are never written with b64:
                 val decoded = Base64.decode(storedValue.removePrefix(PREFIX_FALLBACK), Base64.NO_WRAP)
                 String(decoded, Charsets.UTF_8)
             }.getOrDefault("")
 
-            else -> storedValue
+            else -> {
+                Log.w(TAG, "Ignoring unrecognized stored token format")
+                ""
+            }
         }
     }
 

@@ -40,7 +40,8 @@ data class Pet(
     val latestWeightGrams: Float? = null,
     val latestTempCelsius: Float? = null,
     val isArchived: Boolean = false,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val ownerUserId: String? = null
 ) {
     val displaySpecies: String
         get() = if (species == PetSpecies.CUSTOM && !customSpeciesName.isNullOrBlank()) {

@@ -252,10 +252,16 @@ class CalendarViewModel @Inject constructor(
         care.schedules.filter { !it.isDeleted && it.isActive && matchesPet(it.petUuid) }.forEach { sch ->
             val sDate = maxOf(LocalDate.ofEpochDay(sch.startDateEpochDay), visibleStart)
             val eDate = sch.endDateEpochDay?.let { minOf(LocalDate.ofEpochDay(it), visibleEnd) } ?: visibleEnd
+            val intervalDays = (sch.intervalDays ?: 1).coerceAtLeast(1).toLong()
             var cursor = sDate
             var guard = 0
             while (!cursor.isAfter(eDate) && guard < 46) {
-                addMarker(cursor, CalendarEventCategory.MEDICATION)
+                val matchesPattern = sch.pattern != com.petpulse.tracker.core.model.SchedulePattern.EVERY_N_DAYS ||
+                    ((cursor.toEpochDay() - sch.startDateEpochDay) >= 0L &&
+                        (cursor.toEpochDay() - sch.startDateEpochDay) % intervalDays == 0L)
+                if (matchesPattern) {
+                    addMarker(cursor, CalendarEventCategory.MEDICATION)
+                }
                 cursor = cursor.plusDays(1)
                 guard++
             }
@@ -358,12 +364,18 @@ class CalendarViewModel @Inject constructor(
             vitals.weights.filter { !it.isDeleted && matchesPet(it.petUuid) }.forEach { w ->
                 val zdt = Instant.ofEpochMilli(w.recordedAt).atZone(zone)
                 if (zdt.toLocalDate() == selectedDay) {
-                    val petName = petsById[w.petUuid]?.name.orEmpty()
+                    val pet = petsById[w.petUuid]
+                    val petName = pet?.name.orEmpty()
+                    val weightText = if (pet != null) {
+                        com.petpulse.tracker.core.model.WeightFormatter.formatFromGrams(w.weightGrams, pet.weightUnit)
+                    } else {
+                        "${formatRuNumber(w.weightGrams)} г"
+                    }
                     items.add(
                         CalendarDayItem(
                             id = "w_${w.uuid}",
                             petName = petName,
-                            title = "Вес: ${formatRuNumber(w.weightGrams)} г",
+                            title = "Вес: $weightText",
                             subtitle = listOfNotNull(petName, w.note).joinToString(" · "),
                             timeText = zdt.toLocalTime().format(timeFmt),
                             category = CalendarEventCategory.VITALS,
@@ -439,8 +451,8 @@ class CalendarViewModel @Inject constructor(
             selectedPetUuid = filterPet,
             selectedCategory = filters.category,
             markersByDate = markers,
-            plannedItems = items.filter { !it.isDone }.sortedBy { it.timeText },
-            doneItems = items.filter { it.isDone }.sortedBy { it.timeText },
+            plannedItems = items.filter { !it.isDone }.sortedBy { it.timeText.removePrefix("↪ ").trim() },
+            doneItems = items.filter { it.isDone }.sortedBy { it.timeText.removePrefix("↪ ").trim() },
             preventativePendingComplete = pendingPrev
         )
     }.stateIn(

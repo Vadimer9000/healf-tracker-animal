@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import secrets
@@ -9,11 +10,11 @@ from pathlib import Path
 from typing import Any
 
 import aiosqlite
-from fastapi import APIRouter, Depends, File, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from app.config import Settings, get_settings
-from app.db import get_db
+from app.db import db_transaction, get_db
 from app.email_service import send_password_reset_email
 from app.errors import AppError
 from app.premium import resolve_access_context
@@ -34,16 +35,23 @@ from app.schemas import (
     UserProfile,
 )
 from app.security import (
+    SlidingRateLimiter,
     create_access_token,
     generate_refresh_token,
     get_current_user,
-    hash_password,
+    hash_password_async,
     hash_token,
-    verify_password,
+    verify_password_async,
 )
 from app.time_utils import now_ms
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
+_auth_limiter = SlidingRateLimiter()
+
+
+def _client_key(request: Request, suffix: str = "") -> str:
+    ip = (request.client.host if request.client else "unknown")[:64]
+    return f"{ip}:{suffix}" if suffix else ip
 
 AVATAR_MIME_EXTENSIONS: dict[str, str] = {
     "image/jpeg": ".jpg",
@@ -189,9 +197,14 @@ async def _issue_token_pair(
     settings: Settings,
 ) -> tuple[str, str]:
     ts = now_ms()
-    access = create_access_token(user["id"], user["email"], settings)
+    tv = int(user.get("token_version") or 1)
+    access = create_access_token(user["id"], user["email"], settings, token_version=tv)
     refresh = generate_refresh_token()
-    expires_at = ts + settings.refresh_token_days * 86_400_000
+    # refresh_token_days == 0 means non-expiring; default 36500 days (~100 years)
+    if settings.refresh_token_days <= 0:
+        expires_at = ts + 36500 * 86_400_000
+    else:
+        expires_at = ts + settings.refresh_token_days * 86_400_000
     await db.execute(
         """
         INSERT INTO refresh_tokens (token_hash, user_id, expires_at, revoked, created_at)
@@ -205,9 +218,11 @@ async def _issue_token_pair(
 @router.post("/register", response_model=AuthTokensResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     body: RegisterRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokensResponse:
+    _auth_limiter.check(_client_key(request, "register"), settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     async with db.execute("SELECT 1 FROM users WHERE email = ?", (body.email,)) as cur:
         if await cur.fetchone() is not None:
             raise AppError(
@@ -220,61 +235,57 @@ async def register(
     user_id = str(uuid.uuid4())
     household_id = str(uuid.uuid4())
     hh_name = (body.householdName or f"Семья {body.displayName}").strip()
-    pw_hash = hash_password(body.password)
+    pw_hash = await hash_password_async(body.password)
 
-    await db.execute("BEGIN IMMEDIATE")
     try:
-        await db.execute(
-            """
-            INSERT INTO households (id, name, owner_user_id, created_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (household_id, hh_name, user_id, ts),
-        )
-        await db.execute(
-            """
-            INSERT INTO users (
-                id, email, display_name, password_hash, household_id,
-                is_premium, premium_until, ai_quota_limit, created_at, updated_at
+        async with db_transaction(db):
+            await db.execute(
+                """
+                INSERT INTO households (id, name, owner_user_id, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (household_id, hh_name, user_id, ts),
             )
-            VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
-            """,
-            (
-                user_id,
-                body.email,
-                body.displayName,
-                pw_hash,
-                household_id,
-                settings.default_ai_monthly_quota,
-                ts,
-                ts,
-            ),
-        )
-        user_row: dict[str, Any] = {
-            "id": user_id,
-            "email": body.email,
-            "display_name": body.displayName,
-            "household_id": household_id,
-            "avatar_file_id": None,
-            "birth_date": None,
-            "is_premium": 0,
-            "premium_until": None,
-            "ai_quota_limit": settings.default_ai_monthly_quota,
-            "created_at": ts,
-            "updated_at": ts,
-        }
-        access, refresh = await _issue_token_pair(db, user_row, settings)
-        await db.execute("COMMIT")
+            await db.execute(
+                """
+                INSERT INTO users (
+                    id, email, display_name, password_hash, household_id,
+                    is_premium, premium_until, ai_quota_limit, token_version, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 0, NULL, ?, 1, ?, ?)
+                """,
+                (
+                    user_id,
+                    body.email,
+                    body.displayName,
+                    pw_hash,
+                    household_id,
+                    settings.default_ai_monthly_quota,
+                    ts,
+                    ts,
+                ),
+            )
+            user_row: dict[str, Any] = {
+                "id": user_id,
+                "email": body.email,
+                "display_name": body.displayName,
+                "household_id": household_id,
+                "avatar_file_id": None,
+                "birth_date": None,
+                "is_premium": 0,
+                "premium_until": None,
+                "ai_quota_limit": settings.default_ai_monthly_quota,
+                "token_version": 1,
+                "created_at": ts,
+                "updated_at": ts,
+            }
+            access, refresh = await _issue_token_pair(db, user_row, settings)
     except aiosqlite.IntegrityError as exc:
-        await db.execute("ROLLBACK")
         raise AppError(
             status.HTTP_409_CONFLICT,
             "EMAIL_ALREADY_EXISTS",
             "Пользователь с таким email уже зарегистрирован",
         ) from exc
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
 
     profile = await build_user_profile(db, user_row, include_household=True)
     return AuthTokensResponse(
@@ -288,13 +299,15 @@ async def register(
 @router.post("/login", response_model=AuthTokensResponse)
 async def login(
     body: LoginRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokensResponse:
+    _auth_limiter.check(_client_key(request, f"login:{body.email}"), settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     async with db.execute(
         """
         SELECT id, email, display_name, password_hash, household_id, avatar_file_id, birth_date,
-               is_premium, premium_until, ai_quota_limit, created_at, updated_at
+               is_premium, premium_until, ai_quota_limit, token_version, created_at, updated_at
         FROM users
         WHERE email = ?
         """,
@@ -302,7 +315,7 @@ async def login(
     ) as cur:
         row = await cur.fetchone()
 
-    if row is None or not verify_password(body.password, row["password_hash"]):
+    if row is None or not await verify_password_async(body.password, row["password_hash"]):
         raise AppError(
             status.HTTP_401_UNAUTHORIZED,
             "INVALID_CREDENTIALS",
@@ -312,13 +325,8 @@ async def login(
     user_row = dict(row)
     user_row.pop("password_hash", None)
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with db_transaction(db):
         access, refresh = await _issue_token_pair(db, user_row, settings)
-        await db.execute("COMMIT")
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
 
     profile = await build_user_profile(db, user_row, include_household=True)
     return AuthTokensResponse(
@@ -337,14 +345,14 @@ async def refresh_tokens(
 ) -> AuthTokensResponse:
     token_h = hash_token(body.refreshToken)
     ts = now_ms()
+    expired_error = False
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with db_transaction(db):
         async with db.execute(
             """
             SELECT rt.token_hash, rt.user_id, rt.expires_at, rt.revoked,
                    u.id, u.email, u.display_name, u.household_id, u.avatar_file_id, u.birth_date,
-                   u.is_premium, u.premium_until, u.ai_quota_limit,
+                   u.is_premium, u.premium_until, u.ai_quota_limit, u.token_version,
                    u.created_at, u.updated_at
             FROM refresh_tokens rt
             JOIN users u ON u.id = rt.user_id
@@ -355,14 +363,12 @@ async def refresh_tokens(
             row = await cur.fetchone()
 
         if row is None:
-            await db.execute("ROLLBACK")
             raise AppError(
                 status.HTTP_401_UNAUTHORIZED,
                 "INVALID_REFRESH_TOKEN",
                 "Refresh-токен не найден",
             )
         if int(row["revoked"]) == 1:
-            await db.execute("ROLLBACK")
             raise AppError(
                 status.HTTP_401_UNAUTHORIZED,
                 "TOKEN_REVOKED",
@@ -373,37 +379,34 @@ async def refresh_tokens(
                 "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
                 (token_h,),
             )
-            await db.execute("COMMIT")
-            raise AppError(
-                status.HTTP_401_UNAUTHORIZED,
-                "TOKEN_EXPIRED",
-                "Срок действия refresh-токена истёк",
+            expired_error = True
+        else:
+            await db.execute(
+                "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
+                (token_h,),
             )
+            user_row = {
+                "id": row["id"],
+                "email": row["email"],
+                "display_name": row["display_name"],
+                "household_id": row["household_id"],
+                "avatar_file_id": row["avatar_file_id"],
+                "birth_date": row["birth_date"],
+                "is_premium": row["is_premium"],
+                "premium_until": row["premium_until"],
+                "ai_quota_limit": row["ai_quota_limit"],
+                "token_version": row["token_version"] if row["token_version"] is not None else 1,
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            access, refresh = await _issue_token_pair(db, user_row, settings)
 
-        await db.execute(
-            "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
-            (token_h,),
+    if expired_error:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED,
+            "TOKEN_EXPIRED",
+            "Срок действия refresh-токена истёк",
         )
-        user_row = {
-            "id": row["id"],
-            "email": row["email"],
-            "display_name": row["display_name"],
-            "household_id": row["household_id"],
-            "avatar_file_id": row["avatar_file_id"],
-            "birth_date": row["birth_date"],
-            "is_premium": row["is_premium"],
-            "premium_until": row["premium_until"],
-            "ai_quota_limit": row["ai_quota_limit"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-        }
-        access, refresh = await _issue_token_pair(db, user_row, settings)
-        await db.execute("COMMIT")
-    except AppError:
-        raise
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
 
     profile = await build_user_profile(db, user_row, include_household=True)
     return AuthTokensResponse(
@@ -420,11 +423,11 @@ async def logout(
     db: aiosqlite.Connection = Depends(get_db),
 ) -> dict[str, str]:
     token_h = hash_token(body.refreshToken)
-    await db.execute(
-        "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
-        (token_h,),
-    )
-    await db.commit()
+    async with db_transaction(db):
+        await db.execute(
+            "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
+            (token_h,),
+        )
     return {"status": "ok"}
 
 
@@ -457,11 +460,11 @@ async def update_me(
     else:
         new_birth_date = existing_birth_date
 
-    await db.execute(
-        "UPDATE users SET display_name = ?, birth_date = ?, updated_at = ? WHERE id = ?",
-        (new_display_name, new_birth_date, ts, user["id"]),
-    )
-    await db.commit()
+    async with db_transaction(db):
+        await db.execute(
+            "UPDATE users SET display_name = ?, birth_date = ?, updated_at = ? WHERE id = ?",
+            (new_display_name, new_birth_date, ts, user["id"]),
+        )
     updated_user = dict(user)
     updated_user["display_name"] = new_display_name
     updated_user["birth_date"] = new_birth_date
@@ -472,16 +475,18 @@ async def update_me(
 @router.post("/change-email", response_model=AuthTokensResponse)
 async def change_email(
     body: ChangeEmailRequest,
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokensResponse:
+    _auth_limiter.check(f"ch_email:{user['id']}", settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     async with db.execute(
-        "SELECT password_hash FROM users WHERE id = ?",
+        "SELECT password_hash, token_version FROM users WHERE id = ?",
         (user["id"],),
     ) as cur:
         row = await cur.fetchone()
-    if row is None or not verify_password(body.currentPassword, row["password_hash"]):
+    if row is None or not await verify_password_async(body.currentPassword, row["password_hash"]):
         raise AppError(
             status.HTTP_401_UNAUTHORIZED,
             "INVALID_CREDENTIALS",
@@ -505,33 +510,30 @@ async def change_email(
             )
 
     ts = now_ms()
+    next_tv = int(row["token_version"] or 1) + 1
     updated_user = dict(user)
     updated_user["email"] = body.newEmail
     updated_user["updated_at"] = ts
+    updated_user["token_version"] = next_tv
 
-    await db.execute("BEGIN IMMEDIATE")
     try:
-        await db.execute(
-            "UPDATE users SET email = ?, updated_at = ? WHERE id = ?",
-            (body.newEmail, ts, user["id"]),
-        )
-        # Rotate refresh tokens so new email is reflected cleanly everywhere
-        await db.execute(
-            "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
-            (user["id"],),
-        )
-        access, refresh = await _issue_token_pair(db, updated_user, settings)
-        await db.execute("COMMIT")
+        async with db_transaction(db):
+            await db.execute(
+                "UPDATE users SET email = ?, token_version = ?, updated_at = ? WHERE id = ?",
+                (body.newEmail, next_tv, ts, user["id"]),
+            )
+            # Rotate refresh tokens and bump token_version so old access JWTs are revoked too
+            await db.execute(
+                "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+                (user["id"],),
+            )
+            access, refresh = await _issue_token_pair(db, updated_user, settings)
     except aiosqlite.IntegrityError as exc:
-        await db.execute("ROLLBACK")
         raise AppError(
             status.HTTP_409_CONFLICT,
             "EMAIL_ALREADY_EXISTS",
             "Этот email уже занят другим аккаунтом",
         ) from exc
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
 
     profile = await build_user_profile(db, updated_user, include_household=True)
     return AuthTokensResponse(
@@ -549,12 +551,13 @@ async def change_password(
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuthTokensResponse:
+    _auth_limiter.check(f"ch_pw:{user['id']}", settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     async with db.execute(
-        "SELECT password_hash FROM users WHERE id = ?",
+        "SELECT password_hash, token_version FROM users WHERE id = ?",
         (user["id"],),
     ) as cur:
         row = await cur.fetchone()
-    if row is None or not verify_password(body.currentPassword, row["password_hash"]):
+    if row is None or not await verify_password_async(body.currentPassword, row["password_hash"]):
         raise AppError(
             status.HTTP_401_UNAUTHORIZED,
             "INVALID_CREDENTIALS",
@@ -568,26 +571,23 @@ async def change_password(
         )
 
     ts = now_ms()
-    new_hash = hash_password(body.newPassword)
+    new_hash = await hash_password_async(body.newPassword)
+    next_tv = int(row["token_version"] or 1) + 1
     updated_user = dict(user)
     updated_user["updated_at"] = ts
+    updated_user["token_version"] = next_tv
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with db_transaction(db):
         await db.execute(
-            "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
-            (new_hash, ts, user["id"]),
+            "UPDATE users SET password_hash = ?, token_version = ?, updated_at = ? WHERE id = ?",
+            (new_hash, next_tv, ts, user["id"]),
         )
-        # Revoke all existing sessions and issue a fresh pair for the current device
+        # Revoke all existing sessions (access + refresh) and issue a fresh pair for this device
         await db.execute(
             "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
             (user["id"],),
         )
         access, refresh = await _issue_token_pair(db, updated_user, settings)
-        await db.execute("COMMIT")
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
 
     profile = await build_user_profile(db, updated_user, include_household=True)
     return AuthTokensResponse(
@@ -603,20 +603,26 @@ async def logout_all(
     user: dict[str, Any] = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> dict[str, str]:
-    await db.execute(
-        "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
-        (user["id"],),
-    )
-    await db.commit()
+    async with db_transaction(db):
+        await db.execute(
+            "UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ?",
+            (now_ms(), user["id"]),
+        )
+        await db.execute(
+            "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+            (user["id"],),
+        )
     return {"status": "ok"}
 
 
 @router.post("/forgot-password")
 async def forgot_password(
     body: ForgotPasswordRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, str]:
+    _auth_limiter.check(_client_key(request, "forgot"), settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     if not settings.smtp_configured:
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -624,31 +630,32 @@ async def forgot_password(
             "Отправка писем не настроена на сервере. Обратитесь к администратору.",
         )
 
-    async with db.execute(
-        "SELECT id, email FROM users WHERE email = ?",
-        (body.email,),
-    ) as cur:
-        user_row = await cur.fetchone()
-
-    if user_row is not None:
-        ts = now_ms()
-        # Basic rate-limit: max 1 email per 60 seconds per email address
+    code_id: str | None = None
+    code: str | None = None
+    ts = now_ms()
+    async with db_transaction(db):
         async with db.execute(
-            """
-            SELECT created_at FROM password_reset_codes
-            WHERE email = ?
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
+            "SELECT id, email FROM users WHERE email = ?",
             (body.email,),
         ) as cur:
-            last_row = await cur.fetchone()
-        if last_row is None or (ts - int(last_row["created_at"])) >= 60_000:
-            code = _generate_reset_code()
-            expires_at = ts + settings.password_reset_ttl_minutes * 60_000
-            code_id = str(uuid.uuid4())
-            await db.execute("BEGIN IMMEDIATE")
-            try:
+            user_row = await cur.fetchone()
+
+        if user_row is not None:
+            # Rate-limit atomically inside transaction: max 1 email per 60s per email
+            async with db.execute(
+                """
+                SELECT created_at FROM password_reset_codes
+                WHERE email = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (body.email,),
+            ) as cur:
+                last_row = await cur.fetchone()
+            if last_row is None or (ts - int(last_row["created_at"])) >= 60_000:
+                code = _generate_reset_code()
+                expires_at = ts + settings.password_reset_ttl_minutes * 60_000
+                code_id = str(uuid.uuid4())
                 await db.execute(
                     "UPDATE password_reset_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
                     (ts, user_row["id"]),
@@ -662,24 +669,21 @@ async def forgot_password(
                     """,
                     (code_id, user_row["id"], body.email, hash_token(code), expires_at, ts),
                 )
-                await db.execute("COMMIT")
-            except Exception:
-                await db.execute("ROLLBACK")
-                raise
 
-            try:
-                await send_password_reset_email(settings, body.email, code)
-            except Exception as exc:
+    if code is not None and code_id is not None:
+        try:
+            await send_password_reset_email(settings, body.email, code)
+        except Exception as exc:
+            async with db_transaction(db):
                 await db.execute(
                     "UPDATE password_reset_codes SET used_at = ? WHERE id = ?",
                     (now_ms(), code_id),
                 )
-                await db.commit()
-                raise AppError(
-                    status.HTTP_502_BAD_GATEWAY,
-                    "EMAIL_SEND_FAILED",
-                    "Не удалось отправить письмо с кодом. Попробуйте позже.",
-                ) from exc
+            raise AppError(
+                status.HTTP_502_BAD_GATEWAY,
+                "EMAIL_SEND_FAILED",
+                "Не удалось отправить письмо с кодом. Попробуйте позже.",
+            ) from exc
 
     # Generic response to prevent email enumeration
     return {"status": "ok"}
@@ -688,14 +692,17 @@ async def forgot_password(
 @router.post("/reset-password")
 async def reset_password(
     body: ResetPasswordRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, str]:
+    _auth_limiter.check(_client_key(request, f"reset:{body.email}"), settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     ts = now_ms()
     submitted_hash = hash_token(body.code)
+    new_hash = await hash_password_async(body.newPassword)
+    wrong_code = False
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with db_transaction(db):
         async with db.execute(
             """
             SELECT id, user_id, code_hash, expires_at, attempts, used_at
@@ -709,14 +716,12 @@ async def reset_password(
             row = await cur.fetchone()
 
         if row is None or int(row["expires_at"]) <= ts:
-            await db.execute("ROLLBACK")
             raise AppError(
                 status.HTTP_400_BAD_REQUEST,
                 "INVALID_RESET_CODE",
                 "Код недействителен или срок его действия истёк",
             )
         if int(row["attempts"]) >= settings.password_reset_max_attempts:
-            await db.execute("ROLLBACK")
             raise AppError(
                 status.HTTP_429_TOO_MANY_REQUESTS,
                 "TOO_MANY_ATTEMPTS",
@@ -728,32 +733,27 @@ async def reset_password(
                 "UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = ?",
                 (row["id"],),
             )
-            await db.execute("COMMIT")
-            raise AppError(
-                status.HTTP_400_BAD_REQUEST,
-                "INVALID_RESET_CODE",
-                "Неверный код подтверждения",
+            wrong_code = True
+        else:
+            await db.execute(
+                "UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?",
+                (new_hash, ts, row["user_id"]),
+            )
+            await db.execute(
+                "UPDATE password_reset_codes SET used_at = ? WHERE id = ?",
+                (ts, row["id"]),
+            )
+            await db.execute(
+                "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+                (row["user_id"],),
             )
 
-        new_hash = hash_password(body.newPassword)
-        await db.execute(
-            "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
-            (new_hash, ts, row["user_id"]),
+    if wrong_code:
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST,
+            "INVALID_RESET_CODE",
+            "Неверный код подтверждения",
         )
-        await db.execute(
-            "UPDATE password_reset_codes SET used_at = ? WHERE id = ?",
-            (ts, row["id"]),
-        )
-        await db.execute(
-            "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
-            (row["user_id"],),
-        )
-        await db.execute("COMMIT")
-    except AppError:
-        raise
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
 
     return {"status": "ok"}
 
@@ -799,22 +799,22 @@ async def upload_my_avatar(
     avatar_name = f"{user['id']}_{uuid.uuid4().hex[:12]}{ext}"
     root = _avatars_root(settings)
     target = (root / avatar_name).resolve()
-    target.write_bytes(data)
+    await asyncio.to_thread(target.write_bytes, data)
 
     old_avatar = user.get("avatar_file_id")
     ts = now_ms()
     try:
-        await db.execute(
-            "UPDATE users SET avatar_file_id = ?, updated_at = ? WHERE id = ?",
-            (avatar_name, ts, user["id"]),
-        )
-        await db.commit()
+        async with db_transaction(db):
+            await db.execute(
+                "UPDATE users SET avatar_file_id = ?, updated_at = ? WHERE id = ?",
+                (avatar_name, ts, user["id"]),
+            )
     except Exception:
-        target.unlink(missing_ok=True)
+        await asyncio.to_thread(lambda: target.unlink(missing_ok=True))
         raise
 
     if old_avatar and old_avatar != avatar_name:
-        _remove_avatar_file(settings, old_avatar)
+        await asyncio.to_thread(_remove_avatar_file, settings, old_avatar)
 
     updated_user = dict(user)
     updated_user["avatar_file_id"] = avatar_name
@@ -854,7 +854,10 @@ def _serve_avatar_file(settings: Settings, avatar_file_id: str | None) -> Respon
     return FileResponse(
         path=str(candidate),
         media_type=mime,
-        headers={"Cache-Control": "private, max-age=86400"},
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -895,12 +898,12 @@ async def delete_my_avatar(
 ) -> UserProfile:
     old_avatar = user.get("avatar_file_id")
     ts = now_ms()
-    await db.execute(
-        "UPDATE users SET avatar_file_id = NULL, updated_at = ? WHERE id = ?",
-        (ts, user["id"]),
-    )
-    await db.commit()
-    _remove_avatar_file(settings, old_avatar)
+    async with db_transaction(db):
+        await db.execute(
+            "UPDATE users SET avatar_file_id = NULL, updated_at = ? WHERE id = ?",
+            (ts, user["id"]),
+        )
+    await asyncio.to_thread(_remove_avatar_file, settings, old_avatar)
     updated_user = dict(user)
     updated_user["avatar_file_id"] = None
     updated_user["updated_at"] = ts
@@ -914,12 +917,13 @@ async def delete_account(
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, str]:
+    _auth_limiter.check(f"del_acc:{user['id']}", settings.auth_rate_limit_per_minute, error_code="AUTH_RATE_LIMITED")
     async with db.execute(
         "SELECT password_hash, household_id, avatar_file_id FROM users WHERE id = ?",
         (user["id"],),
     ) as cur:
         row = await cur.fetchone()
-    if row is None or not verify_password(body.password, row["password_hash"]):
+    if row is None or not await verify_password_async(body.password, row["password_hash"]):
         raise AppError(
             status.HTTP_401_UNAUTHORIZED,
             "INVALID_CREDENTIALS",
@@ -930,8 +934,7 @@ async def delete_account(
     avatar_file_id = row["avatar_file_id"]
     delete_household_uploads = False
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with db_transaction(db):
         async with db.execute(
             "SELECT owner_user_id FROM households WHERE id = ?",
             (household_id,),
@@ -975,15 +978,10 @@ async def delete_account(
             await db.execute("DELETE FROM households WHERE id = ?", (household_id,))
             delete_household_uploads = True
 
-        await db.execute("COMMIT")
-    except Exception:
-        await db.execute("ROLLBACK")
-        raise
-
-    _remove_avatar_file(settings, avatar_file_id)
+    await asyncio.to_thread(_remove_avatar_file, settings, avatar_file_id)
     if delete_household_uploads:
         hh_dir = (settings.uploads_path / household_id).resolve()
         if hh_dir.is_relative_to(settings.uploads_path.resolve()) and hh_dir.is_dir():
-            shutil.rmtree(hh_dir, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, hh_dir, ignore_errors=True)
 
     return {"status": "ok"}

@@ -144,11 +144,11 @@ object VetReportPdfGenerator {
         val preset = SpeciesPresets.forSpecies(pet.species)
         val cutoff = input.period.days?.let { input.generatedAtMillis - it * MILLIS_PER_DAY } ?: Long.MIN_VALUE
 
-        val periodWeights = input.weights.filter { it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
-        val periodTemps = input.temperatures.filter { it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
+        val periodWeights = input.weights.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
+        val periodTemps = input.temperatures.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
         val periodBreathings = input.breathings.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
-        val periodSymptoms = input.symptoms.filter { it.recordedAt >= cutoff }.sortedByDescending { it.recordedAt }
-        val periodVisits = input.visits.filter { it.visitedAt >= cutoff }.sortedByDescending { it.visitedAt }
+        val periodSymptoms = input.symptoms.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedByDescending { it.recordedAt }
+        val periodVisits = input.visits.filter { !it.isDeleted && it.visitedAt >= cutoff }.sortedByDescending { it.visitedAt }
         val periodCustomRecords = input.customMetricRecords.filter { !it.isDeleted && it.recordedAt >= cutoff }.sortedBy { it.recordedAt }
 
         val generatedStr = formatDateTime(input.generatedAtMillis)

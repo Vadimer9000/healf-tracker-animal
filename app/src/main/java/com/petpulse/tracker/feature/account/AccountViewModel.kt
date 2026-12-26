@@ -5,8 +5,13 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
+import coil.imageLoader
 import com.petpulse.tracker.core.database.PetPhotoStorage
+import com.petpulse.tracker.core.database.PetPulseDatabase
+import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.SyncAndAiDao
+import com.petpulse.tracker.core.notifications.AiChatPendingJobsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -62,7 +67,9 @@ class AccountViewModel @Inject constructor(
     private val syncEngine: SyncEngine,
     private val syncAndAiDao: SyncAndAiDao,
     private val photoStorage: PetPhotoStorage,
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val database: PetPulseDatabase,
+    private val rescheduler: ReminderRescheduler
 ) : ViewModel() {
 
     private val healthStatus = MutableStateFlow<HealthCheckStatus>(HealthCheckStatus.Idle)
@@ -451,15 +458,76 @@ class AccountViewModel @Inject constructor(
         }
     }
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    private suspend fun wipeLocalDataForAccountExit() {
+        withContext(Dispatchers.IO) {
+            AiChatPendingJobsStore.clearAll(context)
+            context.getSharedPreferences("petpulse_alarm_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            database.clearAllTables()
+            photoStorage.clearAllMedia()
+            deleteLocalAvatarFilesSync()
+            runCatching { context.imageLoader.memoryCache?.clear() }
+            runCatching { context.imageLoader.diskCache?.clear() }
+            preferencesRepository.setLastSelectedPetUuid(null)
+        }
+        rescheduler.rescheduleAll()
+    }
+
+    private suspend fun retainOnlyUserPetsLocally(currentUserId: String) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val db = database.openHelper.writableDatabase
+                db.execSQL("DELETE FROM pets WHERE ownerUserId IS NULL OR ownerUserId != ?", arrayOf(currentUserId))
+                val petScopedTables = listOf(
+                    "weight_records",
+                    "temperature_records",
+                    "breathing_records",
+                    "symptom_logs",
+                    "treatment_episodes",
+                    "medication_schedules",
+                    "preventative_records",
+                    "food_profiles",
+                    "food_transitions",
+                    "task_action_logs",
+                    "vet_visits",
+                    "custom_metrics",
+                    "custom_metric_records"
+                )
+                petScopedTables.forEach { table ->
+                    db.execSQL("DELETE FROM `$table` WHERE petUuid NOT IN (SELECT uuid FROM pets)")
+                }
+                db.execSQL(
+                    "DELETE FROM ai_chat_threads WHERE createdByUserId IS NOT NULL AND createdByUserId != ?",
+                    arrayOf(currentUserId)
+                )
+                db.execSQL("DELETE FROM ai_chat_messages WHERE threadUuid NOT IN (SELECT uuid FROM ai_chat_threads)")
+                db.execSQL(
+                    "DELETE FROM ai_change_logs WHERE petUuid IS NOT NULL AND petUuid NOT IN (SELECT uuid FROM pets)"
+                )
+            }
+            preferencesRepository.setLastSelectedPetUuid(null)
+        }
+        rescheduler.rescheduleAll()
+    }
+
+    private suspend fun syncPendingBirthDateIfNeeded(serverBirthDate: String?) {
+        val localBirthDate = sessionStore.current().birthDate
+        if (serverBirthDate.isNullOrBlank() && !localBirthDate.isNullOrBlank()) {
+            apiClient.updateBirthDate(localBirthDate)
+        }
+    }
+
     fun logoutAll(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
             isAuthBusy.value = true
             clearMessages()
+            if (sessionStore.current().canUseCloudFeatures) {
+                runCatching { syncEngine.syncNow() }
+            }
             when (val res = apiClient.logoutAll()) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
-                    syncAndAiDao.clearFileMappings()
-                    deleteLocalAvatarFile()
+                    wipeLocalDataForAccountExit()
                     household.value = null
                     activeInvite.value = null
                     infoMessage.value = "Выход выполнен на всех устройствах"
@@ -543,11 +611,10 @@ class AccountViewModel @Inject constructor(
             when (val res = apiClient.deleteAccount(password)) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
-                    syncAndAiDao.clearFileMappings()
-                    deleteLocalAvatarFile()
+                    wipeLocalDataForAccountExit()
                     household.value = null
                     activeInvite.value = null
-                    infoMessage.value = "Аккаунт удалён. Локальные данные сохранены."
+                    infoMessage.value = "Аккаунт удалён"
                     onDone(true, "Аккаунт удалён")
                 }
                 is ApiResult.Error -> {
@@ -618,6 +685,7 @@ class AccountViewModel @Inject constructor(
                     val isPrem = user.premiumStatus?.isPremium ?: user.isPremium
                     syncPeriodicWorkerState(isPrem)
                     syncAvatarIfNeeded(user.avatarFileId)
+                    syncPendingBirthDateIfNeeded(user.birthDate)
                     val msg = if (isPrem) "Premium активен" else "Базовый тариф Free"
                     infoMessage.value = "Права обновлены: $msg"
                     onDone(msg)
@@ -635,13 +703,15 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             isAuthBusy.value = true
             clearMessages()
+            if (sessionStore.current().canUseCloudFeatures) {
+                runCatching { syncEngine.syncNow() }
+            }
             BackgroundSyncWorker.cancelPeriodicSync(context)
             apiClient.logout()
-            syncAndAiDao.clearFileMappings()
-            deleteLocalAvatarFile()
+            wipeLocalDataForAccountExit()
             household.value = null
             activeInvite.value = null
-            infoMessage.value = "Вы вышли из аккаунта. Локальные данные сохранены."
+            infoMessage.value = "Вы вышли из аккаунта"
             isAuthBusy.value = false
             onDone()
         }
@@ -729,6 +799,10 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             isHouseholdBusy.value = true
             clearMessages()
+            // Push any local edits (including newly created pets & ownerUserId) before server merges households
+            if (sessionStore.current().canUseCloudFeatures) {
+                runCatching { syncEngine.syncNow() }
+            }
             when (val res = apiClient.joinHousehold(cleaned)) {
                 is ApiResult.Success -> {
                     household.value = res.data
@@ -742,6 +816,7 @@ class AccountViewModel @Inject constructor(
                     }
                     syncPeriodicWorkerState(isPrem)
                     if (isPrem) {
+                        sessionStore.resetSyncCursor()
                         syncEngine.syncNow()
                     }
                     val msg = "Вы присоединились к «${res.data.name}»"
@@ -761,6 +836,11 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             isHouseholdBusy.value = true
             clearMessages()
+            val currentSession = sessionStore.current()
+            // Push local edits before backend splits pets by ownerUserId
+            if (currentSession.canUseCloudFeatures) {
+                runCatching { syncEngine.syncNow() }
+            }
             when (val res = apiClient.leaveHousehold()) {
                 is ApiResult.Success -> {
                     household.value = res.data
@@ -772,7 +852,16 @@ class AccountViewModel @Inject constructor(
                         sessionStore.current().isPremium
                     }
                     syncPeriodicWorkerState(isPrem)
-                    val msg = "Вы покинули семью. Создано личное домохозяйство."
+                    if (isPrem) {
+                        // Cleanly drop other owners' pets by wiping and pulling only our split household
+                        wipeLocalDataForAccountExit()
+                        sessionStore.resetSyncCursor()
+                        syncEngine.syncNow()
+                    } else {
+                        // Inherited Premium ended: preserve user's own pets locally without wiping
+                        retainOnlyUserPetsLocally(currentSession.userId)
+                    }
+                    val msg = "Вы покинули семью. Ваши питомцы остались с вами."
                     infoMessage.value = msg
                     onDone(true, msg)
                 }

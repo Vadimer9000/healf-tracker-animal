@@ -660,3 +660,9 @@ val MIGRATION_12_13: Migration = object : Migration(12, 13) {
         db.execSQL("ALTER TABLE `pets` ADD COLUMN `targetWeightMaxGrams` REAL")
     }
 }
+
+val MIGRATION_13_14: Migration = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `pets` ADD COLUMN `ownerUserId` TEXT")
+    }
+}

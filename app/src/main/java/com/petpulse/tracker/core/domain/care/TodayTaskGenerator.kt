@@ -303,6 +303,12 @@ object TodayTaskGenerator {
             }
 
             val isAuto = log?.isAutoLogged == true || raw.isAutoLogged
+            val resolvedActualGrams = when {
+                raw.sourceType == TaskSourceType.FOOD_FEEDING && log?.occurrenceKey?.startsWith("food_day:") == true -> {
+                    raw.actualAmountGrams
+                }
+                else -> log?.actualAmountGrams ?: raw.actualAmountGrams
+            }
             CareTaskItem(
                 occurrenceKey = raw.occurrenceKey,
                 sourceType = raw.sourceType,
@@ -325,7 +331,7 @@ object TodayTaskGenerator {
                 timeBadge = timeBadge,
                 dosageOrDetail = raw.dosageOrDetail,
                 portionFraction = log?.portionFraction ?: raw.portionFraction,
-                actualAmountGrams = log?.actualAmountGrams ?: raw.actualAmountGrams,
+                actualAmountGrams = resolvedActualGrams,
                 isAutoLogged = isAuto
             )
         }.sortedWith(

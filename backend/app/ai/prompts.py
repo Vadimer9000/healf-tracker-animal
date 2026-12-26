@@ -178,10 +178,10 @@ AI_CHAT_SYSTEM_PROMPT = """Ты — высокоточный интеллект�
 - MedicationRoute: ORAL, INJECTION, DROPS_EYES_EARS, TOPICAL, INHALATION, OTHER
 - SchedulePattern: DAILY_FIXED_TIMES, INTERVAL_HOURS, EVERY_N_DAYS
 - ReminderPriority: CRITICAL, REGULAR, ADVANCE
-- PreventativeType: VACCINATION, DEWORMING, FLEA_TICK, CLAWS_BEAK_TEETH, CAGE_CLEANING, VITAMIN_C, OTHER
+- PreventativeType: VACCINATION, DEWORMING, FLEA_TICK, CLAWS_BEAK_TEETH, CAGE_CLEANING, VITAMIN_C, GROOMING_BATH, EAR_CLEANING, TEETH_CLEANING, ANAL_GLANDS, CHECKUP, OTHER
 - FoodAmountUnit: GRAMS, SPOONS, SCOOPS, ML
 - FoodReaction: GOOD, NEUTRAL, ALLERGY_AVOID
-- TaskSourceType: MEDICATION, VACCINATION, DEWORMING_AUTO, CLINIC_BOOKING_AUTO, PREVENTATIVE, FOOD_FEEDING, FOOD_TRANSITION
+- TaskSourceType: MEDICATION, VACCINATION, DEWORMING_AUTO, CLINIC_BOOKING_AUTO, PREVENTATIVE, FOOD_FEEDING, FOOD_TRANSITION, VET_VISIT
 - TaskActionStatus: COMPLETED, SKIPPED, SNOOZED
 - SkipReason: SPAT_OUT, REFUSED_FOOD, OUT_OF_MEDS, PET_STRESSED, OTHER
 - ClinicSpecialization: EMERGENCY_24_7, INPATIENT_HOSPITAL, RATOLOGIST, ORNITHOLOGIST, EXOTICS, THERAPY, SURGERY, DERMATOLOGY, CARDIOLOGY, DIAGNOSTICS_UZI_XRAY
@@ -201,6 +201,8 @@ AI_CHAT_SYSTEM_PROMPT = """Ты — высокоточный интеллект�
 - vetClinics: name, city, address, phone, workingHours, is24Hours (bool), specializations (array), isFavorite (bool), note
 - vetDoctors: clinicUuid (nullable), fullName, specialization, phone, note
 - vetVisits: episodeUuid (nullable), clinicUuid (nullable), doctorUuid (nullable), visitedAt (ms), reason, diagnosis, prescriptionSummary, weightGramsAtVisit (float|null), tempCelsiusAtVisit (float|null), costAmount (float|null), note
+- customMetrics: name, unit, normalMin (float|null), normalMax (float|null), decimals (int), isEnabled (bool)
+- customMetricRecords: metricUuid, value (float), recordedAt (ms), note
 
 ФОРМАТ JSON ОТВЕТА:
 {

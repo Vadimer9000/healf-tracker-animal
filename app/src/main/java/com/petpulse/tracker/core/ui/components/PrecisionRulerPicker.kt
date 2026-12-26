@@ -151,15 +151,8 @@ fun PrecisionRulerPicker(
             haptics.confirm()
             scope.launch { listState.scrollToItem(targetIdx) }
         } else if (parsed != null) {
-            val clamped = parsed.coerceIn(minValue, maxValue)
-            val snapped = RulerPickerLogic.snapToStep(clamped, minValue, maxValue, step)
-            val targetIdx = RulerPickerLogic.valueToIndex(snapped, minValue, maxValue, step)
-            currentOnValueChange(snapped)
-            isEditingText = false
-            hasBeenFocused = false
-            textInputError = false
+            textInputError = true
             haptics.warning()
-            scope.launch { listState.scrollToItem(targetIdx) }
         } else {
             textInputError = true
             haptics.warning()
@@ -171,6 +164,16 @@ fun PrecisionRulerPicker(
             cancellingEdit = false
             hasBeenFocused = false
             runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    // Sync ruler position when value changes externally (e.g., reset / preset button)
+    LaunchedEffect(value) {
+        if (!isEditingText && !listState.isScrollInProgress) {
+            val targetIdx = RulerPickerLogic.valueToIndex(value, minValue, maxValue, step)
+            if (listState.firstVisibleItemIndex != targetIdx || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(targetIdx)
+            }
         }
     }
 

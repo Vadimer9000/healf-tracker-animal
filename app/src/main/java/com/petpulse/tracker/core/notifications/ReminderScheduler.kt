@@ -37,6 +37,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -55,6 +57,7 @@ class ReminderScheduler @Inject constructor(
 ) : ReminderRescheduler {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rescheduleMutex = Mutex()
     private val prefs by lazy {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -65,7 +68,7 @@ class ReminderScheduler @Inject constructor(
         }
     }
 
-    suspend fun rescheduleAllSuspend() {
+    suspend fun rescheduleAllSuspend() = rescheduleMutex.withLock {
         NotificationChannels.ensureCreated(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 
@@ -182,6 +185,23 @@ class ReminderScheduler @Inject constructor(
         }
 
         prefs.edit().putStringSet(KEY_SCHEDULED_CODES, scheduledCodes).apply()
+        pruneOldDedupKeys(Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate().toEpochDay())
+    }
+
+    private fun pruneOldDedupKeys(todayEpochDay: Long) {
+        val cutoffDay = todayEpochDay - 30L
+        val editor = prefs.edit()
+        var changed = false
+        val daySuffixRe = Regex("""_(\d{4,6})$""")
+        prefs.all.keys.forEach { key ->
+            if (!key.startsWith("adv_")) return@forEach
+            val day = daySuffixRe.find(key)?.groupValues?.get(1)?.toLongOrNull() ?: return@forEach
+            if (day < cutoffDay) {
+                editor.remove(key)
+                changed = true
+            }
+        }
+        if (changed) editor.apply()
     }
 
     suspend fun checkAndPostAdvanceNotifications() {

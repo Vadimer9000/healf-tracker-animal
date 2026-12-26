@@ -21,8 +21,16 @@ object WeightAlertNotifier {
     fun checkAndNotify(
         context: Context,
         pet: Pet,
-        allPetWeights: List<WeightRecord>
+        allPetWeights: List<WeightRecord>,
+        editedRecordedAtMillis: Long? = null
     ): String? {
+        if (editedRecordedAtMillis != null) {
+            val latestRecordedAt = allPetWeights.maxOfOrNull { it.recordedAt }
+            // Do not fire alarm when editing or backdating an older archived measurement
+            if (latestRecordedAt != null && editedRecordedAtMillis < latestRecordedAt) {
+                return null
+            }
+        }
         val analysis = WeightAlertAnalyzer.analyze(
             records = allPetWeights,
             preset = SpeciesPresets.forSpecies(pet.species),
@@ -36,6 +44,7 @@ object WeightAlertNotifier {
     }
 
     private fun postNotification(context: Context, pet: Pet, message: String) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,

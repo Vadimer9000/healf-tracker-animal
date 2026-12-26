@@ -348,7 +348,7 @@ fun MainAppShell(
                         pendingBackupPayload = payload
                     },
                     onFailure = {
-                        toastState.show("Не удалось прочитать JSON-бэкап")
+                        toastState.show("Не удалось прочитать ZIP/JSON-бэкап")
                     }
                 )
             }

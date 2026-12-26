@@ -59,8 +59,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -72,17 +75,15 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -100,6 +101,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -175,6 +177,7 @@ fun AiChatScreen(
     BackHandler {
         when {
             editingTarget != null -> editingTarget = null
+            state.isRecording -> viewModel.cancelRecording()
             state.activeThreadUuid != null -> viewModel.closeActiveThread()
             else -> onBack()
         }
@@ -198,7 +201,7 @@ fun AiChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 GlassIconButton(
-                    icon = Icons.Rounded.ArrowBack,
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Назад",
                     size = 40.dp,
                     onClick = {
@@ -294,11 +297,14 @@ fun AiChatScreen(
                 else -> DialogConversationView(
                     state = state,
                     activePetUuid = activePetUuid,
+                    initialDraft = viewModel.getDraft(state.activeThreadUuid),
+                    onDraftChanged = { txt -> viewModel.saveDraft(state.activeThreadUuid, txt) },
                     onSendText = { txt -> viewModel.sendMessage(text = txt, activePetUuid = activePetUuid) },
+                    onRetryMessage = { msg -> viewModel.retryMessage(msg, activePetUuid) },
                     onAddImages = viewModel::addImages,
                     onAddPdfs = viewModel::addPdfs,
                     onRemoveAttachment = viewModel::removeAttachment,
-                    onStartRecording = { locked -> viewModel.startRecording(locked) },
+                    onStartRecording = { locked -> viewModel.startRecording(locked, activePetUuid) },
                     onLockRecording = viewModel::lockRecording,
                     onCancelRecording = viewModel::cancelRecording,
                     onStopAndSendRecording = { viewModel.stopRecordingAndSend(activePetUuid) },
@@ -317,6 +323,7 @@ fun AiChatScreen(
             val currentEdit = editingTarget
             EditProposedActionSheet(
                 visible = currentEdit != null,
+                messageUuid = currentEdit?.first?.uuid,
                 action = currentEdit?.second,
                 verification = currentEdit?.third,
                 pets = state.pets,
@@ -679,7 +686,7 @@ private fun ChangeLogTimelineView(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Undo,
+                                        imageVector = Icons.AutoMirrored.Rounded.Undo,
                                         contentDescription = "Отменить",
                                         tint = colors.terracotta,
                                         modifier = Modifier.size(14.dp)
@@ -703,7 +710,10 @@ private fun ChangeLogTimelineView(
 private fun DialogConversationView(
     state: AiChatUiState,
     activePetUuid: String?,
+    initialDraft: String,
+    onDraftChanged: (String) -> Unit,
     onSendText: (String) -> Unit,
+    onRetryMessage: (AiChatMessage) -> Unit,
     onAddImages: (List<android.net.Uri>) -> Unit,
     onAddPdfs: (List<android.net.Uri>) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -721,14 +731,18 @@ private fun DialogConversationView(
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
-    var draftText by remember { mutableStateOf("") }
-    var showAttachMenu by remember { mutableStateOf(false) }
+    var draftText by rememberSaveable(state.activeThreadUuid) { mutableStateOf(initialDraft) }
+    var showAttachMenu by remember(state.activeThreadUuid) { mutableStateOf(false) }
+
+    BackHandler(enabled = showAttachMenu && !state.isRecording) {
+        showAttachMenu = false
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(state.messages.size, state.isSending) {
-        val lastIdx = state.messages.lastIndex + if (state.isSending) 1 else 0
-        if (lastIdx >= 0) {
-            runCatching { listState.animateScrollToItem(lastIdx) }
+        val totalItems = (if (state.messages.isEmpty()) 1 else state.messages.size) + if (state.isSending) 1 else 0
+        if (totalItems > 0) {
+            runCatching { listState.animateScrollToItem(totalItems - 1) }
         }
     }
 
@@ -821,6 +835,8 @@ private fun DialogConversationView(
                         playbackState = state.playbackState,
                         isApplying = state.isApplying,
                         isSending = state.isSending,
+                        isFailed = msg.uuid in state.failedMessageUuids,
+                        onRetry = { onRetryMessage(msg) },
                         onToggleAudio = onToggleAudio,
                         onEditAction = { act, ver -> onOpenEditAction(msg, act, ver) },
                         onUpdateAction = { act -> onUpdateAction(msg, act) },
@@ -931,38 +947,47 @@ private fun DialogConversationView(
                         )
                     )
             )
-            // Floating lock indicator above mic while holding (unlocked)
+            // Floating lock indicator centered directly above the 44.dp mic button while holding (unlocked)
+            val lockBaseOffsetPx = with(density) { 88.dp.toPx() }
+            val lockMaxTravelPx = with(density) { 36.dp.toPx() }
             androidx.compose.animation.AnimatedVisibility(
                 visible = state.isRecording && !state.isRecordingLocked,
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 18.dp)
-                    .offset { IntOffset(0, (-64 + (micDragOffsetY * 0.45f).coerceAtLeast(-28f)).roundToInt()) }
+                    .padding(end = 20.dp)
+                    .offset {
+                        val dragLift = (micDragOffsetY * 0.55f).coerceIn(-lockMaxTravelPx, 0f)
+                        IntOffset(0, (-lockBaseOffsetPx + dragLift).roundToInt())
+                    }
             ) {
                 val lockProgress = (-micDragOffsetY / lockThresholdPx).coerceIn(0f, 1f)
+                val readyToLock = lockProgress >= 0.7f
                 GlassSurface(
+                    modifier = Modifier.width(44.dp),
                     shape = RoundedCornerShape(PetPulseRadii.Pill),
-                    borderColor = if (lockProgress > 0.7f) colors.primary else colors.glassBorder
+                    borderColor = if (readyToLock) colors.primary else colors.glassBorder
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Lock,
+                            imageVector = if (readyToLock) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                             contentDescription = "Зафиксировать запись",
-                            tint = if (lockProgress > 0.7f) colors.primary else colors.textSecondary,
+                            tint = if (readyToLock) colors.primary else colors.textSecondary,
                             modifier = Modifier
-                                .size(16.dp)
-                                .scale(1f + lockProgress * 0.25f)
+                                .size(18.dp)
+                                .scale(1f + lockProgress * 0.2f)
                         )
                         Text(
-                            text = "↑",
+                            text = if (readyToLock) "●" else "↑",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
+                            color = if (readyToLock) colors.primary else colors.textSecondary
                         )
                     }
                 }
@@ -1065,7 +1090,7 @@ private fun DialogConversationView(
                                             )
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowLeft,
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                                                 contentDescription = null,
                                                 tint = colors.textSecondary,
                                                 modifier = Modifier.size(16.dp)
@@ -1119,7 +1144,10 @@ private fun DialogConversationView(
                                         }
                                         BasicTextField(
                                             value = draftText,
-                                            onValueChange = { draftText = it },
+                                            onValueChange = {
+                                                draftText = it
+                                                onDraftChanged(it)
+                                            },
                                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
                                             maxLines = 4,
                                             cursorBrush = SolidColor(colors.primary),
@@ -1190,6 +1218,7 @@ private fun DialogConversationView(
                                             val toSend = latestDraftText
                                             if (latestCanUseCloudFeatures) {
                                                 draftText = ""
+                                                onDraftChanged("")
                                                 showAttachMenu = false
                                             }
                                             latestSendText(toSend)
@@ -1238,7 +1267,7 @@ private fun DialogConversationView(
                                         }
                                     }
 
-                                    if (!cancelled && !locked && latestIsRecording && !latestIsLocked) {
+                                    if (!cancelled && !locked && !latestIsLocked) {
                                         val heldMs = System.currentTimeMillis() - downTime
                                         if (heldMs < 350L) {
                                             latestLockRecording()
@@ -1272,7 +1301,7 @@ private fun DialogConversationView(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (showSendIcon) Icons.Rounded.Send else Icons.Rounded.Mic,
+                                imageVector = if (showSendIcon) Icons.AutoMirrored.Rounded.Send else Icons.Rounded.Mic,
                                 contentDescription = if (showSendIcon) "Отправить" else "Удерживайте для записи",
                                 tint = btnFg,
                                 modifier = Modifier.size(19.dp)
@@ -1292,6 +1321,8 @@ private fun ChatMessageBubble(
     playbackState: VoicePlaybackState,
     isApplying: Boolean,
     isSending: Boolean,
+    isFailed: Boolean,
+    onRetry: () -> Unit,
     onToggleAudio: (String) -> Unit,
     onEditAction: (ProposedChatActionDto, AiChatVerificationDto?) -> Unit,
     onUpdateAction: (ProposedChatActionDto) -> Unit,
@@ -1310,7 +1341,7 @@ private fun ChatMessageBubble(
     var showInlineCorrection by remember(message.uuid) { mutableStateOf(false) }
     var inlineCorrectionText by remember(message.uuid) { mutableStateOf("") }
     var showDeleteConfirmForActions by remember(message.uuid) { mutableStateOf<List<ProposedChatActionDto>?>(null) }
-    val selectedMap = remember(message.uuid, actions.size) {
+    val selectedMap = remember(message.uuid, message.proposedActionsJson) {
         mutableStateMapOf<String, Boolean>().apply {
             actions.forEach {
                 val preselect = it.actionId !in appliedIds && !it.operation.equals("DELETE", ignoreCase = true)
@@ -1419,6 +1450,33 @@ private fun ChatMessageBubble(
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textPrimary
                     )
+                }
+
+                if (isUser && isFailed) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                            .background(colors.terracotta.copy(alpha = 0.14f))
+                            .clickable(enabled = !isSending) {
+                                haptics.confirm()
+                                onRetry()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Повторить",
+                            tint = colors.terracotta,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Не отправлено · Повторить",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.terracotta
+                        )
+                    }
                 }
 
                 warnings.forEach { w ->
@@ -1937,6 +1995,7 @@ private fun VerificationStatusCard(
 @Composable
 private fun EditProposedActionSheet(
     visible: Boolean,
+    messageUuid: String?,
     action: ProposedChatActionDto?,
     verification: AiChatVerificationDto?,
     pets: List<Pet>,
@@ -1946,37 +2005,53 @@ private fun EditProposedActionSheet(
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
-
-    GlassBottomSheet(visible = visible && action != null, onDismiss = onDismiss) {
-        if (action == null) return@GlassBottomSheet
-        val fieldSpecs = remember(action.actionId, action.entityType, action.data) {
-            AiChatActionFieldFormatter.buildEditableFields(action.entityType, action.data)
+    var cachedAction by remember { mutableStateOf(action) }
+    var cachedMessageUuid by remember { mutableStateOf(messageUuid) }
+    var cachedVerification by remember { mutableStateOf(verification) }
+    LaunchedEffect(action, messageUuid, verification) {
+        if (action != null && messageUuid != null) {
+            cachedAction = action
+            cachedMessageUuid = messageUuid
+            cachedVerification = verification
         }
-        val editedFieldValues = remember(action.actionId, action.data) {
+    }
+    val activeAction = action ?: cachedAction
+    val activeMessageUuid = messageUuid ?: cachedMessageUuid
+    val activeVerification = if (action != null) verification else cachedVerification
+
+    GlassBottomSheet(visible = visible && activeAction != null, onDismiss = onDismiss) {
+        val currentAction = activeAction ?: return@GlassBottomSheet
+        val currentMsgKey = activeMessageUuid ?: ""
+        val currentVerification = activeVerification
+        val editKey = Triple(currentMsgKey, currentAction.actionId, currentAction.data)
+        val fieldSpecs = remember(editKey, currentAction.entityType) {
+            AiChatActionFieldFormatter.buildEditableFields(currentAction.entityType, currentAction.data)
+        }
+        val editedFieldValues = remember(editKey) {
             mutableStateMapOf<String, String>().apply {
                 fieldSpecs.forEach { put(it.key, it.initialValue) }
             }
         }
-        var title by remember(action.actionId) { mutableStateOf(action.title) }
-        var summary by remember(action.actionId) { mutableStateOf(action.summary) }
-        var selectedPetUuid by remember(action.actionId) { mutableStateOf(action.targetPetUuid) }
-        var selectedPetName by remember(action.actionId) { mutableStateOf(action.targetPetName) }
-        var showRawJson by remember(action.actionId) { mutableStateOf(fieldSpecs.isEmpty()) }
-        var rawJsonDirty by remember(action.actionId) { mutableStateOf(false) }
-        var dataJson by remember(action.actionId) {
-            mutableStateOf(ApiJson.instance.encodeToString(JsonObject.serializer(), action.data))
+        var title by remember(editKey) { mutableStateOf(currentAction.title) }
+        var summary by remember(editKey) { mutableStateOf(currentAction.summary) }
+        var selectedPetUuid by remember(editKey) { mutableStateOf(currentAction.targetPetUuid) }
+        var selectedPetName by remember(editKey) { mutableStateOf(currentAction.targetPetName) }
+        var showRawJson by remember(editKey) { mutableStateOf(fieldSpecs.isEmpty()) }
+        var rawJsonDirty by remember(editKey) { mutableStateOf(false) }
+        var dataJson by remember(editKey) {
+            mutableStateOf(ApiJson.instance.encodeToString(JsonObject.serializer(), currentAction.data))
         }
-        var aiFeedbackText by remember(action.actionId) { mutableStateOf("") }
-        var validationError by remember(action.actionId) { mutableStateOf<String?>(null) }
+        var aiFeedbackText by remember(editKey) { mutableStateOf("") }
+        var validationError by remember(editKey) { mutableStateOf<String?>(null) }
 
-        val actionCorrections = remember(verification, action.actionId) {
-            verification?.corrections?.filter { it.actionId == action.actionId }.orEmpty()
+        val actionCorrections = remember(currentVerification, currentAction.actionId) {
+            currentVerification?.corrections?.filter { it.actionId == currentAction.actionId }.orEmpty()
         }
-        val actionIssues = remember(verification, action.actionId) {
-            verification?.issues?.filter { it.actionId == action.actionId }.orEmpty()
+        val actionIssues = remember(currentVerification, currentAction.actionId) {
+            currentVerification?.issues?.filter { it.actionId == currentAction.actionId }.orEmpty()
         }
-        val opLabel = AiChatActionFieldFormatter.operationLabelRu(action.operation, action.entityType)
-        val opColor = when (action.operation.uppercase()) {
+        val opLabel = AiChatActionFieldFormatter.operationLabelRu(currentAction.operation, currentAction.entityType)
+        val opColor = when (currentAction.operation.uppercase()) {
             "DELETE" -> colors.terracotta
             "UPDATE" -> colors.honey
             else -> colors.primary
@@ -1993,7 +2068,7 @@ private fun EditProposedActionSheet(
                 } else parsed
             } else {
                 val (merged, err) = AiChatActionFieldFormatter.applyEditableFields(
-                    baseData = action.data,
+                    baseData = currentAction.data,
                     specs = fieldSpecs,
                     editedValues = editedFieldValues
                 )
@@ -2006,8 +2081,8 @@ private fun EditProposedActionSheet(
             if (resolvedData != null) {
                 haptics.confirm()
                 onSave(
-                    action.copy(
-                        title = title.trim().ifBlank { action.title },
+                    currentAction.copy(
+                        title = title.trim().ifBlank { currentAction.title },
                         summary = summary.trim(),
                         targetPetUuid = selectedPetUuid,
                         targetPetName = selectedPetName,
@@ -2042,7 +2117,7 @@ private fun EditProposedActionSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "$opLabel · ${AiChatActionExecutor.entityLabelRu(action.entityType)}",
+                        text = "$opLabel · ${AiChatActionExecutor.entityLabelRu(currentAction.entityType)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = opColor,
                         maxLines = 1,
@@ -2083,7 +2158,7 @@ private fun EditProposedActionSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (actionCorrections.isNotEmpty() || actionIssues.isNotEmpty() || action.missingFields.isNotEmpty()) {
+                if (actionCorrections.isNotEmpty() || actionIssues.isNotEmpty() || currentAction.missingFields.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2113,9 +2188,9 @@ private fun EditProposedActionSheet(
                                 color = if (issue.severity == "CRITICAL") colors.terracotta else colors.honey
                             )
                         }
-                        if (action.missingFields.isNotEmpty()) {
+                        if (currentAction.missingFields.isNotEmpty()) {
                             Text(
-                                text = "Не хватает: ${action.missingFields.joinToString(", ")}",
+                                text = "Не хватает: ${currentAction.missingFields.joinToString(", ")}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.honey
                             )
@@ -2123,7 +2198,7 @@ private fun EditProposedActionSheet(
                     }
                 }
 
-                if (pets.isNotEmpty() && action.entityType !in setOf("vetClinics", "vetDoctors")) {
+                if (pets.isNotEmpty() && currentAction.entityType !in setOf("vetClinics", "vetDoctors")) {
                     Text(
                         text = "Питомец",
                         style = MaterialTheme.typography.labelMedium,
@@ -2162,32 +2237,49 @@ private fun EditProposedActionSheet(
                 )
 
                 if (fieldSpecs.isNotEmpty()) {
-                    Text(
-                        text = "Данные записи",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textSecondary,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Данные записи",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary
+                        )
+                        if (rawJsonDirty) {
+                            Text(
+                                text = "JSON изменён · сбросить",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.honey,
+                                modifier = Modifier.clickable {
+                                    rawJsonDirty = false
+                                    dataJson = ApiJson.instance.encodeToString(JsonObject.serializer(), currentAction.data)
+                                    validationError = null
+                                }
+                            )
+                        }
+                    }
                     fieldSpecs.forEach { spec ->
                         val curVal = editedFieldValues[spec.key].orEmpty()
+                        val updateField = { newValue: String ->
+                            if (rawJsonDirty) {
+                                validationError = "Сначала сохраните или сбросьте ручные правки JSON"
+                            } else {
+                                editedFieldValues[spec.key] = newValue
+                                validationError = null
+                            }
+                        }
                         when (spec.kind) {
                             EditableFieldKind.TEXT -> GlassInputField(
                                 value = curVal,
-                                onValueChange = {
-                                    editedFieldValues[spec.key] = it
-                                    rawJsonDirty = false
-                                    validationError = null
-                                },
+                                onValueChange = updateField,
                                 label = spec.label,
                                 placeholder = spec.placeholder
                             )
                             EditableFieldKind.MULTILINE -> GlassInputField(
                                 value = curVal,
-                                onValueChange = {
-                                    editedFieldValues[spec.key] = it
-                                    rawJsonDirty = false
-                                    validationError = null
-                                },
+                                onValueChange = updateField,
                                 label = spec.label,
                                 placeholder = spec.placeholder,
                                 singleLine = false,
@@ -2195,44 +2287,28 @@ private fun EditProposedActionSheet(
                             )
                             EditableFieldKind.DECIMAL -> GlassInputField(
                                 value = curVal,
-                                onValueChange = {
-                                    editedFieldValues[spec.key] = it
-                                    rawJsonDirty = false
-                                    validationError = null
-                                },
+                                onValueChange = updateField,
                                 label = spec.label,
                                 placeholder = spec.placeholder,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                             )
                             EditableFieldKind.INTEGER -> GlassInputField(
                                 value = curVal,
-                                onValueChange = {
-                                    editedFieldValues[spec.key] = it
-                                    rawJsonDirty = false
-                                    validationError = null
-                                },
+                                onValueChange = updateField,
                                 label = spec.label,
                                 placeholder = spec.placeholder,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                             )
                             EditableFieldKind.TIME_LIST -> GlassInputField(
                                 value = curVal,
-                                onValueChange = {
-                                    editedFieldValues[spec.key] = it
-                                    rawJsonDirty = false
-                                    validationError = null
-                                },
+                                onValueChange = updateField,
                                 label = spec.label,
                                 placeholder = spec.placeholder
                             )
                             EditableFieldKind.BOOLEAN -> GlassSwitchRow(
                                 title = spec.label,
                                 checked = curVal.equals("true", ignoreCase = true),
-                                onCheckedChange = {
-                                    editedFieldValues[spec.key] = it.toString()
-                                    rawJsonDirty = false
-                                    validationError = null
-                                }
+                                onCheckedChange = { updateField(it.toString()) }
                             )
                             EditableFieldKind.ENUM_CHIPS -> Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(
@@ -2248,11 +2324,7 @@ private fun EditProposedActionSheet(
                                         SelectablePillChip(
                                             label = label,
                                             selected = curVal.equals(code, ignoreCase = true),
-                                            onClick = {
-                                                editedFieldValues[spec.key] = code
-                                                rawJsonDirty = false
-                                                validationError = null
-                                            }
+                                            onClick = { updateField(code) }
                                         )
                                     }
                                 }
@@ -2268,7 +2340,7 @@ private fun EditProposedActionSheet(
                     onToggle = {
                         if (!showRawJson && !rawJsonDirty && fieldSpecs.isNotEmpty()) {
                             val (previewMerged, _) = AiChatActionFieldFormatter.applyEditableFields(
-                                action.data,
+                                currentAction.data,
                                 fieldSpecs,
                                 editedFieldValues
                             )

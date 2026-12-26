@@ -35,6 +35,8 @@ ChatEntityType = Literal[
     "vetClinics",
     "vetDoctors",
     "vetVisits",
+    "customMetrics",
+    "customMetricRecords",
 ]
 PetResolutionConfidence = Literal["HIGH", "LOW", "AMBIGUOUS", "NEW_PET"]
 

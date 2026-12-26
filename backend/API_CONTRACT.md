@@ -19,7 +19,7 @@
 
 | HTTP | `code` | Когда возникает |
 |---|---|---|
-| 400 | `INVALID_ENTITY_TYPE` | В `/v1/sync` передан `entityType` вне списка 14 таблиц |
+| 400 | `INVALID_ENTITY_TYPE` | В `/v1/sync` передан `entityType` вне списка 19 таблиц |
 | 400 | `OWNER_CANNOT_LEAVE` | Владелец пытается покинуть домохозяйство с другими участниками |
 | 400 | `UNSUPPORTED_MEDIA_TYPE` | Файл не JPEG/PNG/WebP/PDF |
 | 400 | `INVALID_FILE_SIGNATURE` | Содержимое файла не совпадает с MIME |
@@ -42,9 +42,9 @@
 
 ## Сверка enum-значений с Android
 
-### 14 допустимых `entityType` для `/v1/sync` (из `PetPulseBackupPayload`)
+### 19 допустимых `entityType` для `/v1/sync`
 
-1. `pets`
+1. `pets` (включает `ownerUserId` для распределения питомцев при выходе из семьи)
 2. `weightRecords`
 3. `temperatureRecords`
 4. `breathingRecords`
@@ -58,6 +58,11 @@
 12. `vetClinics`
 13. `vetDoctors`
 14. `vetVisits`
+15. `aiChatThreads`
+16. `aiChatMessages`
+17. `aiChangeLogs`
+18. `customMetrics`
+19. `customMetricRecords`
 
 ### Enum-ы в `proposedMedications` (сверено с Kotlin-кодом)
 
@@ -157,8 +162,12 @@
 ### `GET /v1/auth/me` (`200 OK`, Bearer)
 Ответ: объект `UserProfile` (как поле `user` выше).
 
+**Сессии:** по умолчанию refresh-токены бессрочны (`REFRESH_TOKEN_DAYS=36500` — 100 лет, `0` — без срока) и отзываются только при явном `/logout`, `/logout-all`, смене/сбросе пароля или смене email (инкремент `token_version` мгновенно отзывает также активные access JWT).
+
+**Дополнительные эндпоинты `/v1/auth/*`:** `PATCH /v1/auth/me` (`displayName`, `birthDate`), `POST /v1/auth/me/avatar`, `GET /v1/auth/me/avatar`, `DELETE /v1/auth/me/avatar`, `GET /v1/auth/avatar/{user_id}`, `POST /v1/auth/change-email`, `POST /v1/auth/change-password`, `POST /v1/auth/logout-all`, `POST /v1/auth/forgot-password`, `POST /v1/auth/reset-password`, `POST /v1/auth/delete-account`.
+
 **Правило семейного Premium и ИИ-квоты:**
-- Если у пользователя активен личный Premium (`hasOwnPremium: true`), используется его `aiQuotaLimit`, учёт расхода по `user_id` (`quotaScope: "USER"`).
+- Если у пользователя активен личный Premium (`hasOwnPremium: true`), используется его `aiQuotaLimit`. Для владельца семьи в расход также включаются запросы участников без собственного Premium (исключается двойной расход одной квоты).
 - Если пользователь унаследовал Premium от владельца домохозяйства (`inheritedFromHouseholdOwner: true`), используется лимит владельца и общий расход домохозяйства (`quotaScope: "HOUSEHOLD"`).
 
 ---
@@ -194,10 +203,10 @@
 
 ### `POST /v1/households/join` (Bearer)
 Запрос: `{ "code": "AB23CD" }`  
-Пользователь переходит в целевое домохозяйство (допускается вход free-аккаунта в Premium-домохозяйство по действующему коду). После успеха Android-клиент должен сбросить `lastSyncAt = 0` и выполнить `/v1/sync`.
+Объединяет питомцев, записи, файлы и историю ИИ одиночного домохозяйства в целевую семью с сохранением `ownerUserId` каждого питомца (допускается вход free-аккаунта в Premium-домохозяйство по действующему коду).
 
-### `POST /v1/households/leave` (Premium)
-Выводит участника из чужого домохозяйства и создаёт новое личное. Владелец с другими участниками получает `400 OWNER_CANNOT_LEAVE`.
+### `POST /v1/households/leave` (Bearer)
+Выводит участника из чужого домохозяйства и создаёт новое личное, распределяя питомцев по `ownerUserId` (связанные записи, чаты и файлы переносятся к владельцу; клиники/врачи и общие файлы копируются; в старой семье создаются tombstone-записи). Владелец с другими участниками получает `400 OWNER_CANNOT_LEAVE`.
 
 ---
 
@@ -223,6 +232,10 @@
 {
   "serverTime": 1735000000123,
   "acceptedUuids": ["pet-1"],
+  "acceptedKeys": ["pets:pet-1"],
+  "hasMore": false,
+  "lastEntityType": null,
+  "lastUuid": null,
   "changes": [
     {
       "entityType": "weightRecords",
@@ -235,9 +248,12 @@
   ]
 }
 ```
+- Пагинация поддерживает составной курсор `(sinceServerTs, afterEntityType, afterUuid)` — при `hasMore: true` клиент передаёт `lastEntityType` и `lastUuid` на следующий запрос.
+- `serverModifiedAt` назначается строго монотонно для каждой записи внутри транзакции.
+- Для `pets` сервер сохраняет/нормализует `ownerUserId` (по умолчанию загрузивший участник; допускаются только участники текущего домохозяйства).
 - LWW-правило: `incoming.updatedAt >= existing.updated_at` перезаписывает запись на сервере.
 - Если серверная запись новее (`existing.updated_at > incoming.updatedAt`), она **не перезаписывается** и обязательно возвращается в `changes`, чтобы клиент обновился до неё.
-- Сохраняйте `serverTime` как новый курсор `sinceServerTs`.
+- Сохраняйте `serverTime` как новый курсор `sinceServerTs` после загрузки всех страниц (`hasMore: false`).
 
 ---
 
@@ -353,3 +369,8 @@
   "quotaRemaining": 48
 }
 ```
+
+### ИИ-чат и фоновые задачи
+- `POST /v1/ai/chat` (`multipart/form-data`): синхронный чат с поддержкой текста, аудио и до 5 фото/PDF + проход верификации орфографии/логики.
+- `POST /v1/ai/chat/jobs` (`202 Accepted`): постановка фоновой задачи с идемпотентным `clientMessageId`.
+- `GET /v1/ai/jobs/{job_id}` и `GET /v1/ai/jobs?since=<ts>&limit=50`: статус и результаты фоновых задач ИИ-чата.

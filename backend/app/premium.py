@@ -6,7 +6,7 @@ from typing import Any, Literal
 import aiosqlite
 from fastapi import Depends, status
 
-from app.db import get_db
+from app.db import db_transaction, get_db
 from app.errors import AppError
 from app.schemas import PremiumStatus
 from app.security import get_current_user
@@ -53,6 +53,7 @@ async def resolve_access_context(
     current_ms: int | None = None,
 ) -> AccessContext:
     ts = now_ms() if current_ms is None else current_ms
+    pending_cutoff = ts - 15 * 60 * 1000
     mkey = month_key_utc(ts)
 
     own_active = is_flag_active(user["is_premium"], user["premium_until"], ts)
@@ -81,13 +82,31 @@ async def resolve_access_context(
         quota_scope: Literal["USER", "HOUSEHOLD"] = "USER"
         quota_limit = max(0, int(user["ai_quota_limit"]))
         effective_until = user["premium_until"]
+        # Count owner's own usage PLUS usage by household members inheriting owner's Premium
+        # so family members and owner cannot double-spend the same quota pool.
         async with db.execute(
             """
             SELECT COUNT(*) AS cnt
-            FROM ai_usage_logs
-            WHERE user_id = ? AND month_key = ? AND status = 'SUCCESS'
+            FROM ai_usage_logs l
+            LEFT JOIN users u ON u.id = l.user_id
+            WHERE l.month_key = ?
+              AND (l.status = 'SUCCESS' OR (l.status = 'PENDING' AND l.created_at > ?))
+              AND (
+                l.user_id = ?
+                OR (
+                  l.household_id = ?
+                  AND EXISTS (
+                    SELECT 1 FROM households h WHERE h.id = ? AND h.owner_user_id = ?
+                  )
+                  AND (
+                    u.id IS NULL
+                    OR u.is_premium = 0
+                    OR (u.premium_until IS NOT NULL AND u.premium_until <= ?)
+                  )
+                )
+              )
             """,
-            (user["id"], mkey),
+            (mkey, pending_cutoff, user["id"], user["household_id"], user["household_id"], user["id"], ts),
         ) as cur:
             row = await cur.fetchone()
             quota_used = int(row["cnt"]) if row else 0
@@ -100,10 +119,18 @@ async def resolve_access_context(
         async with db.execute(
             """
             SELECT COUNT(*) AS cnt
-            FROM ai_usage_logs
-            WHERE household_id = ? AND month_key = ? AND status = 'SUCCESS'
+            FROM ai_usage_logs l
+            LEFT JOIN users u ON u.id = l.user_id
+            WHERE l.household_id = ? AND l.month_key = ?
+              AND (l.status = 'SUCCESS' OR (l.status = 'PENDING' AND l.created_at > ?))
+              AND (
+                l.user_id = ?
+                OR u.id IS NULL
+                OR u.is_premium = 0
+                OR (u.premium_until IS NOT NULL AND u.premium_until <= ?)
+              )
             """,
-            (user["household_id"], mkey),
+            (user["household_id"], mkey, pending_cutoff, owner_row["id"], ts),
         ) as cur:
             row = await cur.fetchone()
             quota_used = int(row["cnt"]) if row else 0
@@ -115,9 +142,10 @@ async def resolve_access_context(
             """
             SELECT COUNT(*) AS cnt
             FROM ai_usage_logs
-            WHERE user_id = ? AND month_key = ? AND status = 'SUCCESS'
+            WHERE user_id = ? AND month_key = ?
+              AND (status = 'SUCCESS' OR (status = 'PENDING' AND created_at > ?))
             """,
-            (user["id"], mkey),
+            (user["id"], mkey, pending_cutoff),
         ) as cur:
             row = await cur.fetchone()
             quota_used = int(row["cnt"]) if row else 0
@@ -193,18 +221,18 @@ async def grant_premium_for_email(
 
     new_quota = int(row["ai_quota_limit"]) if ai_quota is None else max(0, int(ai_quota))
 
-    await db.execute(
-        """
-        UPDATE users
-        SET is_premium = 1,
-            premium_until = ?,
-            ai_quota_limit = ?,
-            updated_at = ?
-        WHERE id = ?
-        """,
-        (premium_until, new_quota, ts, row["id"]),
-    )
-    await db.commit()
+    async with db_transaction(db):
+        await db.execute(
+            """
+            UPDATE users
+            SET is_premium = 1,
+                premium_until = ?,
+                ai_quota_limit = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (premium_until, new_quota, ts, row["id"]),
+        )
 
     async with db.execute(
         """
@@ -231,17 +259,17 @@ async def revoke_premium_for_email(db: aiosqlite.Connection, email: str) -> dict
         )
 
     ts = now_ms()
-    await db.execute(
-        """
-        UPDATE users
-        SET is_premium = 0,
-            premium_until = NULL,
-            updated_at = ?
-        WHERE id = ?
-        """,
-        (ts, row["id"]),
-    )
-    await db.commit()
+    async with db_transaction(db):
+        await db.execute(
+            """
+            UPDATE users
+            SET is_premium = 0,
+                premium_until = NULL,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (ts, row["id"]),
+        )
 
     async with db.execute(
         """

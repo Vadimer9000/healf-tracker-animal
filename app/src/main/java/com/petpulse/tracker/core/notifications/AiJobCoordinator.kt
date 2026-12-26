@@ -117,6 +117,13 @@ object AiChatPendingJobsStore {
         saveInternal(context, current)
     }
 
+    @Synchronized
+    fun clearAll(context: Context) {
+        prefs(context).edit().remove(KEY_JOBS).apply()
+        _pendingJobsFlow.value = emptyList()
+        _lastErrorsByThread.value = emptyMap()
+    }
+
     fun setErrorForThread(threadUuid: String, message: String) {
         _lastErrorsByThread.value = _lastErrorsByThread.value + (threadUuid to message)
     }
@@ -274,8 +281,9 @@ class AiJobMonitorWorker(
         val sessionStore = entryPoint.accountSessionStore()
         val prefsRepo = entryPoint.userPreferencesRepository()
 
+        var latestQuotaCreatedAt = 0L
         val startedAt = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startedAt < MAX_POLL_WINDOW_MS) {
+        while (!isStopped && System.currentTimeMillis() - startedAt < MAX_POLL_WINDOW_MS) {
             val pendingJobs = AiChatPendingJobsStore.load(applicationContext)
             if (pendingJobs.isEmpty()) return Result.success()
 
@@ -285,10 +293,14 @@ class AiJobMonitorWorker(
 
             var stillRunning = false
             for (job in pendingJobs) {
+                if (isStopped) break
                 when (val res = apiClient.getAiJob(job.jobId)) {
                     is ApiResult.Success -> {
                         val dto = res.data
-                        dto.quotaRemaining?.let { sessionStore.updateAiQuotaRemaining(it) }
+                        if (dto.status.uppercase() in setOf("DONE", "ERROR") && dto.updatedAt >= latestQuotaCreatedAt) {
+                            latestQuotaCreatedAt = dto.updatedAt
+                            dto.quotaRemaining?.let { sessionStore.updateAiQuotaRemaining(it) }
+                        }
                         when (dto.status.uppercase()) {
                             "DONE" -> {
                                 val inserted = AiReplyNotifier.persistCompletedJobResult(

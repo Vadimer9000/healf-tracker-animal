@@ -470,14 +470,47 @@ class CareRepositoryImpl(
         byPet.forEach { (_, petFoods) ->
             val resolution = FoodFeedingLogic.resolveActiveFoodState(petFoods, todayEpochDay)
 
-            // 1. Auto-return main food when a temporary food's end date has passed
+            // 1. Auto-deduct eligible past days of an expiring temporary food BEFORE ending it
+            //    so yesterday's meal is never mistakenly deducted from the main food.
             val expiredTemp = resolution.expiredTemporaryFood
-            if (expiredTemp != null) {
+            val activeFood = if (expiredTemp != null) {
+                val tempEligibleDays = FoodFeedingLogic.eligibleAutoDeductDays(
+                    profile = expiredTemp,
+                    isPaused = false,
+                    nowMillis = nowMillis,
+                    zoneId = zoneId,
+                    existingLogs = allLogs
+                ).filter { day -> expiredTemp.endDateEpochDay == null || day <= expiredTemp.endDateEpochDay }
+                tempEligibleDays.forEach { dayEpochDay ->
+                    val occKey = FoodFeedingLogic.dayOccurrenceKey(expiredTemp.uuid, dayEpochDay)
+                    val scheduledAt = LocalDate.ofEpochDay(dayEpochDay)
+                        .atTime(
+                            (expiredTemp.feedingTimesMinutes.maxOrNull() ?: (20 * 60)) / 60,
+                            (expiredTemp.feedingTimesMinutes.maxOrNull() ?: (20 * 60)) % 60
+                        )
+                        .atZone(zoneId)
+                        .toInstant()
+                        .toEpochMilli()
+                    val dailyGrams = FoodFeedingLogic.roundGrams(expiredTemp.dailyAmount)
+                    recordFoodPortion(
+                        profile = expiredTemp,
+                        occurrenceKey = occKey,
+                        scheduledAt = scheduledAt,
+                        actualGrams = dailyGrams,
+                        portionFraction = 1f,
+                        isAutoLogged = true,
+                        note = "Автосписание"
+                    )
+                    autoDeductedCount++
+                }
                 finishTemporaryFood(expiredTemp.uuid)
+                null
+            } else {
+                resolution.effectiveFood
             }
 
             // 2. Idempotent auto-deduction only for the effective active food (paused main is never deducted)
-            val activeFood = resolution.effectiveFood ?: return@forEach
+            if (activeFood == null) return@forEach
             val eligibleDays = FoodFeedingLogic.eligibleAutoDeductDays(
                 profile = activeFood,
                 isPaused = false,

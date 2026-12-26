@@ -36,6 +36,7 @@ import com.petpulse.tracker.core.sync.SyncPayloadHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -109,6 +110,8 @@ class AiAssistantViewModel @Inject constructor(
     private val anamnesisResult = MutableStateFlow<AnamnesisResponseDto?>(null)
     private val anamnesisPeriodDays = MutableStateFlow(30)
     private val activePetUuid = MutableStateFlow<String?>(null)
+    private val appliedDocumentSignatures = MutableStateFlow<Set<String>>(emptySet())
+    private var activeRequestJob: Job? = null
 
     private data class ResultsBundle(
         val doc: AnalyzeDocumentResponseDto?,
@@ -164,6 +167,11 @@ class AiAssistantViewModel @Inject constructor(
 
     fun setActivePet(petUuid: String?) {
         if (activePetUuid.value != petUuid) {
+            activeRequestJob?.cancel()
+            activeRequestJob = null
+            isLoading.value = false
+            attachedFiles.value.forEach { runCatching { it.file.delete() } }
+            attachedFiles.value = emptyList()
             activePetUuid.value = petUuid
             // Prevent cross-pet safety hazard: never leave Pet A's OCR/anamnesis drafts under Pet B
             documentResult.value = null
@@ -278,17 +286,20 @@ class AiAssistantViewModel @Inject constructor(
             errorMessage.value = "Прикрепите хотя бы 1 фото или PDF"
             return
         }
-        viewModelScope.launch {
+        activeRequestJob?.cancel()
+        activeRequestJob = viewModelScope.launch {
             isLoading.value = true
             errorMessage.value = null
             isPremiumLocked.value = false
 
+            val requestPetUuid = pet.uuid
             val petContext = buildPetContext(pet)
             val petContextJson = ApiJson.instance.encodeToString(PetContextDto.serializer(), petContext)
             val uploadFiles = files.map { AiUploadFile(it.file, it.mimeType, it.displayName) }
 
             when (val res = apiClient.analyzeDocument(petContextJson, uploadFiles)) {
                 is ApiResult.Success -> {
+                    if (activePetUuid.value != requestPetUuid) return@launch
                     val dto = res.data
                     documentResult.value = dto
                     saveHistoryRecord(
@@ -300,6 +311,7 @@ class AiAssistantViewModel @Inject constructor(
                     )
                 }
                 is ApiResult.Error -> {
+                    if (activePetUuid.value != requestPetUuid) return@launch
                     if (res.isPremiumRequired) {
                         isPremiumLocked.value = true
                     }
@@ -312,16 +324,19 @@ class AiAssistantViewModel @Inject constructor(
 
     fun generateAnamnesis(pet: Pet, ownerQuestion: String?) {
         if (isLoading.value) return
-        viewModelScope.launch {
+        activeRequestJob?.cancel()
+        activeRequestJob = viewModelScope.launch {
             isLoading.value = true
             errorMessage.value = null
             isPremiumLocked.value = false
 
+            val requestPetUuid = pet.uuid
             val days = anamnesisPeriodDays.value
             val request = buildAnamnesisRequest(pet, days, ownerQuestion?.trim()?.takeIf { it.isNotEmpty() })
 
             when (val res = apiClient.generateAnamnesis(request)) {
                 is ApiResult.Success -> {
+                    if (activePetUuid.value != requestPetUuid) return@launch
                     val dto = res.data
                     anamnesisResult.value = dto
                     saveHistoryRecord(
@@ -333,6 +348,7 @@ class AiAssistantViewModel @Inject constructor(
                     )
                 }
                 is ApiResult.Error -> {
+                    if (activePetUuid.value != requestPetUuid) return@launch
                     if (res.isPremiumRequired) {
                         isPremiumLocked.value = true
                     }
@@ -351,6 +367,12 @@ class AiAssistantViewModel @Inject constructor(
         onDone: (count: Int) -> Unit
     ) {
         if (selectedDrafts.isEmpty() || isApplyingMedications.value) return
+        val signature = "${pet.uuid}|${diagnosisTitle.orEmpty()}|${summary.take(120)}|" +
+            selectedDrafts.joinToString(",") { "${it.medicationName}:${it.dosageDisplay}:${it.durationDays}" }
+        if (signature in appliedDocumentSignatures.value) {
+            errorMessage.value = "Эти назначения уже добавлены в расписание"
+            return
+        }
         isApplyingMedications.value = true
         viewModelScope.launch {
             try {
@@ -424,6 +446,7 @@ class AiAssistantViewModel @Inject constructor(
                     )
                 }
                 rescheduler.rescheduleAll()
+                appliedDocumentSignatures.value = appliedDocumentSignatures.value + signature
                 onDone(selectedDrafts.size)
             } finally {
                 isApplyingMedications.value = false
@@ -512,21 +535,25 @@ class AiAssistantViewModel @Inject constructor(
         val weights = vitalsRepository.observeWeightsForPet(pet.uuid).first()
             .filter { it.recordedAt >= cutoff }
             .sortedBy { it.recordedAt }
+        val targetWeightNote = pet.effectiveWeightRangeGrams?.let { range ->
+            " · целевой диапазон: ${"%.0f".format(Locale.US, range.start)}–${"%.0f".format(Locale.US, range.endInclusive)} г"
+        }.orEmpty()
         val weightSummary = if (weights.isNotEmpty()) {
             val first = weights.first().weightGrams
             val last = weights.last().weightGrams
             val pct = if (first > 0f) ((last - first) / first) * 100f else 0f
-            "Замеров: ${weights.size}, от ${"%.0f".format(Locale.US, first)} г до ${"%.0f".format(Locale.US, last)} г (${"%+.1f".format(Locale.US, pct)}%)"
+            "Замеров: ${weights.size}, от ${"%.0f".format(Locale.US, first)} г до ${"%.0f".format(Locale.US, last)} г (${"%+.1f".format(Locale.US, pct)}%)$targetWeightNote"
         } else {
-            pet.latestWeightGrams?.let { "Последний вес: ${"%.0f".format(Locale.US, it)} г" }
+            pet.latestWeightGrams?.let { "Последний вес: ${"%.0f".format(Locale.US, it)} г$targetWeightNote" }
         }
 
         val temps = vitalsRepository.observeTemperaturesForPet(pet.uuid).first()
             .filter { it.recordedAt >= cutoff }
+        val tempRange = pet.effectiveTempRange
         val tempSummary = if (temps.isNotEmpty()) {
             val minT = temps.minOf { it.tempCelsius }
             val maxT = temps.maxOf { it.tempCelsius }
-            "${"%.1f".format(Locale.US, minT)}–${"%.1f".format(Locale.US, maxT)} °C (норма ${"%.1f".format(Locale.US, preset.tempNormalMin)}–${"%.1f".format(Locale.US, preset.tempNormalMax)} °C)"
+            "${"%.1f".format(Locale.US, minT)}–${"%.1f".format(Locale.US, maxT)} °C (норма ${"%.1f".format(Locale.US, tempRange.start)}–${"%.1f".format(Locale.US, tempRange.endInclusive)} °C)"
         } else null
 
         val breathings = vitalsRepository.observeBreathingsForPet(pet.uuid).first()

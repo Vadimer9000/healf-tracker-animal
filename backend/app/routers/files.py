@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import uuid
@@ -16,13 +17,15 @@ from app.config import (
     Settings,
     get_settings,
 )
-from app.db import get_db
+from app.db import db_transaction, get_db
 from app.errors import AppError
 from app.premium import AccessContext, require_premium
 from app.schemas import FileUploadResponse
+from app.security import SlidingRateLimiter
 from app.time_utils import now_ms
 
 router = APIRouter(prefix="/v1/files", tags=["files"])
+_upload_limiter = SlidingRateLimiter()
 
 
 def normalize_provider_mime(mime_type: str) -> str:
@@ -136,6 +139,12 @@ async def upload_file(
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> FileUploadResponse:
+    _upload_limiter.check(
+        f"upload:{ctx.user['id']}",
+        settings.file_upload_rate_limit_per_minute,
+        error_code="UPLOAD_RATE_LIMITED",
+        message="Слишком много загрузок файлов. Попробуйте немного позже.",
+    )
     data, mime_type, original_name = await read_and_validate_upload(
         file, settings.max_upload_bytes
     )
@@ -164,38 +173,60 @@ async def upload_file(
             createdAt=int(existing["created_at"]),
         )
 
+    async with db.execute(
+        "SELECT COALESCE(SUM(size_bytes), 0) AS hh_bytes FROM stored_files WHERE household_id = ?",
+        (household_id,),
+    ) as cur:
+        hh_bytes = int((await cur.fetchone())["hh_bytes"])
+    if hh_bytes + len(data) > settings.max_household_storage_bytes:
+        raise AppError(
+            status.HTTP_507_INSUFFICIENT_STORAGE,
+            "HOUSEHOLD_STORAGE_FULL",
+            f"Достигнут лимит хранилища семьи ({settings.max_household_storage_mb} МБ)",
+        )
+
+    async with db.execute(
+        "SELECT COALESCE(SUM(size_bytes), 0) AS total_bytes FROM stored_files"
+    ) as cur:
+        total_bytes = int((await cur.fetchone())["total_bytes"])
+    if total_bytes + len(data) > settings.max_total_storage_bytes:
+        raise AppError(
+            status.HTTP_507_INSUFFICIENT_STORAGE,
+            "SERVER_STORAGE_FULL",
+            "На сервере недостаточно места для сохранения файла",
+        )
+
     file_id = str(uuid.uuid4())
     ext = ALLOWED_MIME_EXTENSIONS[mime_type]
     rel_path = f"{household_id}/{file_id}{ext}"
     abs_path = _resolve_safe_path(settings.uploads_path, rel_path)
-    abs_path.parent.mkdir(parents=True, exist_ok=True)
-    abs_path.write_bytes(data)
+    await asyncio.to_thread(lambda: (abs_path.parent.mkdir(parents=True, exist_ok=True), abs_path.write_bytes(data)))
 
     ts = now_ms()
     try:
-        await db.execute(
-            """
-            INSERT INTO stored_files (
-                file_id, household_id, sha256, mime_type, size_bytes,
-                original_name, storage_rel_path, uploaded_by_user_id, created_at
+        async with db_transaction(db):
+            await db.execute(
+                """
+                INSERT INTO stored_files (
+                    file_id, household_id, sha256, mime_type, size_bytes,
+                    original_name, storage_rel_path, uploaded_by_user_id, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    file_id,
+                    household_id,
+                    sha256_hex,
+                    mime_type,
+                    len(data),
+                    original_name,
+                    rel_path,
+                    ctx.user["id"],
+                    ts,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                file_id,
-                household_id,
-                sha256_hex,
-                mime_type,
-                len(data),
-                original_name,
-                rel_path,
-                ctx.user["id"],
-                ts,
-            ),
-        )
-        await db.commit()
     except Exception:
-        abs_path.unlink(missing_ok=True)
+        await asyncio.to_thread(lambda: abs_path.unlink(missing_ok=True))
         raise
 
     return FileUploadResponse(
@@ -252,5 +283,6 @@ async def download_file(
         headers={
             "ETag": etag,
             "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
         },
     )

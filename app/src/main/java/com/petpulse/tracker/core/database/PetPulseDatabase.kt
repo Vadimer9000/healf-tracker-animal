@@ -29,7 +29,7 @@ import androidx.room.TypeConverters
         CustomMetricEntity::class,
         CustomMetricRecordEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(PetConverters::class)

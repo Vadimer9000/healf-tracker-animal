@@ -455,7 +455,7 @@ fun TodayScreen(
                                 if (weightDropAlertCount > 0) {
                                     SummaryAlertBadge(
                                         icon = Icons.Rounded.MonitorWeight,
-                                        text = "Падение веса: $weightDropAlertCount",
+                                        text = "Отклонение веса: $weightDropAlertCount",
                                         bg = colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f),
                                         fg = colors.terracotta
                                     )

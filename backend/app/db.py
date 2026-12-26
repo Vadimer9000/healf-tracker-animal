@@ -1,8 +1,42 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from weakref import WeakKeyDictionary
+
 import aiosqlite
 from fastapi import Request
+
+_DB_LOCKS: WeakKeyDictionary[aiosqlite.Connection, asyncio.Lock] = WeakKeyDictionary()
+
+
+def get_db_lock(conn: aiosqlite.Connection) -> asyncio.Lock:
+    lock = _DB_LOCKS.get(conn)
+    if lock is None:
+        lock = asyncio.Lock()
+        _DB_LOCKS[conn] = lock
+    return lock
+
+
+@asynccontextmanager
+async def db_transaction(conn: aiosqlite.Connection) -> AsyncIterator[aiosqlite.Connection]:
+    """Serialize all writes/transactions across HTTP handlers and background AI tasks
+    sharing a single aiosqlite.Connection in autocommit (isolation_level=None) mode.
+    """
+    lock = get_db_lock(conn)
+    async with lock:
+        await conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            await conn.execute("COMMIT")
+        except BaseException:
+            try:
+                await conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS households (
@@ -23,6 +57,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_premium INTEGER NOT NULL DEFAULT 0 CHECK (is_premium IN (0, 1)),
     premium_until INTEGER,
     ai_quota_limit INTEGER NOT NULL DEFAULT 50,
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     FOREIGN KEY (household_id) REFERENCES households(id)
@@ -171,6 +206,8 @@ async def init_schema(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE users ADD COLUMN avatar_file_id TEXT")
     if "birth_date" not in user_cols:
         await conn.execute("ALTER TABLE users ADD COLUMN birth_date TEXT")
+    if "token_version" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
     await conn.commit()
 
 

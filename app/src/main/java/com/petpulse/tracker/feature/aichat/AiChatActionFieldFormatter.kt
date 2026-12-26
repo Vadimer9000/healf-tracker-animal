@@ -90,6 +90,11 @@ object AiChatActionFieldFormatter {
         "allergies" -> "Аллергии"
         "chronicConditions" -> "Хронические болезни"
         "vetNotes" -> "Заметки врача"
+        "targetWeightMinGrams" -> "Целевой вес (мин, г)"
+        "targetWeightMaxGrams" -> "Целевой вес (макс, г)"
+        "customTempMin" -> "Норма темп. (мин, °C)"
+        "customTempMax" -> "Норма темп. (макс, °C)"
+        "customWeightDropPercent" -> "Порог снижения веса (%)"
         "weightGrams" -> "Вес"
         "tempCelsius" -> "Температура"
         "measurementSite" -> "Место измерения"
@@ -177,12 +182,7 @@ object AiChatActionFieldFormatter {
             "autoDeductEnabled",
             "autoDeductBufferMinutes",
             "lowStockAlertDays",
-            "isBirthDateApproximate",
-            "customTempMin",
-            "customTempMax",
-            "customWeightDropPercent",
-            "targetWeightMinGrams",
-            "targetWeightMaxGrams"
+            "isBirthDateApproximate"
         )
         val orderedKeys = priorityOrder(entityType).filter { it in data.keys } +
             data.keys.filterNot { it in priorityOrder(entityType) || it in hiddenKeys }
@@ -222,7 +222,11 @@ object AiChatActionFieldFormatter {
         "taskActionLogs" -> listOf("sourceType", "status", "actedAt", "skipReason", "actualAmountGrams", "note")
         "vetClinics" -> listOf("name", "city", "address", "phone", "workingHours", "is24Hours")
         "vetDoctors" -> listOf("fullName", "specialization", "phone", "note")
-        "pets" -> listOf("name", "species", "breed", "sex", "allergies", "chronicConditions")
+        "pets" -> listOf(
+            "name", "species", "breed", "sex", "allergies", "chronicConditions",
+            "targetWeightMinGrams", "targetWeightMaxGrams",
+            "customTempMin", "customTempMax", "customWeightDropPercent"
+        )
         else -> emptyList()
     }
 
@@ -244,7 +248,7 @@ object AiChatActionFieldFormatter {
         val raw = prim.contentOrNull?.takeIf { it.isNotBlank() && it != "null" } ?: return null
 
         return when (key) {
-            "weightGrams", "weightGramsAtVisit" -> {
+            "weightGrams", "weightGramsAtVisit", "targetWeightMinGrams", "targetWeightMaxGrams" -> {
                 val g = prim.doubleOrNull ?: raw.replace(',', '.').toDoubleOrNull() ?: return raw
                 if (g >= 1000.0) {
                     val kg = g / 1000.0
@@ -254,7 +258,8 @@ object AiChatActionFieldFormatter {
                     "${formatCompactNumber(g)} г"
                 }
             }
-            "tempCelsius", "tempCelsiusAtVisit" -> "${raw.replace(',', '.')} °C"
+            "tempCelsius", "tempCelsiusAtVisit", "customTempMin", "customTempMax" -> "${raw.replace(',', '.')} °C"
+            "customWeightDropPercent" -> "${raw.replace(',', '.')}%"
             "breathsPerMinute" -> "$raw/мин"
             "durationSeconds" -> "$raw сек"
             "costAmount" -> "$raw ₽"
@@ -457,7 +462,30 @@ object AiChatActionFieldFormatter {
                 ActionEditableField("breed", "Порода", EditableFieldKind.TEXT, str("breed")),
                 ActionEditableField("allergies", "Аллергии", EditableFieldKind.MULTILINE, str("allergies")),
                 ActionEditableField("chronicConditions", "Хронические болезни", EditableFieldKind.MULTILINE, str("chronicConditions")),
-                ActionEditableField("vetNotes", "Заметки", EditableFieldKind.MULTILINE, str("vetNotes"))
+                ActionEditableField("vetNotes", "Заметки", EditableFieldKind.MULTILINE, str("vetNotes")),
+                ActionEditableField("targetWeightMinGrams", "Целевой вес (мин, г)", EditableFieldKind.DECIMAL, str("targetWeightMinGrams")),
+                ActionEditableField("targetWeightMaxGrams", "Целевой вес (макс, г)", EditableFieldKind.DECIMAL, str("targetWeightMaxGrams")),
+                ActionEditableField("customTempMin", "Норма темп. (мин, °C)", EditableFieldKind.DECIMAL, str("customTempMin")),
+                ActionEditableField("customTempMax", "Норма темп. (макс, °C)", EditableFieldKind.DECIMAL, str("customTempMax")),
+                ActionEditableField("customWeightDropPercent", "Порог снижения веса (%)", EditableFieldKind.DECIMAL, str("customWeightDropPercent"))
+            )
+            "foodTransitions" -> listOf(
+                ActionEditableField("fromFoodName", "С корма", EditableFieldKind.TEXT, str("fromFoodName")),
+                ActionEditableField("toFoodName", "На корм", EditableFieldKind.TEXT, str("toFoodName")),
+                ActionEditableField("durationDays", "Длительность (дней)", EditableFieldKind.INTEGER, str("durationDays")),
+                ActionEditableField("dailyTotalGrams", "Норма (г/день)", EditableFieldKind.DECIMAL, str("dailyTotalGrams"))
+            )
+            "taskActionLogs" -> listOf(
+                ActionEditableField(
+                    "status",
+                    "Статус",
+                    EditableFieldKind.ENUM_CHIPS,
+                    str("status").ifBlank { "COMPLETED" },
+                    options = listOf("COMPLETED" to "Выполнено", "SKIPPED" to "Пропущено", "SNOOZED" to "Отложено")
+                ),
+                ActionEditableField("skipReason", "Причина пропуска", EditableFieldKind.TEXT, str("skipReason")),
+                ActionEditableField("actualAmountGrams", "Фактически (г)", EditableFieldKind.DECIMAL, str("actualAmountGrams")),
+                ActionEditableField("note", "Заметка", EditableFieldKind.MULTILINE, str("note"))
             )
             "vetClinics" -> listOf(
                 ActionEditableField("name", "Название клиники", EditableFieldKind.TEXT, str("name")),

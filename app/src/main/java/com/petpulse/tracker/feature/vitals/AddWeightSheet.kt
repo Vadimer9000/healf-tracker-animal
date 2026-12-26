@@ -131,7 +131,9 @@ fun AddWeightSheet(
         val typedChanged = isEditingWeightText && draftWeightText.trim().isNotEmpty() &&
             draftWeightText.trim().replace(',', '.') != initialFormatted.replace(',', '.')
         weightChanged || typedChanged || note != editingRecord?.note.orEmpty() ||
-            (editingRecord == null && !isNow)
+            (editingRecord == null && !isNow) ||
+            (editingRecord != null && !isNow &&
+                localDateTimeToEpochMillis(LocalDateTime.of(selectedDate, selectedTime)) != editingRecord.recordedAt)
     }
 
     val performSave: () -> Unit = {
@@ -223,7 +225,7 @@ fun AddWeightSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Новый замер веса",
+                            text = if (editingRecord != null) "Редактирование веса" else "Новый замер веса",
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.textPrimary
                         )

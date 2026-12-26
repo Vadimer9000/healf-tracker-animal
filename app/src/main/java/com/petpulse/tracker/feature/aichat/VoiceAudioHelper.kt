@@ -26,38 +26,49 @@ data class VoicePlaybackState(
 )
 
 class VoiceRecorderHelper(private val context: Context) {
+    private val lock = Any()
     private var recorder: MediaRecorder? = null
     private var currentFile: File? = null
     private var startedAtMs: Long = 0L
 
-    fun start(outputFile: File): Result<Unit> = runCatching {
-        stopAndDelete()
-        outputFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-        val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
+    @Volatile
+    var onMaxSizeReached: (() -> Unit)? = null
+
+    fun start(outputFile: File): Result<Unit> = synchronized(lock) {
+        runCatching {
+            stopAndDeleteLocked()
+            outputFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(64_000)
+            r.setAudioSamplingRate(44_100)
+            r.setAudioChannels(1)
+            r.setMaxFileSize(MAX_AUDIO_BYTES)
+            r.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {
+                    onMaxSizeReached?.invoke()
+                }
+            }
+            r.setOutputFile(outputFile.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            currentFile = outputFile
+            startedAtMs = SystemClock.elapsedRealtime()
         }
-        r.setAudioSource(MediaRecorder.AudioSource.MIC)
-        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        r.setAudioEncodingBitRate(64_000)
-        r.setAudioSamplingRate(44_100)
-        r.setAudioChannels(1)
-        r.setMaxFileSize(MAX_AUDIO_BYTES)
-        r.setOutputFile(outputFile.absolutePath)
-        r.prepare()
-        r.start()
-        recorder = r
-        currentFile = outputFile
-        startedAtMs = SystemClock.elapsedRealtime()
     }
 
-    fun stopAndGetFile(): Pair<File, Long>? {
+    fun stopAndGetFile(): Pair<File, Long>? = synchronized(lock) {
         val file = currentFile
         val elapsed = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(0L)
-        return try {
+        try {
             recorder?.stop()
             recorder?.release()
             recorder = null
@@ -77,7 +88,11 @@ class VoiceRecorderHelper(private val context: Context) {
         }
     }
 
-    fun stopAndDelete() {
+    fun stopAndDelete() = synchronized(lock) {
+        stopAndDeleteLocked()
+    }
+
+    private fun stopAndDeleteLocked() {
         val file = currentFile
         try {
             recorder?.stop()
@@ -90,13 +105,13 @@ class VoiceRecorderHelper(private val context: Context) {
         runCatching { file?.delete() }
     }
 
-    fun isRecording(): Boolean = recorder != null
+    fun isRecording(): Boolean = synchronized(lock) { recorder != null }
 
-    fun getNormalizedAmplitude(): Float {
+    fun getNormalizedAmplitude(): Float = synchronized(lock) {
         val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
         // Map raw 0..32767 PCM amplitude to visually expressive 0..1 curve
         val linear = (amp.toFloat() / 16_000f).coerceIn(0f, 1f)
-        return kotlin.math.sqrt(linear.toDouble()).toFloat().coerceIn(0f, 1f)
+        kotlin.math.sqrt(linear.toDouble()).toFloat().coerceIn(0f, 1f)
     }
 
     companion object {
@@ -117,6 +132,7 @@ class VoicePlayerHelper @Inject constructor(
     private val handler by lazy { Handler(playerThread.looper) }
     private val lock = Any()
     private var mediaPlayer: MediaPlayer? = null
+    @Volatile
     private var isPrepared = false
     private var activeGeneration = 0L
     private var focusRequest: AudioFocusRequest? = null
@@ -130,8 +146,8 @@ class VoicePlayerHelper @Inject constructor(
 
     fun toggle(path: String) {
         val current = _state.value
-        val existingMp = synchronized(lock) { mediaPlayer }
-        if (current.activePath == path && existingMp != null && isPrepared) {
+        val canToggleExisting = synchronized(lock) { mediaPlayer != null && isPrepared }
+        if (current.activePath == path && canToggleExisting) {
             handler.post {
                 synchronized(lock) {
                     val mp = mediaPlayer ?: return@post
@@ -244,6 +260,7 @@ class VoicePlayerHelper @Inject constructor(
                 runCatching {
                     if (mp.isPlaying) {
                         mp.pause()
+                        abandonFocusLocked()
                         _state.value = _state.value.copy(
                             isPlaying = false,
                             positionMs = mp.currentPosition.coerceAtLeast(0)

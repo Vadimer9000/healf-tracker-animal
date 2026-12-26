@@ -449,7 +449,7 @@ class PetPulseApiClient @Inject constructor(
             }
 
             val firstAttempt = executeDownload(baseUrl, fileId, destFile, session.accessToken)
-            if (firstAttempt is ApiResult.Error && firstAttempt.httpCode == 401) {
+            if (firstAttempt is ApiResult.Error && firstAttempt.httpCode == 401 && !firstAttempt.isTokenRevoked) {
                 return@withContext when (val refreshed = refreshAccessTokenLocked(session.accessToken)) {
                     is ApiResult.Success -> {
                         val retryAttempt = executeDownload(baseUrl, fileId, destFile, refreshed.data)

@@ -115,7 +115,18 @@ fun BreathingCounterSheet(
         }
     }
 
-    val elapsedSeconds = (elapsedMillis / 1000L).toInt()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.DisposableEffect(visible, isRunning) {
+        val window = (context as? android.app.Activity)?.window
+        if (visible && isRunning) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    val elapsedSeconds = (elapsedMillis / 1000.0).let { kotlin.math.round(it).toInt() }
     val remainingSeconds = ceil(((targetDurationSec * 1000L - elapsedMillis).coerceAtLeast(0L)) / 1000.0).toInt()
     val progress = (elapsedMillis.toFloat() / (targetDurationSec * 1000f)).coerceIn(0f, 1f)
     val liveBpm = if (elapsedMillis >= 2000L && tapCount > 0) {

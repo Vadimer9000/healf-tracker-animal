@@ -92,9 +92,13 @@ class PetPhotoStorage @Inject constructor(
         )
     }
 
-    suspend fun saveAiChatPdf(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
+    suspend fun saveAiChatPdf(
+        sourceUri: Uri,
+        fileUuid: String = UUID.randomUUID().toString(),
+        maxBytes: Long = MAX_DOCUMENT_BYTES
+    ): String? =
         withContext(Dispatchers.IO) {
-            copyUriToFile(sourceUri, File(aiChatAttachmentsDir, "$fileUuid.pdf"))
+            copyUriToFile(sourceUri, File(aiChatAttachmentsDir, "$fileUuid.pdf"), maxBytes)
         }
 
     fun newAiChatAudioFile(fileUuid: String = UUID.randomUUID().toString()): File =
@@ -136,21 +140,39 @@ class PetPhotoStorage @Inject constructor(
         )
     }
 
-    suspend fun saveVisitPdf(sourceUri: Uri, fileUuid: String = UUID.randomUUID().toString()): String? =
+    suspend fun saveVisitPdf(
+        sourceUri: Uri,
+        fileUuid: String = UUID.randomUUID().toString(),
+        maxBytes: Long = MAX_DOCUMENT_BYTES
+    ): String? =
         withContext(Dispatchers.IO) {
-            copyUriToFile(sourceUri, File(visitAttachmentsDir, "$fileUuid.pdf"))
+            copyUriToFile(sourceUri, File(visitAttachmentsDir, "$fileUuid.pdf"), maxBytes)
         }
 
-    private fun copyUriToFile(sourceUri: Uri, targetFile: File): String? =
+    private fun copyUriToFile(sourceUri: Uri, targetFile: File, maxBytes: Long = MAX_DOCUMENT_BYTES): String? =
         runCatching {
             val input = context.contentResolver.openInputStream(sourceUri) ?: return@runCatching null
+            var totalRead = 0L
+            var exceeded = false
             input.use { src ->
                 FileOutputStream(targetFile).use { dst ->
-                    src.copyTo(dst)
-                    dst.flush()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val read = src.read(buffer)
+                        if (read < 0) break
+                        totalRead += read
+                        if (totalRead > maxBytes) {
+                            exceeded = true
+                            break
+                        }
+                        dst.write(buffer, 0, read)
+                    }
+                    if (!exceeded) {
+                        dst.flush()
+                    }
                 }
             }
-            if (targetFile.length() <= 0L) {
+            if (exceeded || targetFile.length() <= 0L) {
                 targetFile.delete()
                 null
             } else {
@@ -362,5 +384,6 @@ class PetPhotoStorage @Inject constructor(
         private const val AI_SCAN_MAX_DIMENSION_PX = 2560
         private const val JPEG_QUALITY = 85
         private const val AI_SCAN_JPEG_QUALITY = 92
+        const val MAX_DOCUMENT_BYTES = 10L * 1024L * 1024L
     }
 }

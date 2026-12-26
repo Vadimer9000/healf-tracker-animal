@@ -106,20 +106,37 @@ class SyncEngine @Inject constructor(
                 sentUpdatedAtByKey[item.entityType to item.uuid] = item.updatedAt
             }
 
-            // 2. Push in chunks (max 500 per request; backend allows up to 2000)
+            // 2. Push in chunks and paginate pulls via hasMore + composite cursor so >500 records never drop
             var currentCursor = session.lastSyncServerTs
+            var afterEntityType: String? = null
+            var afterUuid: String? = null
             val allAcceptedUuids = HashSet<String>()
+            val allAcceptedKeys = HashSet<String>()
             val allIncoming = ArrayList<SyncChangeItemDto>()
             val chunks = if (outgoing.isEmpty()) listOf(emptyList()) else outgoing.chunked(SYNC_CHUNK_SIZE)
             var latestServerTime = currentCursor
+            var needExtraPull = false
 
             for (chunk in chunks) {
-                when (val result = apiClient.sync(SyncRequestDto(sinceServerTs = currentCursor, changes = chunk))) {
+                when (
+                    val result = apiClient.sync(
+                        SyncRequestDto(
+                            sinceServerTs = currentCursor,
+                            afterEntityType = afterEntityType,
+                            afterUuid = afterUuid,
+                            changes = chunk
+                        )
+                    )
+                ) {
                     is ApiResult.Success -> {
                         val response = result.data
                         latestServerTime = maxOf(latestServerTime, response.serverTime)
                         currentCursor = response.serverTime
+                        afterEntityType = response.lastEntityType
+                        afterUuid = response.lastUuid
+                        needExtraPull = response.hasMore
                         allAcceptedUuids.addAll(response.acceptedUuids)
+                        allAcceptedKeys.addAll(response.acceptedKeys)
                         allIncoming.addAll(response.changes)
                     }
 
@@ -136,10 +153,49 @@ class SyncEngine @Inject constructor(
                 }
             }
 
+            var pageCount = 0
+            while (needExtraPull && pageCount < MAX_PULL_PAGES) {
+                pageCount++
+                when (
+                    val result = apiClient.sync(
+                        SyncRequestDto(
+                            sinceServerTs = currentCursor,
+                            afterEntityType = afterEntityType,
+                            afterUuid = afterUuid,
+                            changes = emptyList()
+                        )
+                    )
+                ) {
+                    is ApiResult.Success -> {
+                        val response = result.data
+                        latestServerTime = maxOf(latestServerTime, response.serverTime)
+                        val progressed = response.serverTime > currentCursor ||
+                            response.lastEntityType != afterEntityType ||
+                            response.lastUuid != afterUuid
+                        currentCursor = response.serverTime
+                        afterEntityType = response.lastEntityType
+                        afterUuid = response.lastUuid
+                        allIncoming.addAll(response.changes)
+                        needExtraPull = response.hasMore && progressed
+                    }
+
+                    is ApiResult.Error -> {
+                        if (result.isPremiumRequired) {
+                            sessionStore.setPremiumDenied()
+                            return@withContext SyncOutcome.PremiumRequired(result.message)
+                        }
+                        return@withContext SyncOutcome.Error(
+                            message = result.message,
+                            isTokenRevoked = result.isTokenRevoked
+                        )
+                    }
+                }
+            }
+
             // 3. Mark accepted outgoing rows as SYNCED (only if not edited locally while request was in-flight)
-            if (allAcceptedUuids.isNotEmpty()) {
+            if (allAcceptedUuids.isNotEmpty() || allAcceptedKeys.isNotEmpty()) {
                 database.withTransaction {
-                    markAcceptedSynced(pendingUuidsByType, allAcceptedUuids, sentUpdatedAtByKey)
+                    markAcceptedSynced(pendingUuidsByType, allAcceptedUuids, allAcceptedKeys, sentUpdatedAtByKey)
                 }
             }
 
@@ -151,6 +207,7 @@ class SyncEngine @Inject constructor(
 
             // 5. Download missing remote files referenced only by changes we will actually apply
             var failedDownloads = 0
+            var missingRemoteFiles = 0
             var failedApplies = 0
             val resolvedIncoming = ArrayList<SyncChangeItemDto>(eligibleIncoming.size)
             for (change in eligibleIncoming) {
@@ -159,12 +216,16 @@ class SyncEngine @Inject constructor(
                     entityType = change.entityType,
                     payload = change.payload
                 ) { rawValue ->
-                    val resolved = resolveIncomingFileRef(change.entityType, rawValue)
-                    if (resolved == null) {
-                        changeDownloadFailed = true
-                        rawValue
-                    } else {
-                        resolved
+                    when (val res = resolveIncomingFileRef(change.entityType, rawValue)) {
+                        is FileResolveResult.Resolved -> res.value
+                        FileResolveResult.MissingOnServer -> {
+                            missingRemoteFiles++
+                            ""
+                        }
+                        FileResolveResult.TransientFailure -> {
+                            changeDownloadFailed = true
+                            rawValue
+                        }
                     }
                 }
                 if (changeDownloadFailed) {
@@ -218,12 +279,13 @@ class SyncEngine @Inject constructor(
 
             // 9. Advance cursor only when every incoming change downloaded & applied cleanly
             val finalServerTs = if (latestServerTime > 0L) latestServerTime else System.currentTimeMillis()
-            if (failedDownloads == 0 && failedApplies == 0) {
+            if (failedDownloads == 0 && failedApplies == 0 && !needExtraPull) {
                 sessionStore.updateSyncCursor(serverTs = finalServerTs, localSyncedAt = System.currentTimeMillis())
             }
 
             val warning = buildList {
                 if (skippedUploads > 0) add("Не удалось загрузить файлов: $skippedUploads")
+                if (missingRemoteFiles > 0) add("Файлов не найдено на сервере: $missingRemoteFiles")
                 if (failedDownloads > 0) add("Не удалось скачать файлов: $failedDownloads")
                 if (failedApplies > 0) add("Пропущено записей с ошибкой: $failedApplies")
             }.takeIf { it.isNotEmpty() }?.joinToString(" · ")
@@ -387,11 +449,17 @@ class SyncEngine @Inject constructor(
         digest.digest().joinToString("") { "%02x".format(it) }
     }.getOrDefault("")
 
-    private suspend fun resolveIncomingFileRef(entityType: String, value: String): String? {
-        val fileId = SyncPayloadHelper.extractRemoteFileId(value) ?: return value
+    private sealed interface FileResolveResult {
+        data class Resolved(val value: String) : FileResolveResult
+        data object MissingOnServer : FileResolveResult
+        data object TransientFailure : FileResolveResult
+    }
+
+    private suspend fun resolveIncomingFileRef(entityType: String, value: String): FileResolveResult {
+        val fileId = SyncPayloadHelper.extractRemoteFileId(value) ?: return FileResolveResult.Resolved(value)
         val cached = syncAndAiDao.getFileMappingByRemoteId(fileId)
         if (cached != null && File(cached.localPath).exists() && File(cached.localPath).length() > 0L) {
-            return cached.localPath
+            return FileResolveResult.Resolved(cached.localPath)
         }
 
         val folderName = SyncPayloadHelper.folderNameFor(entityType)
@@ -421,10 +489,16 @@ class SyncEngine @Inject constructor(
                         syncedAt = System.currentTimeMillis()
                     )
                 )
-                finalFile.absolutePath
+                FileResolveResult.Resolved(finalFile.absolutePath)
             }
-            // Return null so we never persist raw petpulse-file:// as SYNCED and skip advancing cursor
-            is ApiResult.Error -> null
+            is ApiResult.Error -> {
+                // Treat permanent 404 (deleted/missing on server) without stalling delta cursor forever
+                if (downloaded.httpCode == 404) {
+                    FileResolveResult.MissingOnServer
+                } else {
+                    FileResolveResult.TransientFailure
+                }
+            }
         }
     }
 
@@ -480,11 +554,14 @@ class SyncEngine @Inject constructor(
     private suspend fun markAcceptedSynced(
         sentByType: Map<String, List<String>>,
         acceptedSet: Set<String>,
+        acceptedKeys: Set<String>,
         sentUpdatedAtByKey: Map<Pair<String, String>, Long>
     ) {
+        val useTypedKeys = acceptedKeys.isNotEmpty()
         sentByType.forEach { (entityType, uuids) ->
             val acceptedForType = uuids.filter { uuid ->
-                if (uuid !in acceptedSet) return@filter false
+                val isAccepted = if (useTypedKeys) "$entityType:$uuid" in acceptedKeys else uuid in acceptedSet
+                if (!isAccepted) return@filter false
                 val sentTs = sentUpdatedAtByKey[entityType to uuid] ?: return@filter false
                 val currentLocalTs = currentLocalUpdatedAt(entityType, uuid)
                 // Preserve PENDING_UPLOAD if the row was edited again while sync was in-flight
@@ -684,6 +761,7 @@ class SyncEngine @Inject constructor(
 
     companion object {
         private const val SYNC_CHUNK_SIZE = 500
+        private const val MAX_PULL_PAGES = 50
         private const val SQL_IN_CHUNK_SIZE = 500
         private val AUDIO_EXTENSIONS = setOf(".m4a", ".aac", ".ogg", ".webm", ".wav", ".mp3")
         private val CARE_ENTITY_TYPES = setOf(

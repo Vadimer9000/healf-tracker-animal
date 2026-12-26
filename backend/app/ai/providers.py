@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import re
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -39,8 +40,9 @@ T = TypeVar("T", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
 
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
-_TRANSIENT_HTTP_STATUSES = frozenset({429, 503})
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$", re.IGNORECASE)
+_TRANSIENT_HTTP_STATUSES = frozenset({404, 429, 500, 502, 503, 504})
+_SAFETY_FINISH_REASONS = frozenset({"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"})
 _REPAIRABLE_ERROR_CODES = frozenset({"AI_INVALID_RESPONSE", "AI_SCHEMA_MISMATCH"})
 
 # Task-specific temperatures: lower for OCR & structured actions to cut hallucinations
@@ -273,9 +275,10 @@ class _BaseHttpAIProvider(AIProvider):
     def is_configured(self) -> bool:
         return bool(self._settings.ai_api_key.strip())
 
-    def _make_client(self) -> httpx.AsyncClient:
+    def _make_client(self, timeout_seconds: float | None = None) -> httpx.AsyncClient:
         proxy = self._settings.ai_proxy_url.strip() or None
-        timeout = httpx.Timeout(float(self._settings.ai_timeout_seconds))
+        effective_timeout = float(timeout_seconds if timeout_seconds is not None else self._settings.ai_timeout_seconds)
+        timeout = httpx.Timeout(max(3.0, effective_timeout))
         kwargs: dict[str, Any] = {"timeout": timeout}
         if proxy:
             kwargs["proxy"] = proxy
@@ -312,6 +315,7 @@ class GeminiProvider(_BaseHttpAIProvider):
         *,
         temperature: float = 0.2,
         high_media_resolution: bool = False,
+        deadline_mono: float | None = None,
     ) -> str:
         self._ensure_configured()
         generation_config: dict[str, Any] = {
@@ -331,18 +335,28 @@ class GeminiProvider(_BaseHttpAIProvider):
             "x-goog-api-key": self._settings.ai_api_key.strip(),
         }
         models = self._candidate_models()
-        last_transient_status: int | None = None
-        last_was_timeout = False
         resp: httpx.Response | None = None
 
-        async with self._make_client() as client:
-            for idx, model in enumerate(models):
-                has_next = idx < len(models) - 1
-                model_gen_config = dict(generation_config)
-                model_body = {
-                    **body,
-                    "generationConfig": model_gen_config,
-                }
+        for idx, model in enumerate(models):
+            if deadline_mono is not None:
+                remaining = deadline_mono - time.monotonic()
+                if remaining <= 2.0:
+                    raise AppError(
+                        status.HTTP_504_GATEWAY_TIMEOUT,
+                        "AI_TIMEOUT",
+                        "Превышен общий лимит времени ожидания ответа от ИИ-провайдера",
+                    )
+                per_call_timeout = min(float(self._settings.ai_timeout_seconds), remaining)
+            else:
+                per_call_timeout = float(self._settings.ai_timeout_seconds)
+
+            has_next = idx < len(models) - 1
+            model_gen_config = dict(generation_config)
+            model_body = {
+                **body,
+                "generationConfig": model_gen_config,
+            }
+            async with self._make_client(timeout_seconds=per_call_timeout) as client:
                 try:
                     resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
                     # Graceful retry without mediaResolution if an older/lite model rejects the field
@@ -354,8 +368,6 @@ class GeminiProvider(_BaseHttpAIProvider):
                         model_gen_config.pop("mediaResolution", None)
                         resp = await client.post(self._endpoint_url(model), json=model_body, headers=headers)
                 except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
-                    last_was_timeout = True
-                    last_transient_status = None
                     logger.warning(
                         "Gemini model %s timed out (%s); fallback=%s",
                         model,
@@ -382,50 +394,42 @@ class GeminiProvider(_BaseHttpAIProvider):
                         f"Ошибка сетевого запроса к Gemini: {exc.__class__.__name__}",
                     ) from exc
 
-                if resp.status_code in _TRANSIENT_HTTP_STATUSES:
-                    last_transient_status = resp.status_code
-                    last_was_timeout = False
-                    logger.warning(
-                        "Gemini model %s returned HTTP %s; fallback=%s",
-                        model,
-                        resp.status_code,
-                        has_next,
-                    )
-                    if has_next:
-                        continue
+            if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+                logger.warning(
+                    "Gemini model %s returned HTTP %s; fallback=%s",
+                    model,
+                    resp.status_code,
+                    has_next,
+                )
+                if has_next:
+                    continue
+                if resp.status_code in (429, 503):
                     raise AppError(
                         status.HTTP_503_SERVICE_UNAVAILABLE,
                         "AI_PROVIDER_OVERLOADED",
                         "ИИ-сервис временно перегружен. Попробуйте ещё раз через минуту.",
                     )
+                raise AppError(
+                    status.HTTP_502_BAD_GATEWAY,
+                    "AI_PROVIDER_ERROR",
+                    f"Gemini вернул ошибку HTTP {resp.status_code}",
+                )
 
-                if resp.status_code >= 400:
-                    logger.warning(
-                        "Gemini model %s returned HTTP %s: %s",
-                        model,
-                        resp.status_code,
-                        (resp.text or "")[:300],
-                    )
-                    raise AppError(
-                        status.HTTP_502_BAD_GATEWAY,
-                        "AI_PROVIDER_ERROR",
-                        f"Gemini вернул ошибку HTTP {resp.status_code}",
-                    )
-                break
+            if resp.status_code >= 400:
+                logger.warning(
+                    "Gemini model %s returned HTTP %s: %s",
+                    model,
+                    resp.status_code,
+                    (resp.text or "")[:300],
+                )
+                raise AppError(
+                    status.HTTP_502_BAD_GATEWAY,
+                    "AI_PROVIDER_ERROR",
+                    f"Gemini вернул ошибку HTTP {resp.status_code}",
+                )
+            break
 
         if resp is None:
-            if last_was_timeout:
-                raise AppError(
-                    status.HTTP_504_GATEWAY_TIMEOUT,
-                    "AI_TIMEOUT",
-                    "Превышено время ожидания ответа от ИИ-провайдера",
-                )
-            if last_transient_status is not None:
-                raise AppError(
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                    "AI_PROVIDER_OVERLOADED",
-                    "ИИ-сервис временно перегружен. Попробуйте ещё раз через минуту.",
-                )
             raise AppError(
                 status.HTTP_502_BAD_GATEWAY,
                 "AI_PROVIDER_ERROR",
@@ -434,8 +438,21 @@ class GeminiProvider(_BaseHttpAIProvider):
 
         payload = resp.json()
         try:
+            prompt_fb = payload.get("promptFeedback") or {}
+            if prompt_fb.get("blockReason"):
+                raise AppError(
+                    status.HTTP_400_BAD_REQUEST,
+                    "AI_SAFETY_BLOCKED",
+                    "Запрос отклонён фильтром безопасности ИИ-провайдера. Попробуйте переформулировать сообщение.",
+                )
             candidate = payload["candidates"][0]
             finish_reason = str(candidate.get("finishReason") or "")
+            if finish_reason in _SAFETY_FINISH_REASONS:
+                raise AppError(
+                    status.HTTP_400_BAD_REQUEST,
+                    "AI_SAFETY_BLOCKED",
+                    "Ответ заблокирован фильтром безопасности ИИ-провайдера. Переформулируйте запрос или уточните контекст.",
+                )
             if finish_reason == "MAX_TOKENS":
                 logger.warning("Gemini response truncated with finishReason=MAX_TOKENS")
             text_parts = candidate["content"]["parts"]
@@ -445,6 +462,8 @@ class GeminiProvider(_BaseHttpAIProvider):
                 for p in text_parts
                 if isinstance(p, dict) and not p.get("thought")
             )
+        except AppError:
+            raise
         except (KeyError, IndexError, TypeError) as exc:
             raise AppError(
                 status.HTTP_502_BAD_GATEWAY,
@@ -460,12 +479,14 @@ class GeminiProvider(_BaseHttpAIProvider):
         *,
         temperature: float,
         high_media_resolution: bool = False,
+        deadline_mono: float | None = None,
     ) -> T:
         raw = await self._generate_json(
             system_prompt,
             parts,
             temperature=temperature,
             high_media_resolution=high_media_resolution,
+            deadline_mono=deadline_mono,
         )
         try:
             return _parse_model(raw, model_cls)
@@ -478,6 +499,7 @@ class GeminiProvider(_BaseHttpAIProvider):
                 [{"text": _build_repair_prompt(raw, exc.message)}],
                 temperature=0.0,
                 high_media_resolution=False,
+                deadline_mono=deadline_mono,
             )
             return _parse_model(repaired_raw, model_cls)
 
@@ -542,6 +564,7 @@ class GeminiProvider(_BaseHttpAIProvider):
                     }
                 }
             )
+        deadline = time.monotonic() + float(self._settings.ai_total_budget_seconds)
         high_res = _has_visual_parts(payload.files)
         draft = await self._generate_and_parse(
             AI_CHAT_SYSTEM_PROMPT,
@@ -549,6 +572,7 @@ class GeminiProvider(_BaseHttpAIProvider):
             AiChatResult,
             temperature=TEMP_CHAT,
             high_media_resolution=high_res,
+            deadline_mono=deadline,
         )
         if not draft.proposedActions:
             return draft
@@ -571,6 +595,7 @@ class GeminiProvider(_BaseHttpAIProvider):
                 AiChatVerificationOutput,
                 temperature=TEMP_VERIFY,
                 high_media_resolution=high_res,
+                deadline_mono=deadline,
             )
             return _merge_verified_chat_result(draft, verified, sources)
         except Exception as exc:

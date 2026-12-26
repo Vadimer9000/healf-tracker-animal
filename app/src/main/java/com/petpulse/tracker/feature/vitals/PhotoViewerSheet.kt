@@ -141,7 +141,7 @@ fun PhotoViewerSheet(
             if (file != null && file.exists()) {
                 AsyncImage(
                     model = file,
-                    contentDescription = "Фото симптома",
+                    contentDescription = "Фото",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -164,6 +164,11 @@ fun PhotoViewerSheet(
                                 }
                             )
                         }
+                )
+            } else {
+                androidx.compose.material3.Text(
+                    text = "Файл недоступен или был удалён",
+                    color = colors.textSecondary
                 )
             }
 

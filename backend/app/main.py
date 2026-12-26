@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -12,16 +13,25 @@ from app.routers import admin, ai, auth, files, households, sync
 from app.schemas import HealthResponse
 from app.time_utils import now_ms
 
+_INSECURE_JWT_SECRETS = frozenset(
+    {
+        "dev-insecure-change-me-in-production",
+        "change-me-to-a-long-random-secret",
+        "secret",
+        "changeme",
+    }
+)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    if (
-        settings.environment == "production"
-        and settings.jwt_secret == "dev-insecure-change-me-in-production"
+    secret = settings.jwt_secret.strip()
+    if settings.environment == "production" and (
+        secret in _INSECURE_JWT_SECRETS or len(secret) < 32
     ):
         raise RuntimeError(
-            "JWT_SECRET must be set to a strong random value in production (refusing insecure default)."
+            "JWT_SECRET must be a strong random value (at least 32 characters) in production."
         )
     settings.uploads_path.mkdir(parents=True, exist_ok=True)
     db = await open_db(settings.db_path)
@@ -34,6 +44,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pending = list(getattr(app.state, "ai_job_tasks", ()))
         for task in pending:
             task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await db.close()
 
 

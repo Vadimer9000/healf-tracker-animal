@@ -4,6 +4,7 @@ import com.petpulse.tracker.core.database.AiChatRepository
 import com.petpulse.tracker.core.database.CareDao
 import com.petpulse.tracker.core.database.CareRepository
 import com.petpulse.tracker.core.database.ClinicRepository
+import com.petpulse.tracker.core.database.CustomMetricRepository
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetRepository
 import com.petpulse.tracker.core.database.ReminderRescheduler
@@ -87,6 +88,7 @@ class AiChatActionExecutor @Inject constructor(
     private val careRepository: CareRepository,
     private val careDao: CareDao,
     private val clinicRepository: ClinicRepository,
+    private val customMetricRepository: CustomMetricRepository,
     private val aiChatRepository: AiChatRepository,
     private val photoStorage: PetPhotoStorage,
     private val rescheduler: ReminderRescheduler
@@ -141,6 +143,14 @@ class AiChatActionExecutor @Inject constructor(
         val visits = clinicRepository.observeAllVisits().first()
             .sortedWith(compareBy<VetVisit> { petPriority(it.petUuid) }.thenByDescending { it.visitedAt })
             .take(20)
+        val customMetrics = customMetricRepository.observeAllMetrics().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<com.petpulse.tracker.core.model.CustomMetricDefinition> { petPriority(it.petUuid) }.thenByDescending { it.updatedAt })
+            .take(30)
+        val customMetricRecords = customMetricRepository.observeAllRecords().first()
+            .filter { !it.isDeleted }
+            .sortedWith(compareBy<com.petpulse.tracker.core.model.CustomMetricRecord> { petPriority(it.petUuid) }.thenByDescending { it.recordedAt })
+            .take(40)
         val nowMs = System.currentTimeMillis()
         val zoneId = ZoneId.systemDefault()
         val tzId = zoneId.id
@@ -406,6 +416,33 @@ class AiChatActionExecutor @Inject constructor(
                         })
                     }
                 })
+                put("customMetrics", buildJsonArray {
+                    customMetrics.forEach { m ->
+                        add(buildJsonObject {
+                            put("uuid", m.uuid)
+                            put("petUuid", m.petUuid)
+                            put("name", m.name)
+                            put("unit", m.unit)
+                            m.normalMin?.let { put("normalMin", it) }
+                            m.normalMax?.let { put("normalMax", it) }
+                            put("decimals", m.decimals)
+                            put("isEnabled", m.isEnabled)
+                        })
+                    }
+                })
+                put("customMetricRecords", buildJsonArray {
+                    customMetricRecords.forEach { r ->
+                        add(buildJsonObject {
+                            put("uuid", r.uuid)
+                            put("petUuid", r.petUuid)
+                            put("metricUuid", r.metricUuid)
+                            put("value", r.value)
+                            put("recordedAt", r.recordedAt)
+                            put("recordedAtIso", fmtMillisIso(r.recordedAt))
+                            r.note?.let { put("note", it) }
+                        })
+                    }
+                })
             })
         }
         return ApiJson.instance.encodeToString(JsonObject.serializer(), json)
@@ -434,7 +471,7 @@ class AiChatActionExecutor @Inject constructor(
             ?: targetPetUuid?.let { petRepository.getPetById(it)?.name }
 
         val (recordUuid, prevJson, appliedJson) = when (action.entityType) {
-            SyncPayloadHelper.ENTITY_PETS -> applyPet(op, action, data, now)
+            SyncPayloadHelper.ENTITY_PETS -> applyPet(op, action, data, authorUserId, now)
             SyncPayloadHelper.ENTITY_WEIGHT_RECORDS -> applyWeight(op, action, data, targetPetUuid, now, onAlert)
             SyncPayloadHelper.ENTITY_TEMPERATURE_RECORDS -> applyTemperature(op, action, data, targetPetUuid, now)
             SyncPayloadHelper.ENTITY_BREATHING_RECORDS -> applyBreathing(op, action, data, targetPetUuid, now)
@@ -567,6 +604,7 @@ class AiChatActionExecutor @Inject constructor(
         op: AiChangeOperation,
         action: ProposedChatActionDto,
         data: JsonObject,
+        authorUserId: String?,
         now: Long
     ): Triple<String, String?, String?> {
         val id = action.targetRecordUuid ?: action.targetPetUuid
@@ -590,30 +628,31 @@ class AiChatActionExecutor @Inject constructor(
             updatedAt = now,
             name = data.str("name")?.takeIf { it.isNotBlank() } ?: existing?.name ?: throw IllegalArgumentException("Не указана кличка питомца"),
             species = species,
-            customSpeciesName = data.str("customSpeciesName") ?: existing?.customSpeciesName,
-            breed = data.str("breed") ?: existing?.breed,
+            customSpeciesName = if (data.containsKey("customSpeciesName")) data.str("customSpeciesName") else existing?.customSpeciesName,
+            breed = if (data.containsKey("breed")) data.str("breed") else existing?.breed,
             sex = data.str("sex")?.let { raw -> runCatching { PetSex.valueOf(raw) }.getOrNull() } ?: existing?.sex ?: PetSex.UNKNOWN,
             isNeutered = data.bool("isNeutered") ?: existing?.isNeutered ?: false,
-            birthDateEpochDay = data.long("birthDateEpochDay") ?: existing?.birthDateEpochDay,
+            birthDateEpochDay = if (data.containsKey("birthDateEpochDay")) data.long("birthDateEpochDay") else existing?.birthDateEpochDay,
             isBirthDateApproximate = data.bool("isBirthDateApproximate") ?: existing?.isBirthDateApproximate ?: false,
             photoPath = existing?.photoPath,
             accentColorIndex = existing?.accentColorIndex ?: (petRepository.observeActivePets().first().size % 6),
-            microchipNumber = data.str("microchipNumber") ?: existing?.microchipNumber,
-            bloodType = data.str("bloodType") ?: existing?.bloodType,
-            allergies = data.str("allergies") ?: existing?.allergies,
-            chronicConditions = data.str("chronicConditions") ?: existing?.chronicConditions,
-            vetNotes = data.str("vetNotes") ?: existing?.vetNotes,
+            microchipNumber = if (data.containsKey("microchipNumber")) data.str("microchipNumber") else existing?.microchipNumber,
+            bloodType = if (data.containsKey("bloodType")) data.str("bloodType") else existing?.bloodType,
+            allergies = if (data.containsKey("allergies")) data.str("allergies") else existing?.allergies,
+            chronicConditions = if (data.containsKey("chronicConditions")) data.str("chronicConditions") else existing?.chronicConditions,
+            vetNotes = if (data.containsKey("vetNotes")) data.str("vetNotes") else existing?.vetNotes,
             weightUnit = unit,
-            customTempMin = data.float("customTempMin") ?: existing?.customTempMin,
-            customTempMax = data.float("customTempMax") ?: existing?.customTempMax,
-            customWeightDropPercent = data.float("customWeightDropPercent") ?: existing?.customWeightDropPercent,
-            targetWeightMinGrams = data.float("targetWeightMinGrams") ?: existing?.targetWeightMinGrams,
-            targetWeightMaxGrams = data.float("targetWeightMaxGrams") ?: existing?.targetWeightMaxGrams,
+            customTempMin = if (data.containsKey("customTempMin")) data.float("customTempMin") else existing?.customTempMin,
+            customTempMax = if (data.containsKey("customTempMax")) data.float("customTempMax") else existing?.customTempMax,
+            customWeightDropPercent = if (data.containsKey("customWeightDropPercent")) data.float("customWeightDropPercent") else existing?.customWeightDropPercent,
+            targetWeightMinGrams = if (data.containsKey("targetWeightMinGrams")) data.float("targetWeightMinGrams") else existing?.targetWeightMinGrams,
+            targetWeightMaxGrams = if (data.containsKey("targetWeightMaxGrams")) data.float("targetWeightMaxGrams") else existing?.targetWeightMaxGrams,
             enabledModules = existing?.enabledModules ?: preset.defaultModules,
             latestWeightGrams = existing?.latestWeightGrams,
             latestTempCelsius = existing?.latestTempCelsius,
             isArchived = existing?.isArchived ?: false,
-            sortOrder = existing?.sortOrder ?: 0
+            sortOrder = existing?.sortOrder ?: 0,
+            ownerUserId = existing?.ownerUserId ?: authorUserId
         )
         val saved = petRepository.savePet(model)
         return Triple(saved.uuid, prev, ApiJson.instance.encodeToString(Pet.serializer(), saved))
@@ -638,6 +677,9 @@ class AiChatActionExecutor @Inject constructor(
         }
         val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец для веса")
         val grams = data.float("weightGrams") ?: existing?.weightGrams ?: throw IllegalArgumentException("Не указан вес")
+        if (!grams.isFinite() || grams <= 0f) {
+            throw IllegalArgumentException("Вес должен быть положительным числом")
+        }
         val model = WeightRecord(
             uuid = existing?.uuid ?: UUID.randomUUID().toString(),
             petUuid = resolvedPet,
@@ -1200,7 +1242,8 @@ class AiChatActionExecutor @Inject constructor(
             SyncPayloadHelper.ENTITY_PREVENTATIVE_RECORDS,
             SyncPayloadHelper.ENTITY_FOOD_PROFILES,
             SyncPayloadHelper.ENTITY_FOOD_TRANSITIONS,
-            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS
+            SyncPayloadHelper.ENTITY_TASK_ACTION_LOGS,
+            SyncPayloadHelper.ENTITY_VET_VISITS
         )
 
         fun entityLabelRu(entityType: String): String = when (entityType) {
