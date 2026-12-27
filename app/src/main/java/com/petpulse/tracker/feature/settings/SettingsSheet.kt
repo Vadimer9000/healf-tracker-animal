@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
@@ -126,6 +127,7 @@ fun SettingsSheet(
     visible: Boolean,
     preferences: UserPreferences,
     isPremium: Boolean = false,
+    isAdmin: Boolean = false,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onColorPaletteChange: (ColorPalette) -> Unit,
@@ -152,6 +154,7 @@ fun SettingsSheet(
     accountLocalAvatarPath: String? = null,
     isCloudActive: Boolean = false,
     onOpenAccountClick: () -> Unit = {},
+    onOpenAdminPanelClick: () -> Unit = {},
     onExportBackupClick: () -> Unit = {},
     onImportBackupClick: () -> Unit = {},
     onExactAlarmGranted: () -> Unit = {},
@@ -315,6 +318,66 @@ fun SettingsSheet(
                             contentDescription = null,
                             tint = colors.textSecondary
                         )
+                    }
+
+                    // 1b. Admin panel entry (visible strictly to administrators)
+                    if (isAdmin) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Card))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                                .border(
+                                    width = 1.dp,
+                                    color = colors.primary.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(PetPulseRadii.Card)
+                                )
+                                .clickable {
+                                    haptics.tick()
+                                    onOpenAdminPanelClick()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.30f else 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Админ-панель",
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Пользователи, Premium, блокировки, пароли",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.primary
+                            )
+                        }
                     }
 
                     // 2. Appearance (Theme Mode + Color Palettes)

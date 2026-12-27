@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(default="dev-insecure-change-me-in-production")
     environment: Literal["dev", "development", "test", "production"] = Field(default="production")
     admin_token: str = Field(default="")
+    admin_emails: str = Field(default="v181101@gmail.com")
 
     database_path: str = Field(default="/data/petpulse.db")
     uploads_dir: str = Field(default="/data/uploads")
@@ -109,6 +110,14 @@ class Settings(BaseSettings):
     smtp_use_ssl: bool = Field(default=False)
     password_reset_ttl_minutes: int = Field(default=15, ge=5, le=120)
     password_reset_max_attempts: int = Field(default=5, ge=1, le=10)
+
+    @property
+    def parsed_admin_emails(self) -> set[str]:
+        return {
+            raw.strip().lower()
+            for raw in self.admin_emails.split(",")
+            if raw.strip()
+        }
 
     @property
     def smtp_configured(self) -> bool:

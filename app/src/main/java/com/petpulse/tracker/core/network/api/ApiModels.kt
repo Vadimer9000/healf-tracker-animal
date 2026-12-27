@@ -50,6 +50,8 @@ object ApiErrorCodes {
     const val AI_TIMEOUT = "AI_TIMEOUT"
     const val AI_PROVIDER_ERROR = "AI_PROVIDER_ERROR"
     const val TOKEN_REVOKED = "TOKEN_REVOKED"
+    const val USER_BLOCKED = "USER_BLOCKED"
+    const val ADMIN_REQUIRED = "ADMIN_REQUIRED"
     const val UNAUTHORIZED = "UNAUTHORIZED"
     const val INVALID_TOKEN = "INVALID_TOKEN"
     const val TOKEN_EXPIRED = "TOKEN_EXPIRED"
@@ -108,6 +110,8 @@ object ApiErrorParser {
         ApiErrorCodes.AI_TIMEOUT -> "ИИ-сервис не успел ответить. Попробуйте ещё раз."
         ApiErrorCodes.AI_PROVIDER_ERROR -> "Ошибка обращения к ИИ-сервису. Попробуйте позже."
         ApiErrorCodes.TOKEN_REVOKED -> "Сессия истекла. Войдите снова."
+        ApiErrorCodes.USER_BLOCKED -> "Аккаунт заблокирован администратором"
+        ApiErrorCodes.ADMIN_REQUIRED -> "Доступно только администратору"
         ApiErrorCodes.INVALID_CREDENTIALS -> "Неверный email или пароль"
         ApiErrorCodes.EMAIL_ALREADY_EXISTS -> "Аккаунт с таким email уже существует"
         ApiErrorCodes.SAME_EMAIL -> "Новый email совпадает с текущим"
@@ -269,6 +273,9 @@ data class UserProfileDto(
     val aiQuotaLimit: Int = 0,
     val aiQuotaUsedThisMonth: Int = 0,
     val aiQuotaRemaining: Int = 0,
+    val isAdmin: Boolean = false,
+    val isBlocked: Boolean = false,
+    val blockedReason: String? = null,
     val premiumStatus: PremiumStatusDto? = null,
     val household: HouseholdSummaryDto? = null
 )
@@ -280,6 +287,78 @@ data class AuthTokensResponse(
     val tokenType: String = "bearer",
     val expiresInSeconds: Long = 3600L,
     val user: UserProfileDto
+)
+
+// --- Admin ---
+
+@Serializable
+data class AdminStatsResponse(
+    val totalUsers: Int = 0,
+    val activePremiumUsers: Int = 0,
+    val blockedUsers: Int = 0,
+    val adminUsers: Int = 0,
+    val totalHouseholds: Int = 0,
+    val aiRequestsThisMonth: Int = 0,
+    val storedFilesCount: Int = 0,
+    val storedFilesBytes: Long = 0L
+)
+
+@Serializable
+data class AdminUserItemDto(
+    val id: String,
+    val email: String,
+    val displayName: String,
+    val householdId: String,
+    val householdName: String? = null,
+    val isHouseholdOwner: Boolean = false,
+    val isPremium: Boolean = false,
+    val premiumUntil: Long? = null,
+    val isPremiumActive: Boolean = false,
+    val isAdmin: Boolean = false,
+    val isBlocked: Boolean = false,
+    val blockedReason: String? = null,
+    val aiQuotaLimit: Int = 0,
+    val aiQuotaUsedThisMonth: Int = 0,
+    val createdAt: Long = 0L
+)
+
+@Serializable
+data class AdminUsersResponse(
+    val users: List<AdminUserItemDto> = emptyList()
+)
+
+@Serializable
+data class AdminGrantPremiumRequest(
+    val email: String,
+    val days: Int? = null,
+    val lifetime: Boolean = false,
+    val aiQuota: Int? = null
+)
+
+@Serializable
+data class AdminRevokePremiumRequest(
+    val email: String
+)
+
+@Serializable
+data class AdminBlockUserRequest(
+    val blocked: Boolean,
+    val reason: String? = null
+)
+
+@Serializable
+data class AdminSetPasswordRequest(
+    val newPassword: String
+)
+
+@Serializable
+data class AdminSetQuotaRequest(
+    val aiQuota: Int
+)
+
+@Serializable
+data class AdminSetAdminRequest(
+    val isAdmin: Boolean
 )
 
 // --- Households ---

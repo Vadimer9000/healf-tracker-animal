@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     settings.uploads_path.mkdir(parents=True, exist_ok=True)
     db = await open_db(settings.db_path)
-    await init_schema(db)
+    await init_schema(db, admin_emails=settings.parsed_admin_emails)
     app.state.db = db
     app.state.ai_job_tasks = set()
     try:

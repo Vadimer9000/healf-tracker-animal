@@ -35,6 +35,7 @@ data class AccountSession(
     val householdName: String = "",
     val isHouseholdOwner: Boolean = false,
     val isPremium: Boolean = false,
+    val isAdmin: Boolean = false,
     val hasOwnPremium: Boolean = false,
     val inheritedFromHouseholdOwner: Boolean = false,
     val premiumUntil: Long? = null,
@@ -83,6 +84,7 @@ class AccountSessionStore @Inject constructor(
         val HOUSEHOLD_NAME = stringPreferencesKey("household_name")
         val IS_HOUSEHOLD_OWNER = booleanPreferencesKey("is_household_owner")
         val IS_PREMIUM = booleanPreferencesKey("is_premium")
+        val IS_ADMIN = booleanPreferencesKey("is_admin")
         val HAS_OWN_PREMIUM = booleanPreferencesKey("has_own_premium")
         val INHERITED_FROM_OWNER = booleanPreferencesKey("inherited_from_owner")
         val PREMIUM_UNTIL = longPreferencesKey("premium_until")
@@ -120,6 +122,7 @@ class AccountSessionStore @Inject constructor(
                 householdName = prefs[Keys.HOUSEHOLD_NAME].orEmpty(),
                 isHouseholdOwner = prefs[Keys.IS_HOUSEHOLD_OWNER] ?: false,
                 isPremium = prefs[Keys.IS_PREMIUM] ?: false,
+                isAdmin = prefs[Keys.IS_ADMIN] ?: false,
                 hasOwnPremium = prefs[Keys.HAS_OWN_PREMIUM] ?: false,
                 inheritedFromHouseholdOwner = prefs[Keys.INHERITED_FROM_OWNER] ?: false,
                 premiumUntil = premiumUntil,
@@ -240,6 +243,7 @@ class AccountSessionStore @Inject constructor(
             prefs.remove(Keys.HOUSEHOLD_NAME)
             prefs.remove(Keys.IS_HOUSEHOLD_OWNER)
             prefs.remove(Keys.IS_PREMIUM)
+            prefs.remove(Keys.IS_ADMIN)
             prefs.remove(Keys.HAS_OWN_PREMIUM)
             prefs.remove(Keys.INHERITED_FROM_OWNER)
             prefs.remove(Keys.PREMIUM_UNTIL)
@@ -287,6 +291,7 @@ class AccountSessionStore @Inject constructor(
             prefs[Keys.IS_HOUSEHOLD_OWNER] = hh.ownerUserId == profile.id
         }
         prefs[Keys.IS_PREMIUM] = isPremium
+        prefs[Keys.IS_ADMIN] = profile.isAdmin
         prefs[Keys.HAS_OWN_PREMIUM] = hasOwn
         prefs[Keys.INHERITED_FROM_OWNER] = inherited
         if (premiumUntil != null) {

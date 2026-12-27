@@ -186,6 +186,9 @@ class UserProfile(BaseModel):
     aiQuotaLimit: int
     aiQuotaUsedThisMonth: int
     aiQuotaRemaining: int
+    isAdmin: bool = False
+    isBlocked: bool = False
+    blockedReason: str | None = None
     household: HouseholdSummary | None = None
 
 
@@ -225,9 +228,14 @@ class AdminUserItem(BaseModel):
     email: str
     displayName: str
     householdId: str
+    householdName: str | None = None
+    isHouseholdOwner: bool = False
     isPremium: bool
     premiumUntil: int | None
     isPremiumActive: bool
+    isAdmin: bool = False
+    isBlocked: bool = False
+    blockedReason: str | None = None
     aiQuotaLimit: int
     aiQuotaUsedThisMonth: int
     createdAt: int
@@ -235,6 +243,34 @@ class AdminUserItem(BaseModel):
 
 class AdminUsersResponse(BaseModel):
     users: list[AdminUserItem]
+
+
+class AdminStatsResponse(BaseModel):
+    totalUsers: int
+    activePremiumUsers: int
+    blockedUsers: int
+    adminUsers: int
+    totalHouseholds: int
+    aiRequestsThisMonth: int
+    storedFilesCount: int
+    storedFilesBytes: int
+
+
+class AdminBlockUserRequest(BaseModel):
+    blocked: bool
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class AdminSetPasswordRequest(BaseModel):
+    newPassword: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminSetQuotaRequest(BaseModel):
+    aiQuota: int = Field(..., ge=0, le=100000)
+
+
+class AdminSetAdminRequest(BaseModel):
+    isAdmin: bool
 
 
 # ---------- Households ----------

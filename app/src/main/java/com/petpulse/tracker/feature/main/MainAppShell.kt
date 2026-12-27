@@ -98,6 +98,7 @@ import com.petpulse.tracker.core.ui.components.SymmetricBottomDock
 import com.petpulse.tracker.core.ui.components.rememberGlassToastState
 import com.petpulse.tracker.feature.account.AccountCloudSheet
 import com.petpulse.tracker.feature.account.AccountSettingsSheet
+import com.petpulse.tracker.feature.admin.AdminPanelSheet
 import com.petpulse.tracker.feature.account.AccountViewModel
 import com.petpulse.tracker.feature.account.HouseholdSheet
 import com.petpulse.tracker.feature.ai.AiAssistantSheet
@@ -228,6 +229,7 @@ fun MainAppShell(
     var pendingBackupPayload by remember { mutableStateOf<PetPulseBackupPayload?>(null) }
     var showAccountSheet by remember { mutableStateOf(false) }
     var showAccountSettingsSheet by remember { mutableStateOf(false) }
+    var showAdminPanelSheet by remember { mutableStateOf(false) }
     var showHouseholdSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var aiInitialSegment by remember { mutableStateOf(AiSegment.DOCUMENT) }
@@ -294,6 +296,7 @@ fun MainAppShell(
         pendingBackupPayload != null ||
         showAccountSheet ||
         showAccountSettingsSheet ||
+        showAdminPanelSheet ||
         showHouseholdSheet ||
         showAiSheet ||
         medcardEntryPendingAction != null ||
@@ -661,6 +664,7 @@ fun MainAppShell(
                 visible = showSettingsSheet,
                 preferences = state.userPreferences,
                 isPremium = accountState.session.isPremium,
+                isAdmin = accountState.session.isAdmin,
                 onDismiss = { showSettingsSheet = false },
                 onThemeModeChange = viewModel::setThemeMode,
                 onColorPaletteChange = viewModel::setColorPalette,
@@ -717,6 +721,11 @@ fun MainAppShell(
                 accountLocalAvatarPath = accountState.session.localAvatarPath,
                 isCloudActive = accountState.session.canUseCloudFeatures,
                 onOpenAccountClick = { showAccountSheet = true },
+                onOpenAdminPanelClick = {
+                    if (accountState.session.isAdmin) {
+                        showAdminPanelSheet = true
+                    }
+                },
                 onExportBackupClick = {
                     val dateSlug = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd", Locale.US))
                     exportBackupLauncher.launch("petpulse_backup_$dateSlug.zip")
@@ -1756,6 +1765,18 @@ fun MainAppShell(
                         if (ok) showAccountSettingsSheet = false
                         toastState.show(msg)
                     }
+                }
+            )
+
+            AdminPanelSheet(
+                visible = showAdminPanelSheet && accountState.session.isAdmin,
+                currentUserId = accountState.session.userId,
+                onDismiss = { showAdminPanelSheet = false },
+                onToast = { msg -> toastState.show(msg) },
+                onImpersonated = {
+                    showAdminPanelSheet = false
+                    showSettingsSheet = false
+                    accountViewModel.refreshProfile { }
                 }
             )
 

@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS users (
     is_premium INTEGER NOT NULL DEFAULT 0 CHECK (is_premium IN (0, 1)),
     premium_until INTEGER,
     ai_quota_limit INTEGER NOT NULL DEFAULT 50,
+    is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    is_blocked INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1)),
+    blocked_reason TEXT,
     token_version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -197,7 +200,11 @@ async def open_db(db_path: Path) -> aiosqlite.Connection:
     return conn
 
 
-async def init_schema(conn: aiosqlite.Connection) -> None:
+async def init_schema(
+    conn: aiosqlite.Connection,
+    *,
+    admin_emails: set[str] | None = None,
+) -> None:
     await conn.executescript(SCHEMA_SQL)
     # Idempotent column migrations for existing databases
     async with conn.execute("PRAGMA table_info(users)") as cur:
@@ -208,6 +215,20 @@ async def init_schema(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE users ADD COLUMN birth_date TEXT")
     if "token_version" not in user_cols:
         await conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+    if "is_admin" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    if "is_blocked" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0")
+    if "blocked_reason" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN blocked_reason TEXT")
+    if admin_emails:
+        normalized = sorted({e.strip().lower() for e in admin_emails if e.strip()})
+        if normalized:
+            placeholders = ",".join("?" for _ in normalized)
+            await conn.execute(
+                f"UPDATE users SET is_admin = 1 WHERE LOWER(email) IN ({placeholders})",
+                tuple(normalized),
+            )
     await conn.commit()
 
 

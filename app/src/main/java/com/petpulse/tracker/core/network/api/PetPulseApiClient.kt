@@ -20,6 +20,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -636,6 +637,176 @@ class PetPulseApiClient @Inject constructor(
             path = "/v1/ai/jobs?since=$since",
             serializer = AiJobsListResponseDto.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    // --- Admin Panel ---
+
+    suspend fun getAdminStats(): ApiResult<AdminStatsResponse> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/stats",
+            serializer = AdminStatsResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun getAdminUsers(
+        query: String = "",
+        filter: String = "all"
+    ): ApiResult<AdminUsersResponse> = withContext(Dispatchers.IO) {
+        val params = buildList {
+            val trimmed = query.trim()
+            if (trimmed.isNotEmpty()) {
+                add("q=${URLEncoder.encode(trimmed, "UTF-8")}")
+            }
+            if (filter.isNotBlank() && filter != "all") {
+                add("filter=${URLEncoder.encode(filter, "UTF-8")}")
+            }
+        }
+        val suffix = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users$suffix",
+            serializer = AdminUsersResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun adminGrantPremium(
+        email: String,
+        days: Int? = null,
+        lifetime: Boolean = false,
+        aiQuota: Int? = null
+    ): ApiResult<AdminUserItemDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminGrantPremiumRequest.serializer(),
+            AdminGrantPremiumRequest(
+                email = email.trim(),
+                days = if (lifetime) null else days,
+                lifetime = lifetime,
+                aiQuota = aiQuota
+            )
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/premium/grant",
+            serializer = AdminUserItemDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminRevokePremium(email: String): ApiResult<AdminUserItemDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminRevokePremiumRequest.serializer(),
+            AdminRevokePremiumRequest(email = email.trim())
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/premium/revoke",
+            serializer = AdminUserItemDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminSetUserBlocked(
+        userId: String,
+        blocked: Boolean,
+        reason: String? = null
+    ): ApiResult<AdminUserItemDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminBlockUserRequest.serializer(),
+            AdminBlockUserRequest(
+                blocked = blocked,
+                reason = reason?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId/block",
+            serializer = AdminUserItemDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminSetUserPassword(
+        userId: String,
+        newPassword: String
+    ): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminSetPasswordRequest.serializer(),
+            AdminSetPasswordRequest(newPassword = newPassword)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId/password",
+            serializer = StatusResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminSetUserQuota(
+        userId: String,
+        aiQuota: Int
+    ): ApiResult<AdminUserItemDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminSetQuotaRequest.serializer(),
+            AdminSetQuotaRequest(aiQuota = aiQuota.coerceAtLeast(0))
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId/quota",
+            serializer = AdminUserItemDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminSetUserAdmin(
+        userId: String,
+        isAdmin: Boolean
+    ): ApiResult<AdminUserItemDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminSetAdminRequest.serializer(),
+            AdminSetAdminRequest(isAdmin = isAdmin)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId/admin",
+            serializer = AdminUserItemDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminRevokeUserSessions(userId: String): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        val empty = "{}".toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId/sessions/revoke",
+            serializer = StatusResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(empty) }
+        )
+    }
+
+    suspend fun adminImpersonateUser(userId: String): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
+        val empty = "{}".toRequestBody(JSON_MEDIA_TYPE)
+        val result = executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId/impersonate",
+            serializer = AuthTokensResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(empty) }
+        )
+        if (result is ApiResult.Success) {
+            sessionStore.saveAuthResponse(result.data)
+        }
+        result
+    }
+
+    suspend fun adminDeleteUser(userId: String): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/users/$userId",
+            serializer = StatusResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).delete() }
         )
     }
 

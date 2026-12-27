@@ -187,6 +187,9 @@ async def build_user_profile(
         aiQuotaLimit=prem.aiQuotaLimit,
         aiQuotaUsedThisMonth=prem.aiQuotaUsedThisMonth,
         aiQuotaRemaining=prem.aiQuotaRemaining,
+        isAdmin=bool(user.get("is_admin") or 0),
+        isBlocked=bool(user.get("is_blocked") or 0),
+        blockedReason=user.get("blocked_reason"),
         household=household,
     )
 
@@ -237,6 +240,8 @@ async def register(
     hh_name = (body.householdName or f"Семья {body.displayName}").strip()
     pw_hash = await hash_password_async(body.password)
 
+    is_admin_int = 1 if body.email.lower() in settings.parsed_admin_emails else 0
+
     try:
         async with db_transaction(db):
             await db.execute(
@@ -250,9 +255,11 @@ async def register(
                 """
                 INSERT INTO users (
                     id, email, display_name, password_hash, household_id,
-                    is_premium, premium_until, ai_quota_limit, token_version, created_at, updated_at
+                    is_premium, premium_until, ai_quota_limit,
+                    is_admin, is_blocked, blocked_reason,
+                    token_version, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, 0, NULL, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?, 0, NULL, 1, ?, ?)
                 """,
                 (
                     user_id,
@@ -261,6 +268,7 @@ async def register(
                     pw_hash,
                     household_id,
                     settings.default_ai_monthly_quota,
+                    is_admin_int,
                     ts,
                     ts,
                 ),
@@ -275,6 +283,9 @@ async def register(
                 "is_premium": 0,
                 "premium_until": None,
                 "ai_quota_limit": settings.default_ai_monthly_quota,
+                "is_admin": is_admin_int,
+                "is_blocked": 0,
+                "blocked_reason": None,
                 "token_version": 1,
                 "created_at": ts,
                 "updated_at": ts,
@@ -307,7 +318,9 @@ async def login(
     async with db.execute(
         """
         SELECT id, email, display_name, password_hash, household_id, avatar_file_id, birth_date,
-               is_premium, premium_until, ai_quota_limit, token_version, created_at, updated_at
+               is_premium, premium_until, ai_quota_limit,
+               is_admin, is_blocked, blocked_reason,
+               token_version, created_at, updated_at
         FROM users
         WHERE email = ?
         """,
@@ -325,7 +338,19 @@ async def login(
     user_row = dict(row)
     user_row.pop("password_hash", None)
 
+    if int(user_row.get("is_blocked") or 0) == 1:
+        reason = (user_row.get("blocked_reason") or "").strip()
+        msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован администратором"
+        raise AppError(status.HTTP_403_FORBIDDEN, "USER_BLOCKED", msg)
+
+    promote_admin = (
+        user_row["email"].lower() in settings.parsed_admin_emails
+        and int(user_row.get("is_admin") or 0) != 1
+    )
     async with db_transaction(db):
+        if promote_admin:
+            await db.execute("UPDATE users SET is_admin = 1 WHERE id = ?", (user_row["id"],))
+            user_row["is_admin"] = 1
         access, refresh = await _issue_token_pair(db, user_row, settings)
 
     profile = await build_user_profile(db, user_row, include_household=True)
@@ -346,14 +371,16 @@ async def refresh_tokens(
     token_h = hash_token(body.refreshToken)
     ts = now_ms()
     expired_error = False
+    blocked_msg: str | None = None
 
     async with db_transaction(db):
         async with db.execute(
             """
             SELECT rt.token_hash, rt.user_id, rt.expires_at, rt.revoked,
                    u.id, u.email, u.display_name, u.household_id, u.avatar_file_id, u.birth_date,
-                   u.is_premium, u.premium_until, u.ai_quota_limit, u.token_version,
-                   u.created_at, u.updated_at
+                   u.is_premium, u.premium_until, u.ai_quota_limit,
+                   u.is_admin, u.is_blocked, u.blocked_reason,
+                   u.token_version, u.created_at, u.updated_at
             FROM refresh_tokens rt
             JOIN users u ON u.id = rt.user_id
             WHERE rt.token_hash = ?
@@ -374,7 +401,14 @@ async def refresh_tokens(
                 "TOKEN_REVOKED",
                 "Refresh-токен уже отозван или использован ранее",
             )
-        if int(row["expires_at"]) <= ts:
+        if int(row["is_blocked"] or 0) == 1:
+            await db.execute(
+                "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
+                (token_h,),
+            )
+            reason = (row["blocked_reason"] or "").strip()
+            blocked_msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован администратором"
+        elif int(row["expires_at"]) <= ts:
             await db.execute(
                 "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
                 (token_h,),
@@ -395,12 +429,17 @@ async def refresh_tokens(
                 "is_premium": row["is_premium"],
                 "premium_until": row["premium_until"],
                 "ai_quota_limit": row["ai_quota_limit"],
+                "is_admin": row["is_admin"] if row["is_admin"] is not None else 0,
+                "is_blocked": row["is_blocked"] if row["is_blocked"] is not None else 0,
+                "blocked_reason": row["blocked_reason"],
                 "token_version": row["token_version"] if row["token_version"] is not None else 1,
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
             }
             access, refresh = await _issue_token_pair(db, user_row, settings)
 
+    if blocked_msg is not None:
+        raise AppError(status.HTTP_403_FORBIDDEN, "USER_BLOCKED", blocked_msg)
     if expired_error:
         raise AppError(
             status.HTTP_401_UNAUTHORIZED,

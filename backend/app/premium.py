@@ -236,9 +236,10 @@ async def grant_premium_for_email(
 
     async with db.execute(
         """
-        SELECT id, email, display_name, household_id,
+        SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit,
-               created_at, updated_at
+               is_admin, is_blocked, blocked_reason,
+               token_version, created_at, updated_at
         FROM users WHERE id = ?
         """,
         (row["id"],),
@@ -273,9 +274,10 @@ async def revoke_premium_for_email(db: aiosqlite.Connection, email: str) -> dict
 
     async with db.execute(
         """
-        SELECT id, email, display_name, household_id,
+        SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit,
-               created_at, updated_at
+               is_admin, is_blocked, blocked_reason,
+               token_version, created_at, updated_at
         FROM users WHERE id = ?
         """,
         (row["id"],),

@@ -182,8 +182,9 @@ async def get_current_user(
     async with db.execute(
         """
         SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
-               is_premium, premium_until, ai_quota_limit, token_version,
-               created_at, updated_at
+               is_premium, premium_until, ai_quota_limit,
+               is_admin, is_blocked, blocked_reason,
+               token_version, created_at, updated_at
         FROM users
         WHERE id = ?
         """,
@@ -196,6 +197,14 @@ async def get_current_user(
             status.HTTP_401_UNAUTHORIZED,
             "USER_NOT_FOUND",
             "Пользователь не найден",
+        )
+    if int(row["is_blocked"] or 0) == 1:
+        reason = (row["blocked_reason"] or "").strip()
+        msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован администратором"
+        raise AppError(
+            status.HTTP_403_FORBIDDEN,
+            "USER_BLOCKED",
+            msg,
         )
     token_tv = payload.get("tv")
     row_tv = int(row["token_version"]) if row["token_version"] is not None else 1
@@ -224,3 +233,44 @@ def verify_admin_token(
             "INVALID_ADMIN_TOKEN",
             "Неверный административный токен",
         )
+
+
+async def require_admin_access(
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+    authorization: str | None = Header(default=None),
+    db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any] | None:
+    """Allows either a valid X-Admin-Token (returns None) or an authenticated
+    non-blocked admin user via Bearer JWT (returns user dict).
+    """
+    if x_admin_token is not None:
+        if not settings.admin_token:
+            raise AppError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "ADMIN_DISABLED",
+                "Административный API отключён (не задан ADMIN_TOKEN)",
+            )
+        if not hmac.compare_digest(x_admin_token, settings.admin_token):
+            raise AppError(
+                status.HTTP_401_UNAUTHORIZED,
+                "INVALID_ADMIN_TOKEN",
+                "Неверный административный токен",
+            )
+        return None
+
+    if authorization:
+        user = await get_current_user(authorization=authorization, db=db, settings=settings)
+        if int(user.get("is_admin") or 0) != 1:
+            raise AppError(
+                status.HTTP_403_FORBIDDEN,
+                "ADMIN_REQUIRED",
+                "Доступно только администратору",
+            )
+        return user
+
+    raise AppError(
+        status.HTTP_401_UNAUTHORIZED,
+        "UNAUTHORIZED",
+        "Требуется авторизация администратора",
+    )
