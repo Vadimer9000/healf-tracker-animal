@@ -187,9 +187,22 @@ class AccountViewModel @Inject constructor(
                             )
                         }
                     }
-                    syncPeriodicWorkerState(res.data.user.premiumStatus?.isPremium ?: res.data.user.isPremium)
+                    val isPrem = res.data.user.premiumStatus?.isPremium ?: res.data.user.isPremium
+                    syncPeriodicWorkerState(isPrem)
                     syncAvatarIfNeeded(res.data.user.avatarFileId)
-                    infoMessage.value = "Вход выполнен"
+                    if (isPrem) {
+                        sessionStore.resetSyncCursor()
+                        when (val outcome = syncEngine.syncNow(forceFullPull = true)) {
+                            is SyncOutcome.Success -> {
+                                infoMessage.value = "Вход выполнен · загружено из облака: ${outcome.pulledCount}"
+                            }
+                            else -> {
+                                infoMessage.value = "Вход выполнен"
+                            }
+                        }
+                    } else {
+                        infoMessage.value = "Вход выполнен"
+                    }
                     onSuccess()
                 }
                 is ApiResult.Error -> {
@@ -718,11 +731,19 @@ class AccountViewModel @Inject constructor(
     }
 
     fun syncNow(onDone: (String) -> Unit = {}) {
+        runSyncInternal(forceFullPull = false, onDone = onDone)
+    }
+
+    fun forceFullPull(onDone: (String) -> Unit = {}) {
+        runSyncInternal(forceFullPull = true, onDone = onDone)
+    }
+
+    private fun runSyncInternal(forceFullPull: Boolean, onDone: (String) -> Unit) {
         if (isSyncing.value) return
         viewModelScope.launch {
             isSyncing.value = true
             clearMessages()
-            when (val outcome = syncEngine.syncNow()) {
+            when (val outcome = syncEngine.syncNow(forceFullPull = forceFullPull)) {
                 is SyncOutcome.Success -> {
                     val base = "Синхронизация завершена (↑${outcome.pushedCount} ↓${outcome.pulledCount})"
                     val msg = if (outcome.warningMessage != null) "$base · ${outcome.warningMessage}" else base

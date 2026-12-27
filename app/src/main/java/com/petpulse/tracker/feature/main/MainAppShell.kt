@@ -1722,6 +1722,9 @@ fun MainAppShell(
                 onSyncNow = {
                     accountViewModel.syncNow { msg -> toastState.show(msg) }
                 },
+                onForceFullPull = {
+                    accountViewModel.forceFullPull { msg -> toastState.show(msg) }
+                },
                 onOpenHousehold = {
                     showAccountSheet = false
                     showHouseholdSheet = true

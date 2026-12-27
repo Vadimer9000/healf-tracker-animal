@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
@@ -91,6 +92,7 @@ fun AccountCloudSheet(
     onRefreshProfile: () -> Unit,
     onLogout: () -> Unit,
     onSyncNow: () -> Unit,
+    onForceFullPull: () -> Unit = {},
     onOpenHousehold: () -> Unit,
     onOpenAccountSettings: () -> Unit
 ) {
@@ -776,6 +778,16 @@ fun AccountCloudSheet(
                                     haptics.confirm()
                                     onSyncNow()
                                 }
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            GlassSecondaryButton(
+                                text = "Загрузить всё из облака",
+                                leadingIcon = Icons.Rounded.CloudDownload,
+                                onClick = {
+                                    haptics.tick()
+                                    onForceFullPull()
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     } else {

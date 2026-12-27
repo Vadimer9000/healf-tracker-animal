@@ -83,7 +83,7 @@ class SyncEngine @Inject constructor(
 ) {
     private val syncMutex = Mutex()
 
-    suspend fun syncNow(): SyncOutcome = syncMutex.withLock {
+    suspend fun syncNow(forceFullPull: Boolean = false): SyncOutcome = syncMutex.withLock {
         withContext(Dispatchers.IO) {
             val session = sessionStore.current()
             if (!session.hasValidServerUrl) {
@@ -107,7 +107,9 @@ class SyncEngine @Inject constructor(
             }
 
             // 2. Push in chunks and paginate pulls via hasMore + composite cursor so >500 records never drop
-            var currentCursor = session.lastSyncServerTs
+            // Self-heal: if local pets table is completely empty (e.g. after logout/login race), pull from 0L.
+            val localPetsEmpty = petDao.getAllPetsIncludingDeleted().isEmpty()
+            var currentCursor = if (forceFullPull || localPetsEmpty) 0L else session.lastSyncServerTs
             var afterEntityType: String? = null
             var afterUuid: String? = null
             val allAcceptedUuids = HashSet<String>()
@@ -277,9 +279,12 @@ class SyncEngine @Inject constructor(
                 rescheduler.rescheduleAll()
             }
 
-            // 9. Advance cursor only when every incoming change downloaded & applied cleanly
+            // 9. Advance cursor only when every incoming change downloaded & applied cleanly,
+            //    AND the logged-in user hasn't changed/logged out while this sync was in-flight.
             val finalServerTs = if (latestServerTime > 0L) latestServerTime else System.currentTimeMillis()
-            if (failedDownloads == 0 && failedApplies == 0 && !needExtraPull) {
+            val afterSession = sessionStore.current()
+            val sameActiveUser = afterSession.isAuthenticated && afterSession.userId == session.userId
+            if (sameActiveUser && failedDownloads == 0 && failedApplies == 0 && !needExtraPull) {
                 sessionStore.updateSyncCursor(serverTs = finalServerTs, localSyncedAt = System.currentTimeMillis())
             }
 
