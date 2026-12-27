@@ -46,12 +46,10 @@ import com.petpulse.tracker.core.model.TemperatureRecord
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
+import com.petpulse.tracker.core.preferences.AppIconManager
+import com.petpulse.tracker.core.preferences.AppIconOption
 import com.petpulse.tracker.core.preferences.ThemeMode
-import com.petpulse.tracker.core.preferences.AppIconManager
-import com.petpulse.tracker.core.preferences.AppIconOption
 import com.petpulse.tracker.core.preferences.UserPreferences
-import com.petpulse.tracker.core.preferences.AppIconManager
-import com.petpulse.tracker.core.preferences.AppIconOption
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.core.ui.components.RulerPickerLogic

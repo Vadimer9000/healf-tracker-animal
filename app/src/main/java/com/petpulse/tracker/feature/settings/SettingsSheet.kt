@@ -1415,7 +1415,7 @@ private fun AppIconPickerCard(
                         .size(20.dp)
                         .clip(CircleShape)
                         .background(colors.primary)
-                        .border(1.5.dp, colors.surface, CircleShape),
+                        .border(1.5.dp, colors.secondarySurface, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
