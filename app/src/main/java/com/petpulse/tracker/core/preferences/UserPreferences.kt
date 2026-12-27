@@ -16,9 +16,27 @@ enum class ColorPalette(val labelRu: String, val descriptionRu: String) {
     DYNAMIC("Material You", "Цвета обоев (Android 12+)")
 }
 
+enum class AppIconOption(
+    val aliasClassName: String,
+    val labelRu: String,
+    val isPremium: Boolean
+) {
+    BASE("com.petpulse.tracker.MainActivityAliasBase", "Базовая", isPremium = false),
+    DOG("com.petpulse.tracker.MainActivityAliasDog", "Собака", isPremium = true),
+    CAT("com.petpulse.tracker.MainActivityAliasCat", "Кошка", isPremium = true),
+    GUINEA_PIG("com.petpulse.tracker.MainActivityAliasGuineaPig", "Морская свинка", isPremium = true),
+    RAT("com.petpulse.tracker.MainActivityAliasRat", "Крыса", isPremium = true),
+    PARROT("com.petpulse.tracker.MainActivityAliasParrot", "Попугай", isPremium = true),
+    RABBIT("com.petpulse.tracker.MainActivityAliasRabbit", "Кролик", isPremium = true),
+    HAMSTER("com.petpulse.tracker.MainActivityAliasHamster", "Хомяк", isPremium = true),
+    DOG_CAT("com.petpulse.tracker.MainActivityAliasDogCat", "Собака и кошка", isPremium = true),
+    RAT_GUINEA_PIG("com.petpulse.tracker.MainActivityAliasRatGuineaPig", "Крыса и морская свинка", isPremium = true)
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorPalette: ColorPalette = ColorPalette.MINT_TEAL,
+    val appIcon: AppIconOption = AppIconOption.BASE,
     val seasonalThemesEnabled: Boolean = true,
     val birthdayThemeEnabled: Boolean = true,
     val selectedCity: String = "",

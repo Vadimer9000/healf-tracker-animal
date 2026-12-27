@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationCity
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Restore
@@ -75,11 +77,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -94,6 +101,8 @@ import com.petpulse.tracker.core.designsystem.SeasonalThemeOverlay
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.designsystem.petPulseColorsFor
 import com.petpulse.tracker.core.model.Pet
+import com.petpulse.tracker.core.preferences.AppIconManager
+import com.petpulse.tracker.core.preferences.AppIconOption
 import com.petpulse.tracker.core.preferences.ColorPalette
 import com.petpulse.tracker.core.preferences.PresetCities
 import com.petpulse.tracker.core.preferences.ThemeMode
@@ -118,9 +127,12 @@ private val SNOOZE_OPTIONS_MINUTES = listOf(15, 30, 60, 120)
 fun SettingsSheet(
     visible: Boolean,
     preferences: UserPreferences,
+    isPremium: Boolean = false,
     onDismiss: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onColorPaletteChange: (ColorPalette) -> Unit,
+    onAppIconChange: (AppIconOption) -> Unit = {},
+    onLockedAppIconClick: () -> Unit = {},
     onSeasonalThemesEnabledChange: (Boolean) -> Unit = {},
     onBirthdayThemeEnabledChange: (Boolean) -> Unit = {},
     activeSeasonalOverlay: SeasonalThemeOverlay = SeasonalThemeOverlay.NONE,
@@ -343,6 +355,71 @@ fun SettingsSheet(
                                         if (isSupported) {
                                             haptics.tick()
                                             onColorPaletteChange(palette)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Иконка приложения",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            if (!isPremium) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Premium",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.primary
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val effectiveSelectedIcon = if (isPremium) {
+                                preferences.appIcon
+                            } else {
+                                AppIconOption.BASE
+                            }
+                            AppIconOption.entries.forEach { option ->
+                                val locked = option.isPremium && !isPremium
+                                val selected = effectiveSelectedIcon == option
+                                AppIconPickerCard(
+                                    option = option,
+                                    selected = selected,
+                                    locked = locked,
+                                    onClick = {
+                                        haptics.tick()
+                                        if (locked) {
+                                            onLockedAppIconClick()
+                                        } else {
+                                            onAppIconChange(option)
                                         }
                                     }
                                 )
@@ -1264,6 +1341,106 @@ private fun PaletteSwatchCard(
                 else -> colors.textPrimary
             },
             maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun AppIconPickerCard(
+    option: AppIconOption,
+    selected: Boolean,
+    locked: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    Column(
+        modifier = Modifier
+            .width(92.dp)
+            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+            .background(
+                if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
+                else colors.secondarySurface
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) colors.primary else colors.glassBorder,
+                shape = RoundedCornerShape(PetPulseRadii.Medium)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(62.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = AppIconManager.previewDrawableRes(option)),
+                contentDescription = option.labelRu,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .alpha(if (locked) 0.55f else 1f)
+            )
+            if (locked) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black.copy(alpha = 0.36f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Доступно в Premium",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            } else if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                        .border(1.5.dp, colors.surface, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Выбрано",
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+        Text(
+            text = option.labelRu,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = when {
+                locked -> colors.textSecondary
+                selected -> colors.primary
+                else -> colors.textPrimary
+            },
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

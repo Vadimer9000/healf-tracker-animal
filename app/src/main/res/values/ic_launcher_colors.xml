@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_bg_base">#5A4480</color>
+    <color name="ic_launcher_bg_dog">#9E87C0</color>
+    <color name="ic_launcher_bg_cat">#9E87C0</color>
+    <color name="ic_launcher_bg_guinea_pig">#9E87C0</color>
+    <color name="ic_launcher_bg_rat">#9E87C0</color>
+    <color name="ic_launcher_bg_parrot">#9E87C0</color>
+    <color name="ic_launcher_bg_rabbit">#9E87C0</color>
+    <color name="ic_launcher_bg_hamster">#9E87C0</color>
+    <color name="ic_launcher_bg_dog_cat">#9E87C0</color>
+    <color name="ic_launcher_bg_rat_guinea_pig">#9E87C0</color>
+</resources>

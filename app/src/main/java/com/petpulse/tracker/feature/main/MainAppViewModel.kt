@@ -47,7 +47,11 @@ import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.preferences.ThemeMode
+import com.petpulse.tracker.core.preferences.AppIconManager
+import com.petpulse.tracker.core.preferences.AppIconOption
 import com.petpulse.tracker.core.preferences.UserPreferences
+import com.petpulse.tracker.core.preferences.AppIconManager
+import com.petpulse.tracker.core.preferences.AppIconOption
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import com.petpulse.tracker.core.ui.components.DockTab
 import com.petpulse.tracker.core.ui.components.RulerPickerLogic
@@ -516,6 +520,19 @@ class MainAppViewModel @Inject constructor(
     fun setColorPalette(palette: ColorPalette) {
         viewModelScope.launch {
             preferencesRepository.setColorPalette(palette)
+        }
+    }
+
+    fun setAppIcon(option: AppIconOption, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val allowed = !option.isPremium || sessionStore.current().isPremium
+            if (!allowed) {
+                onResult(false)
+                return@launch
+            }
+            AppIconManager.applyLauncherIcon(context, option)
+            preferencesRepository.setAppIcon(option)
+            onResult(true)
         }
     }
 

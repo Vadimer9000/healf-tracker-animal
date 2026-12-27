@@ -22,6 +22,7 @@ class UserPreferencesRepository @Inject constructor(
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
+        val APP_ICON = stringPreferencesKey("app_icon")
         val SEASONAL_THEMES_ENABLED = booleanPreferencesKey("seasonal_themes_enabled")
         val BIRTHDAY_THEME_ENABLED = booleanPreferencesKey("birthday_theme_enabled")
         val SELECTED_CITY = stringPreferencesKey("selected_city")
@@ -70,10 +71,14 @@ class UserPreferencesRepository @Inject constructor(
             val colorPalette = prefs[Keys.COLOR_PALETTE]
                 ?.let { raw -> ColorPalette.entries.firstOrNull { it.name == raw } }
                 ?: ColorPalette.MINT_TEAL
+            val appIcon = prefs[Keys.APP_ICON]
+                ?.let { raw -> AppIconOption.entries.firstOrNull { it.name == raw } }
+                ?: AppIconOption.BASE
 
             UserPreferences(
                 themeMode = themeMode,
                 colorPalette = colorPalette,
+                appIcon = appIcon,
                 seasonalThemesEnabled = prefs[Keys.SEASONAL_THEMES_ENABLED] ?: true,
                 birthdayThemeEnabled = prefs[Keys.BIRTHDAY_THEME_ENABLED] ?: true,
                 selectedCity = prefs[Keys.SELECTED_CITY].orEmpty(),
@@ -115,6 +120,10 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setColorPalette(palette: ColorPalette) {
         dataStore.edit { prefs -> prefs[Keys.COLOR_PALETTE] = palette.name }
+    }
+
+    suspend fun setAppIcon(icon: AppIconOption) {
+        dataStore.edit { prefs -> prefs[Keys.APP_ICON] = icon.name }
     }
 
     suspend fun setSeasonalThemesEnabled(enabled: Boolean) {

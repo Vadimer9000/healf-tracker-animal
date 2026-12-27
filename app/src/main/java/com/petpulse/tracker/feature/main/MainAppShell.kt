@@ -660,9 +660,23 @@ fun MainAppShell(
             SettingsSheet(
                 visible = showSettingsSheet,
                 preferences = state.userPreferences,
+                isPremium = accountState.session.isPremium,
                 onDismiss = { showSettingsSheet = false },
                 onThemeModeChange = viewModel::setThemeMode,
                 onColorPaletteChange = viewModel::setColorPalette,
+                onAppIconChange = { icon ->
+                    viewModel.setAppIcon(icon) { applied ->
+                        if (applied) {
+                            toastState.show("Иконка изменена: ${icon.labelRu}")
+                        } else {
+                            toastState.show("Доступно в Premium")
+                        }
+                    }
+                },
+                onLockedAppIconClick = {
+                    toastState.show("Эта иконка доступна в Premium")
+                    showAccountSheet = true
+                },
                 onSeasonalThemesEnabledChange = viewModel::setSeasonalThemesEnabled,
                 onBirthdayThemeEnabledChange = viewModel::setBirthdayThemeEnabled,
                 activeSeasonalOverlay = com.petpulse.tracker.core.designsystem.LocalPetPulseSeasonalOverlay.current,

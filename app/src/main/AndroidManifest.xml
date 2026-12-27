@@ -20,12 +20,147 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity-alias
+            android:name=".MainActivityAliasBase"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasDog"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_dog"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_dog_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasCat"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_cat"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_cat_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasGuineaPig"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_guinea_pig"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_guinea_pig_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasRat"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_rat"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_rat_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasParrot"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_parrot"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_parrot_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasRabbit"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_rabbit"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_rabbit_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasHamster"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hamster"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_hamster_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasDogCat"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_dog_cat"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_dog_cat_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasRatGuineaPig"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_rat_guinea_pig"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_rat_guinea_pig_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <receiver
             android:name=".core.notifications.ReminderAlarmReceiver"
