@@ -85,8 +85,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -1353,95 +1351,74 @@ private fun AppIconPickerCard(
     onClick: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
-    Column(
+    Box(
         modifier = Modifier
-            .width(92.dp)
-            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+            .size(72.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(
-                if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
+                if (selected) colors.primary.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
                 else colors.secondarySurface
             )
             .border(
-                width = if (selected) 1.5.dp else 1.dp,
+                width = if (selected) 2.dp else 1.dp,
                 color = if (selected) colors.primary else colors.glassBorder,
-                shape = RoundedCornerShape(PetPulseRadii.Medium)
+                shape = RoundedCornerShape(18.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier.size(62.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Image(
-                painter = painterResource(id = AppIconManager.previewDrawableRes(option)),
-                contentDescription = option.labelRu,
-                contentScale = ContentScale.Fit,
+        Image(
+            painter = painterResource(id = AppIconManager.previewDrawableRes(option)),
+            contentDescription = option.labelRu,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(14.dp))
+                .alpha(if (locked) 0.55f else 1f)
+        )
+        if (locked) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(14.dp))
-                    .alpha(if (locked) 0.55f else 1f)
-            )
-            if (locked) {
+                    .background(Color.Black.copy(alpha = 0.36f)),
+                contentAlignment = Alignment.Center
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.36f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Доступно в Premium",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            } else if (selected) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(20.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(colors.primary)
-                        .border(1.5.dp, colors.secondarySurface, CircleShape),
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Выбрано",
-                        tint = colors.onPrimary,
-                        modifier = Modifier.size(12.dp)
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Доступно в Premium",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
+        } else if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary)
+                    .border(1.5.dp, colors.secondarySurface, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Выбрано",
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
         }
-        Text(
-            text = option.labelRu,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = when {
-                locked -> colors.textSecondary
-                selected -> colors.primary
-                else -> colors.textPrimary
-            },
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
