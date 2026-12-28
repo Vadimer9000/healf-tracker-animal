@@ -998,10 +998,10 @@ class AccountViewModel @Inject constructor(
                     }
                     syncPeriodicWorkerState(isPrem)
                     if (isPrem) {
-                        // Cleanly drop other owners' pets by wiping and pulling only our split household
-                        wipeLocalDataForAccountExit()
+                        // Drop other owners' pets while preserving our own locally, then pull our split household
+                        retainOnlyUserPetsLocally(currentSession.userId)
                         sessionStore.resetSyncCursor()
-                        syncEngine.syncNow()
+                        syncEngine.syncNow(forceFullPull = true)
                     } else {
                         // Inherited Premium ended: preserve user's own pets locally without wiping
                         retainOnlyUserPetsLocally(currentSession.userId)
