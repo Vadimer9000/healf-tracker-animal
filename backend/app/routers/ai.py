@@ -28,8 +28,9 @@ from app.config import (
     get_settings,
 )
 from app.db import db_transaction, get_db
+from app.entitlements import hash_trial_email, hash_trial_ip
 from app.errors import AppError
-from app.premium import AccessContext, require_premium, resolve_access_context
+from app.premium import AccessContext, require_ai_access, require_premium, resolve_access_context
 from app.routers.files import read_and_validate_upload
 from app.security import SlidingRateLimiter
 from app.time_utils import now_ms
@@ -41,6 +42,7 @@ MAX_ANALYZE_FILES = 5
 MAX_CHAT_CONTEXT_CHARS = 120_000
 MAX_CHAT_MESSAGE_CHARS = 8_000
 STALE_ACTIVE_JOB_MS = 15 * 60 * 1000
+TRIAL_IP_WINDOW_MS = 30 * 86_400_000
 
 # Bounded sliding-window rate limiter & memory guard for 256 MB ARM64 container
 _ai_limiter = SlidingRateLimiter()
@@ -56,19 +58,112 @@ def _check_rate_limit(user_id: str, limit_per_minute: int) -> None:
     )
 
 
-def _ensure_quota_and_provider(ctx: AccessContext, provider: AIProvider) -> None:
+def _client_ip(request: Request) -> str:
+    return (request.client.host if request.client else "unknown")[:64]
+
+
+def _ensure_quota_and_provider(ctx: AccessContext, provider: AIProvider, *, is_trial: bool = False) -> None:
     if not provider.is_configured:
         raise AppError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "AI_NOT_CONFIGURED",
             "ИИ-сервис не настроен на сервере (отсутствует AI_API_KEY)",
         )
-    if ctx.quota_remaining <= 0:
+    if is_trial:
+        if ctx.ai_trial_remaining <= 0:
+            raise AppError(
+                status.HTTP_403_FORBIDDEN,
+                "PREMIUM_REQUIRED",
+                f"Бесплатные пробные запросы к ИИ закончились ({ctx.ai_trial_limit}/{ctx.ai_trial_limit}). Оформите Premium для продолжения.",
+            )
+    elif ctx.quota_remaining <= 0:
         raise AppError(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "AI_QUOTA_EXCEEDED",
             f"Месячная квота ИИ исчерпана ({ctx.quota_limit}/{ctx.quota_limit})",
         )
+
+
+def _reject_media_for_free(audio: UploadFile | None, files: list[UploadFile]) -> None:
+    has_audio = audio is not None and bool(audio.filename or audio.content_type)
+    has_files = any(bool(f.filename or f.content_type) for f in files)
+    if has_audio or has_files:
+        raise AppError(
+            status.HTTP_403_FORBIDDEN,
+            "PREMIUM_REQUIRED",
+            "Голосовые сообщения, фото и PDF доступны только в Premium-подписке.",
+        )
+
+
+async def _reserve_trial_in_tx(
+    db: aiosqlite.Connection,
+    ctx: AccessContext,
+    client_ip: str,
+    settings: Settings,
+    ts: int,
+) -> tuple[str, str]:
+    """Must be called inside db_transaction(db). Reserves 1 trial request & logs IP usage."""
+    email_hash = hash_trial_email(ctx.user["email"], settings)
+    ip_hash = hash_trial_ip(client_ip, settings)
+    trial_limit = max(0, int(settings.free_ai_trial_limit))
+    ip_limit = max(0, int(settings.free_ai_trial_per_ip_limit))
+
+    async with db.execute(
+        "SELECT used_count FROM ai_trial_ledger WHERE email_hash = ?",
+        (email_hash,),
+    ) as cur:
+        row = await cur.fetchone()
+    used_count = int(row["used_count"]) if row else 0
+    if used_count >= trial_limit:
+        raise AppError(
+            status.HTTP_403_FORBIDDEN,
+            "PREMIUM_REQUIRED",
+            f"Бесплатные пробные запросы к ИИ закончились ({trial_limit}/{trial_limit}). Оформите Premium для продолжения.",
+        )
+
+    window_start = ts - TRIAL_IP_WINDOW_MS
+    async with db.execute(
+        "SELECT COUNT(*) AS cnt FROM ai_trial_ip_usage WHERE ip_hash = ? AND created_at > ?",
+        (ip_hash, window_start),
+    ) as cur:
+        ip_cnt = int((await cur.fetchone())["cnt"])
+    if ip_limit > 0 and ip_cnt >= ip_limit:
+        raise AppError(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "TRIAL_IP_LIMIT_EXCEEDED",
+            "Достигнут лимит бесплатных пробных запросов с этого IP. Оформите Premium для продолжения.",
+        )
+
+    ip_usage_id = str(uuid.uuid4())
+    await db.execute(
+        """
+        INSERT INTO ai_trial_ledger (email_hash, used_count, last_used_at, last_ip_hash)
+        VALUES (?, 1, ?, ?)
+        ON CONFLICT(email_hash) DO UPDATE SET
+            used_count = used_count + 1,
+            last_used_at = excluded.last_used_at,
+            last_ip_hash = excluded.last_ip_hash
+        """,
+        (email_hash, ts, ip_hash),
+    )
+    await db.execute(
+        "INSERT INTO ai_trial_ip_usage (id, ip_hash, created_at) VALUES (?, ?, ?)",
+        (ip_usage_id, ip_hash, ts),
+    )
+    return email_hash, ip_usage_id
+
+
+async def _refund_trial(
+    db: aiosqlite.Connection,
+    email_hash: str,
+    ip_usage_id: str,
+) -> None:
+    async with db_transaction(db):
+        await db.execute(
+            "UPDATE ai_trial_ledger SET used_count = MAX(0, used_count - 1) WHERE email_hash = ?",
+            (email_hash,),
+        )
+        await db.execute("DELETE FROM ai_trial_ip_usage WHERE id = ?", (ip_usage_id,))
 
 
 def _extract_active_pet_species(household_context: dict) -> str:
@@ -418,6 +513,8 @@ async def _run_chat_job_background(
     provider: AIProvider,
     chat_input: ChatProviderInput,
     parsed_household: dict,
+    settings: Settings,
+    trial_reservation: tuple[str, str] | None = None,
 ) -> None:
     species = _extract_active_pet_species(parsed_household)
     try:
@@ -430,9 +527,10 @@ async def _run_chat_job_background(
         async with _heavy_ai_semaphore:
             raw_result = await provider.chat(chat_input)
         sanitized = _sanitize_proposed_actions(raw_result, parsed_household, len(chat_input.files))
-        await _log_ai_usage(db, ctx, "chat", species, "SUCCESS")
-        fresh_ctx = await resolve_access_context(db, ctx.user)
-        quota_rem = fresh_ctx.quota_remaining
+        endpoint_name = "chat_trial" if trial_reservation is not None else "chat"
+        await _log_ai_usage(db, ctx, endpoint_name, species, "SUCCESS")
+        fresh_ctx = await resolve_access_context(db, ctx.user, settings=settings)
+        quota_rem = fresh_ctx.ai_trial_remaining if trial_reservation is not None else fresh_ctx.quota_remaining
         response_payload = AiChatResponse(**sanitized.model_dump(), quotaRemaining=quota_rem)
 
         async with db_transaction(db):
@@ -451,7 +549,10 @@ async def _run_chat_job_background(
             )
     except AppError as exc:
         logger.warning("AI chat job %s failed (%s): %s", job_id, exc.code, exc.message)
-        await _log_ai_usage(db, ctx, "chat", species, "ERROR")
+        endpoint_name = "chat_trial" if trial_reservation is not None else "chat"
+        await _log_ai_usage(db, ctx, endpoint_name, species, "ERROR")
+        if trial_reservation is not None:
+            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
         async with db_transaction(db):
             await db.execute(
                 """
@@ -466,10 +567,15 @@ async def _run_chat_job_background(
             )
     except asyncio.CancelledError:
         logger.info("AI chat job %s cancelled on shutdown", job_id)
+        if trial_reservation is not None:
+            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
         raise
     except Exception as exc:
         logger.exception("AI chat job %s crashed: %s", job_id, exc)
-        await _log_ai_usage(db, ctx, "chat", species, "ERROR")
+        endpoint_name = "chat_trial" if trial_reservation is not None else "chat"
+        await _log_ai_usage(db, ctx, endpoint_name, species, "ERROR")
+        if trial_reservation is not None:
+            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
         async with db_transaction(db):
             await db.execute(
                 """
@@ -553,44 +659,69 @@ async def analyze_document(
 @router.post("/anamnesis", response_model=AnamnesisResponse)
 async def build_anamnesis(
     body: AnamnesisRequest,
-    ctx: AccessContext = Depends(require_premium),
+    request: Request,
+    ctx: AccessContext = Depends(require_ai_access),
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
     provider: AIProvider = Depends(get_ai_provider),
 ) -> AnamnesisResponse:
     _check_rate_limit(ctx.user["id"], settings.ai_rate_limit_per_minute)
-    _ensure_quota_and_provider(ctx, provider)
+    is_trial = not ctx.is_premium_active
+    _ensure_quota_and_provider(ctx, provider, is_trial=is_trial)
 
-    log_id = await _reserve_usage_log(db, ctx, "anamnesis", body.pet.species)
+    trial_reservation: tuple[str, str] | None = None
+    if is_trial:
+        ts = now_ms()
+        async with db_transaction(db):
+            trial_reservation = await _reserve_trial_in_tx(db, ctx, _client_ip(request), settings, ts)
+            log_id = str(uuid.uuid4())
+            await db.execute(
+                """
+                INSERT INTO ai_usage_logs (
+                    id, user_id, household_id, endpoint, month_key, pet_species, status, created_at
+                )
+                VALUES (?, ?, ?, 'anamnesis_trial', ?, ?, 'PENDING', ?)
+                """,
+                (log_id, ctx.user["id"], ctx.user["household_id"], ctx.month_key, (body.pet.species or "")[:40] or None, ts),
+            )
+    else:
+        log_id = await _reserve_usage_log(db, ctx, "anamnesis", body.pet.species)
+
     try:
         result = await provider.build_anamnesis(body)
     except Exception:
         await _finalize_usage_log(db, log_id, "ERROR")
+        if trial_reservation is not None:
+            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
         raise
 
     await _finalize_usage_log(db, log_id, "SUCCESS")
-    fresh_ctx = await resolve_access_context(db, ctx.user)
+    fresh_ctx = await resolve_access_context(db, ctx.user, settings=settings)
     return AnamnesisResponse(
         **result.model_dump(),
-        quotaRemaining=fresh_ctx.quota_remaining,
+        quotaRemaining=fresh_ctx.ai_trial_remaining if is_trial else fresh_ctx.quota_remaining,
     )
 
 
 @router.post("/chat", response_model=AiChatResponse)
 async def ai_chat(
+    request: Request,
     householdContextJson: str = Form(...),
     historyJson: str = Form(default="[]"),
     pendingDraftsJson: str = Form(default="[]"),
     messageText: str = Form(default=""),
     audio: UploadFile | None = File(default=None),
     files: list[UploadFile] = File(default_factory=list),
-    ctx: AccessContext = Depends(require_premium),
+    ctx: AccessContext = Depends(require_ai_access),
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
     provider: AIProvider = Depends(get_ai_provider),
 ) -> AiChatResponse:
     _check_rate_limit(ctx.user["id"], settings.ai_rate_limit_per_minute)
-    _ensure_quota_and_provider(ctx, provider)
+    is_trial = not ctx.is_premium_active
+    _ensure_quota_and_provider(ctx, provider, is_trial=is_trial)
+    if is_trial:
+        _reject_media_for_free(audio, files)
 
     chat_input, parsed_household = await _parse_and_validate_chat_input(
         householdContextJson=householdContextJson,
@@ -603,20 +734,39 @@ async def ai_chat(
     )
     species = _extract_active_pet_species(parsed_household)
 
-    log_id = await _reserve_usage_log(db, ctx, "chat", species)
+    trial_reservation: tuple[str, str] | None = None
+    if is_trial:
+        ts = now_ms()
+        async with db_transaction(db):
+            trial_reservation = await _reserve_trial_in_tx(db, ctx, _client_ip(request), settings, ts)
+            log_id = str(uuid.uuid4())
+            await db.execute(
+                """
+                INSERT INTO ai_usage_logs (
+                    id, user_id, household_id, endpoint, month_key, pet_species, status, created_at
+                )
+                VALUES (?, ?, ?, 'chat_trial', ?, ?, 'PENDING', ?)
+                """,
+                (log_id, ctx.user["id"], ctx.user["household_id"], ctx.month_key, (species or "")[:40] or None, ts),
+            )
+    else:
+        log_id = await _reserve_usage_log(db, ctx, "chat", species)
+
     try:
         async with _heavy_ai_semaphore:
             raw_result = await provider.chat(chat_input)
         result = _sanitize_proposed_actions(raw_result, parsed_household, len(chat_input.files))
     except Exception:
         await _finalize_usage_log(db, log_id, "ERROR")
+        if trial_reservation is not None:
+            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
         raise
 
     await _finalize_usage_log(db, log_id, "SUCCESS")
-    fresh_ctx = await resolve_access_context(db, ctx.user)
+    fresh_ctx = await resolve_access_context(db, ctx.user, settings=settings)
     return AiChatResponse(
         **result.model_dump(),
-        quotaRemaining=fresh_ctx.quota_remaining,
+        quotaRemaining=fresh_ctx.ai_trial_remaining if is_trial else fresh_ctx.quota_remaining,
     )
 
 
@@ -631,18 +781,16 @@ async def enqueue_ai_chat_job(
     clientMessageId: str | None = Form(default=None),
     audio: UploadFile | None = File(default=None),
     files: list[UploadFile] = File(default_factory=list),
-    ctx: AccessContext = Depends(require_premium),
+    ctx: AccessContext = Depends(require_ai_access),
     db: aiosqlite.Connection = Depends(get_db),
     settings: Settings = Depends(get_settings),
     provider: AIProvider = Depends(get_ai_provider),
 ) -> AiJobResponse:
     _check_rate_limit(ctx.user["id"], settings.ai_rate_limit_per_minute)
-    if not provider.is_configured:
-        raise AppError(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "AI_NOT_CONFIGURED",
-            "ИИ-сервис не настроен на сервере (отсутствует AI_API_KEY)",
-        )
+    is_trial = not ctx.is_premium_active
+    _ensure_quota_and_provider(ctx, provider, is_trial=is_trial)
+    if is_trial:
+        _reject_media_for_free(audio, files)
 
     clean_client_msg_id = (clientMessageId or "").strip()[:128] or None
     clean_thread_uuid = (threadUuid or "").strip()[:128] or None
@@ -673,38 +821,45 @@ async def enqueue_ai_chat_job(
         settings=settings,
     )
 
-    # Atomic quota reservation accounting for in-flight QUEUED/RUNNING jobs
+    # Atomic quota / trial reservation accounting for in-flight QUEUED/RUNNING jobs
     ts = now_ms()
     job_id = str(uuid.uuid4())
+    trial_reservation: tuple[str, str] | None = None
+    quota_rem_after = 0
     try:
         async with db_transaction(db):
-            fresh_ctx = await resolve_access_context(db, ctx.user, current_ms=ts)
-            stale_cutoff = ts - STALE_ACTIVE_JOB_MS
-            if fresh_ctx.quota_scope == "HOUSEHOLD":
-                async with db.execute(
-                    """
-                    SELECT COUNT(*) AS cnt FROM ai_jobs
-                    WHERE household_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
-                    """,
-                    (household_id, stale_cutoff),
-                ) as cur:
-                    active_row = await cur.fetchone()
+            fresh_ctx = await resolve_access_context(db, ctx.user, current_ms=ts, settings=settings)
+            if is_trial:
+                trial_reservation = await _reserve_trial_in_tx(db, fresh_ctx, _client_ip(request), settings, ts)
+                quota_rem_after = max(0, fresh_ctx.ai_trial_remaining - 1)
             else:
-                async with db.execute(
-                    """
-                    SELECT COUNT(*) AS cnt FROM ai_jobs
-                    WHERE user_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
-                    """,
-                    (user_id, stale_cutoff),
-                ) as cur:
-                    active_row = await cur.fetchone()
-            active_cnt = int(active_row["cnt"]) if active_row else 0
-            if fresh_ctx.quota_used + active_cnt >= fresh_ctx.quota_limit:
-                raise AppError(
-                    status.HTTP_429_TOO_MANY_REQUESTS,
-                    "AI_QUOTA_EXCEEDED",
-                    f"Месячная квота ИИ исчерпана ({fresh_ctx.quota_limit}/{fresh_ctx.quota_limit})",
-                )
+                stale_cutoff = ts - STALE_ACTIVE_JOB_MS
+                if fresh_ctx.quota_scope == "HOUSEHOLD":
+                    async with db.execute(
+                        """
+                        SELECT COUNT(*) AS cnt FROM ai_jobs
+                        WHERE household_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
+                        """,
+                        (household_id, stale_cutoff),
+                    ) as cur:
+                        active_row = await cur.fetchone()
+                else:
+                    async with db.execute(
+                        """
+                        SELECT COUNT(*) AS cnt FROM ai_jobs
+                        WHERE user_id = ? AND status IN ('QUEUED', 'RUNNING') AND updated_at > ?
+                        """,
+                        (user_id, stale_cutoff),
+                    ) as cur:
+                        active_row = await cur.fetchone()
+                active_cnt = int(active_row["cnt"]) if active_row else 0
+                if fresh_ctx.quota_used + active_cnt >= fresh_ctx.quota_limit:
+                    raise AppError(
+                        status.HTTP_429_TOO_MANY_REQUESTS,
+                        "AI_QUOTA_EXCEEDED",
+                        f"Месячная квота ИИ исчерпана ({fresh_ctx.quota_limit}/{fresh_ctx.quota_limit})",
+                    )
+                quota_rem_after = max(0, fresh_ctx.quota_remaining - active_cnt - 1)
 
             await db.execute(
                 """
@@ -717,6 +872,8 @@ async def enqueue_ai_chat_job(
                 (job_id, household_id, user_id, clean_thread_uuid, clean_client_msg_id, ts, ts),
             )
     except aiosqlite.IntegrityError:
+        if trial_reservation is not None:
+            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
         if clean_client_msg_id is not None:
             async with db.execute(
                 "SELECT * FROM ai_jobs WHERE user_id = ? AND client_message_id = ? LIMIT 1",
@@ -735,6 +892,8 @@ async def enqueue_ai_chat_job(
             provider=provider,
             chat_input=chat_input,
             parsed_household=parsed_household,
+            settings=settings,
+            trial_reservation=trial_reservation,
         )
     )
     tasks_set: set[asyncio.Task] = getattr(request.app.state, "ai_job_tasks", set())
@@ -747,7 +906,7 @@ async def enqueue_ai_chat_job(
         clientMessageId=clean_client_msg_id,
         kind="chat",
         status="QUEUED",
-        quotaRemaining=max(0, fresh_ctx.quota_remaining - active_cnt - 1),
+        quotaRemaining=quota_rem_after,
         createdAt=ts,
         updatedAt=ts,
     )
@@ -756,7 +915,7 @@ async def enqueue_ai_chat_job(
 @router.get("/jobs/{job_id}", response_model=AiJobResponse)
 async def get_ai_job(
     job_id: str,
-    ctx: AccessContext = Depends(require_premium),
+    ctx: AccessContext = Depends(require_ai_access),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> AiJobResponse:
     async with db.execute(
@@ -781,7 +940,7 @@ async def get_ai_job(
 async def list_ai_jobs(
     since: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
-    ctx: AccessContext = Depends(require_premium),
+    ctx: AccessContext = Depends(require_ai_access),
     db: aiosqlite.Connection = Depends(get_db),
 ) -> AiJobsListResponse:
     async with db.execute(

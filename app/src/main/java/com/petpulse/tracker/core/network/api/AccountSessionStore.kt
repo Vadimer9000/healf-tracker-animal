@@ -43,6 +43,12 @@ data class AccountSession(
     val aiQuotaUsed: Int = 0,
     val aiQuotaRemaining: Int = 0,
     val quotaScope: String = "USER",
+    val aiTrialLimit: Int = 3,
+    val aiTrialUsed: Int = 0,
+    val aiTrialRemaining: Int = 0,
+    val maxHouseholdMembers: Int = 2,
+    val householdCooldownUntil: Long? = null,
+    val entitlementsVerified: Boolean = false,
     val premiumCheckedAt: Long = 0L,
     val lastSyncServerTs: Long = 0L,
     val lastSyncLocalAt: Long = 0L
@@ -55,6 +61,12 @@ data class AccountSession(
 
     val canUseCloudFeatures: Boolean
         get() = isAuthenticated && isPremium && hasValidServerUrl
+
+    val canUseAiChat: Boolean
+        get() = isAuthenticated && hasValidServerUrl && (isPremium || aiTrialRemaining > 0)
+
+    val canUseAiMedia: Boolean
+        get() = canUseCloudFeatures
 }
 
 /**
@@ -93,6 +105,14 @@ class AccountSessionStore @Inject constructor(
         val AI_QUOTA_USED = intPreferencesKey("ai_quota_used")
         val AI_QUOTA_REMAINING = intPreferencesKey("ai_quota_remaining")
         val QUOTA_SCOPE = stringPreferencesKey("quota_scope")
+        val AI_TRIAL_LIMIT = intPreferencesKey("ai_trial_limit")
+        val AI_TRIAL_USED = intPreferencesKey("ai_trial_used")
+        val AI_TRIAL_REMAINING = intPreferencesKey("ai_trial_remaining")
+        val MAX_HOUSEHOLD_MEMBERS = intPreferencesKey("max_household_members")
+        val HOUSEHOLD_COOLDOWN_UNTIL = longPreferencesKey("household_cooldown_until")
+        val HAS_HOUSEHOLD_COOLDOWN_UNTIL = booleanPreferencesKey("has_household_cooldown_until")
+        val ENTITLEMENTS_TOKEN_ENC = stringPreferencesKey("entitlements_token_enc")
+        val ENTITLEMENTS_PUBKEY_ENC = stringPreferencesKey("entitlements_pubkey_enc")
         val PREMIUM_CHECKED_AT = longPreferencesKey("premium_checked_at")
         val LAST_SYNC_SERVER_TS = longPreferencesKey("last_sync_server_ts")
         val LAST_SYNC_LOCAL_AT = longPreferencesKey("last_sync_local_at")
@@ -103,16 +123,55 @@ class AccountSessionStore @Inject constructor(
             if (e is IOException) emit(emptyPreferences()) else throw e
         }
         .map { prefs ->
-            val storedUrl = prefs[Keys.SERVER_BASE_URL]
-                ?.takeIf { it.isNotBlank() }
-                ?: BuildConfig.DEFAULT_API_BASE_URL
+            // In release builds always lock the backend URL to the compiled-in production URL
+            val storedUrl = if (BuildConfig.DEBUG) {
+                prefs[Keys.SERVER_BASE_URL]
+                    ?.takeIf { it.isNotBlank() }
+                    ?: BuildConfig.DEFAULT_API_BASE_URL
+            } else {
+                BuildConfig.DEFAULT_API_BASE_URL
+            }
+            val userId = prefs[Keys.USER_ID].orEmpty()
             val hasUntil = prefs[Keys.HAS_PREMIUM_UNTIL] ?: false
-            val premiumUntil = if (hasUntil) prefs[Keys.PREMIUM_UNTIL] else null
+            val rawPremiumUntil = if (hasUntil) prefs[Keys.PREMIUM_UNTIL] else null
+            val hasCooldown = prefs[Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL] ?: false
+            val cooldownUntil = if (hasCooldown) prefs[Keys.HOUSEHOLD_COOLDOWN_UNTIL] else null
+
+            // Prefer compiled-in ECDSA P-256 public key when configured for release pinning
+            val pinnedKey = BuildConfig.ENTITLEMENTS_PUBLIC_KEY_SPKI.trim()
+            val cachedKey = prefs[Keys.ENTITLEMENTS_PUBKEY_ENC]?.let(tokenCrypto::decrypt).orEmpty().trim()
+            val activePubKey = pinnedKey.ifBlank { cachedKey }
+            val signedToken = prefs[Keys.ENTITLEMENTS_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty()
+
+            val verifiedPayload = if (signedToken.isNotBlank() && activePubKey.isNotBlank()) {
+                EntitlementsVerifier.verify(signedToken, activePubKey, userId)
+            } else {
+                null
+            }
+
+            // Fail-closed: if a signed token is expected (pinned key present) or stored and fails verification,
+            // downgrade local cached flags to Free so editing Preferences XML cannot unlock Premium UI.
+            val mustVerify = pinnedKey.isNotBlank() || (signedToken.isNotBlank() && activePubKey.isNotBlank())
+            val rawIsPremium = prefs[Keys.IS_PREMIUM] ?: false
+            val rawHasOwn = prefs[Keys.HAS_OWN_PREMIUM] ?: false
+            val rawInherited = prefs[Keys.INHERITED_FROM_OWNER] ?: false
+            val effectiveIsPremium = if (mustVerify) verifiedPayload?.prem ?: false else rawIsPremium
+            val effectiveHasOwn = if (mustVerify) verifiedPayload?.own ?: false else rawHasOwn
+            val effectiveInherited = if (mustVerify) verifiedPayload?.inh ?: false else rawInherited
+            val effectiveUntil = if (mustVerify) verifiedPayload?.until else rawPremiumUntil
+            val effectiveTrialLim = verifiedPayload?.trialLim ?: (prefs[Keys.AI_TRIAL_LIMIT] ?: 3)
+            val effectiveTrialRem = if (mustVerify) {
+                verifiedPayload?.trialRem ?: 0
+            } else {
+                prefs[Keys.AI_TRIAL_REMAINING] ?: 0
+            }
+            val effectiveMaxMembers = verifiedPayload?.maxMem ?: (prefs[Keys.MAX_HOUSEHOLD_MEMBERS] ?: 2)
+
             AccountSession(
                 serverBaseUrl = storedUrl,
                 accessToken = prefs[Keys.ACCESS_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty(),
                 refreshToken = prefs[Keys.REFRESH_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty(),
-                userId = prefs[Keys.USER_ID].orEmpty(),
+                userId = userId,
                 email = prefs[Keys.EMAIL].orEmpty(),
                 displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
                 avatarFileId = prefs[Keys.AVATAR_FILE_ID]?.takeIf { it.isNotBlank() },
@@ -121,15 +180,21 @@ class AccountSessionStore @Inject constructor(
                 householdId = prefs[Keys.HOUSEHOLD_ID].orEmpty(),
                 householdName = prefs[Keys.HOUSEHOLD_NAME].orEmpty(),
                 isHouseholdOwner = prefs[Keys.IS_HOUSEHOLD_OWNER] ?: false,
-                isPremium = prefs[Keys.IS_PREMIUM] ?: false,
+                isPremium = effectiveIsPremium,
                 isAdmin = prefs[Keys.IS_ADMIN] ?: false,
-                hasOwnPremium = prefs[Keys.HAS_OWN_PREMIUM] ?: false,
-                inheritedFromHouseholdOwner = prefs[Keys.INHERITED_FROM_OWNER] ?: false,
-                premiumUntil = premiumUntil,
+                hasOwnPremium = effectiveHasOwn,
+                inheritedFromHouseholdOwner = effectiveInherited,
+                premiumUntil = effectiveUntil,
                 aiQuotaLimit = prefs[Keys.AI_QUOTA_LIMIT] ?: 0,
                 aiQuotaUsed = prefs[Keys.AI_QUOTA_USED] ?: 0,
                 aiQuotaRemaining = prefs[Keys.AI_QUOTA_REMAINING] ?: 0,
                 quotaScope = prefs[Keys.QUOTA_SCOPE] ?: "USER",
+                aiTrialLimit = effectiveTrialLim,
+                aiTrialUsed = prefs[Keys.AI_TRIAL_USED] ?: 0,
+                aiTrialRemaining = effectiveTrialRem,
+                maxHouseholdMembers = effectiveMaxMembers,
+                householdCooldownUntil = cooldownUntil,
+                entitlementsVerified = verifiedPayload != null,
                 premiumCheckedAt = prefs[Keys.PREMIUM_CHECKED_AT] ?: 0L,
                 lastSyncServerTs = prefs[Keys.LAST_SYNC_SERVER_TS] ?: 0L,
                 lastSyncLocalAt = prefs[Keys.LAST_SYNC_LOCAL_AT] ?: 0L
@@ -139,9 +204,18 @@ class AccountSessionStore @Inject constructor(
     suspend fun current(): AccountSession = session.first()
 
     suspend fun setServerBaseUrl(rawUrl: String) {
+        if (!BuildConfig.DEBUG) return
         val normalized = ServerUrlNormalizer.normalize(rawUrl) ?: rawUrl.trim()
         dataStore.edit { prefs ->
             prefs[Keys.SERVER_BASE_URL] = normalized
+        }
+    }
+
+    suspend fun saveEntitlementsPublicKey(spkiBase64: String) {
+        val cleaned = spkiBase64.trim()
+        if (cleaned.isEmpty() || BuildConfig.ENTITLEMENTS_PUBLIC_KEY_SPKI.isNotBlank()) return
+        dataStore.edit { prefs ->
+            prefs[Keys.ENTITLEMENTS_PUBKEY_ENC] = tokenCrypto.encrypt(cleaned)
         }
     }
 
@@ -170,9 +244,15 @@ class AccountSessionStore @Inject constructor(
 
     suspend fun setPremiumDenied(checkedAt: Long = System.currentTimeMillis()) {
         dataStore.edit { prefs ->
+            val wasPremium = prefs[Keys.IS_PREMIUM] ?: false
             prefs[Keys.IS_PREMIUM] = false
             prefs[Keys.HAS_OWN_PREMIUM] = false
             prefs[Keys.INHERITED_FROM_OWNER] = false
+            if (wasPremium) {
+                // Only drop signed token when downgrading from Premium so Free users
+                // trying a Premium-only endpoint keep their verified trial counter.
+                prefs.remove(Keys.ENTITLEMENTS_TOKEN_ENC)
+            }
             prefs[Keys.PREMIUM_CHECKED_AT] = checkedAt
         }
     }
@@ -252,6 +332,13 @@ class AccountSessionStore @Inject constructor(
             prefs.remove(Keys.AI_QUOTA_USED)
             prefs.remove(Keys.AI_QUOTA_REMAINING)
             prefs.remove(Keys.QUOTA_SCOPE)
+            prefs.remove(Keys.AI_TRIAL_LIMIT)
+            prefs.remove(Keys.AI_TRIAL_USED)
+            prefs.remove(Keys.AI_TRIAL_REMAINING)
+            prefs.remove(Keys.MAX_HOUSEHOLD_MEMBERS)
+            prefs.remove(Keys.HOUSEHOLD_COOLDOWN_UNTIL)
+            prefs.remove(Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL)
+            prefs.remove(Keys.ENTITLEMENTS_TOKEN_ENC)
             prefs.remove(Keys.PREMIUM_CHECKED_AT)
             prefs.remove(Keys.LAST_SYNC_SERVER_TS)
             prefs.remove(Keys.LAST_SYNC_LOCAL_AT)
@@ -272,6 +359,12 @@ class AccountSessionStore @Inject constructor(
         val quotaUsed = status?.aiQuotaUsedThisMonth ?: profile.aiQuotaUsedThisMonth
         val quotaRemaining = status?.aiQuotaRemaining ?: profile.aiQuotaRemaining
         val quotaScope = status?.quotaScope ?: "USER"
+        val trialLimit = status?.aiTrialLimit ?: 3
+        val trialUsed = status?.aiTrialUsed ?: 0
+        val trialRemaining = status?.aiTrialRemaining ?: 0
+        val maxMembers = status?.maxHouseholdMembers ?: (profile.household?.maxMembers ?: 2)
+        val cooldownUntil = status?.householdCooldownUntil ?: profile.household?.cooldownUntil
+        val signedToken = status?.entitlementsToken?.takeIf { it.isNotBlank() }
 
         prefs[Keys.USER_ID] = profile.id
         prefs[Keys.EMAIL] = profile.email
@@ -305,6 +398,22 @@ class AccountSessionStore @Inject constructor(
         prefs[Keys.AI_QUOTA_USED] = quotaUsed
         prefs[Keys.AI_QUOTA_REMAINING] = quotaRemaining
         prefs[Keys.QUOTA_SCOPE] = quotaScope
+        prefs[Keys.AI_TRIAL_LIMIT] = trialLimit
+        prefs[Keys.AI_TRIAL_USED] = trialUsed
+        prefs[Keys.AI_TRIAL_REMAINING] = trialRemaining
+        prefs[Keys.MAX_HOUSEHOLD_MEMBERS] = maxMembers
+        if (cooldownUntil != null) {
+            prefs[Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL] = true
+            prefs[Keys.HOUSEHOLD_COOLDOWN_UNTIL] = cooldownUntil
+        } else {
+            prefs[Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL] = false
+            prefs.remove(Keys.HOUSEHOLD_COOLDOWN_UNTIL)
+        }
+        if (signedToken != null) {
+            prefs[Keys.ENTITLEMENTS_TOKEN_ENC] = tokenCrypto.encrypt(signedToken)
+        } else {
+            prefs.remove(Keys.ENTITLEMENTS_TOKEN_ENC)
+        }
         prefs[Keys.PREMIUM_CHECKED_AT] = checkedAt
     }
 

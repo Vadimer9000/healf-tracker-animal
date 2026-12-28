@@ -85,6 +85,7 @@ class PetPulseApiClient @Inject constructor(
             .build()
         val result = executeJson(defaultClient, request, AuthTokensResponse.serializer())
         if (result is ApiResult.Success) {
+            fetchAndCacheEntitlementsKeyIfNeeded(baseUrl)
             sessionStore.saveAuthResponse(result.data)
         }
         result
@@ -105,6 +106,7 @@ class PetPulseApiClient @Inject constructor(
             .build()
         val result = executeJson(defaultClient, request, AuthTokensResponse.serializer())
         if (result is ApiResult.Success) {
+            fetchAndCacheEntitlementsKeyIfNeeded(baseUrl)
             sessionStore.saveAuthResponse(result.data)
         }
         result
@@ -139,9 +141,22 @@ class PetPulseApiClient @Inject constructor(
             requestBuilder = { url -> Request.Builder().url(url).get() }
         )
         if (result is ApiResult.Success) {
+            currentBaseUrlOrNull()?.let { fetchAndCacheEntitlementsKeyIfNeeded(it) }
             sessionStore.updateUserProfile(result.data)
         }
         result
+    }
+
+    private suspend fun fetchAndCacheEntitlementsKeyIfNeeded(baseUrl: String) {
+        if (com.petpulse.tracker.BuildConfig.ENTITLEMENTS_PUBLIC_KEY_SPKI.isNotBlank()) return
+        val request = Request.Builder()
+            .url("$baseUrl/v1/auth/entitlements-key")
+            .get()
+            .build()
+        val res = executeJson(defaultClient, request, EntitlementsPublicKeyDto.serializer())
+        if (res is ApiResult.Success && res.data.publicKeySpkiBase64.isNotBlank()) {
+            sessionStore.saveEntitlementsPublicKey(res.data.publicKeySpkiBase64)
+        }
     }
 
     suspend fun forgotPassword(email: String): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
@@ -491,7 +506,7 @@ class PetPulseApiClient @Inject constructor(
             }
         )
         when (result) {
-            is ApiResult.Success -> sessionStore.updateAiQuotaRemaining(result.data.quotaRemaining)
+            is ApiResult.Success -> syncQuotaAfterAiSuccess(result.data.quotaRemaining)
             is ApiResult.Error -> {
                 if (result.isPremiumRequired) sessionStore.setPremiumDenied()
                 if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
@@ -513,7 +528,7 @@ class PetPulseApiClient @Inject constructor(
             }
         )
         when (result) {
-            is ApiResult.Success -> sessionStore.updateAiQuotaRemaining(result.data.quotaRemaining)
+            is ApiResult.Success -> syncQuotaAfterAiSuccess(result.data.quotaRemaining)
             is ApiResult.Error -> {
                 if (result.isPremiumRequired) sessionStore.setPremiumDenied()
                 if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
@@ -561,7 +576,7 @@ class PetPulseApiClient @Inject constructor(
             }
         )
         when (result) {
-            is ApiResult.Success -> sessionStore.updateAiQuotaRemaining(result.data.quotaRemaining)
+            is ApiResult.Success -> syncQuotaAfterAiSuccess(result.data.quotaRemaining)
             is ApiResult.Error -> {
                 if (result.isPremiumRequired) sessionStore.setPremiumDenied()
                 if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
@@ -613,13 +628,22 @@ class PetPulseApiClient @Inject constructor(
             }
         )
         when (result) {
-            is ApiResult.Success -> result.data.quotaRemaining?.let { sessionStore.updateAiQuotaRemaining(it) }
+            is ApiResult.Success -> result.data.quotaRemaining?.let { syncQuotaAfterAiSuccess(it) }
             is ApiResult.Error -> {
                 if (result.isPremiumRequired) sessionStore.setPremiumDenied()
                 if (result.isAiQuotaExceeded) sessionStore.updateAiQuotaRemaining(0)
             }
         }
         result
+    }
+
+    private suspend fun syncQuotaAfterAiSuccess(remaining: Int) {
+        if (sessionStore.current().isPremium) {
+            sessionStore.updateAiQuotaRemaining(remaining)
+        } else {
+            // Refresh signed entitlementsToken so Free trial remaining count stays server-authoritative
+            getMe()
+        }
     }
 
     suspend fun getAiJob(jobId: String): ApiResult<AiJobResponseDto> = withContext(Dispatchers.IO) {

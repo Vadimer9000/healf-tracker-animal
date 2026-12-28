@@ -54,6 +54,8 @@ android {
             useSupportLibrary = true
         }
         buildConfigField("String", "DEFAULT_API_BASE_URL", "\"https://rvha-home.duckdns.org:8443/petpulse\"")
+        val entitlementsPubKey = (System.getenv("ENTITLEMENTS_PUBLIC_KEY_SPKI") ?: "").trim()
+        buildConfigField("String", "ENTITLEMENTS_PUBLIC_KEY_SPKI", "\"$entitlementsPubKey\"")
     }
 
     signingConfigs {

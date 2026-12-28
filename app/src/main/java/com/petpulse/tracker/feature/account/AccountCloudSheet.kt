@@ -175,100 +175,102 @@ fun AccountCloudSheet(
                 )
             }
 
-            // Server URL section (hidden when collapsed)
-            CollapsibleGlassSection(
-                title = "Настройки сервера",
-                subtitle = when (state.healthStatus) {
-                    is HealthCheckStatus.Ok -> "Сервер доступен"
-                    is HealthCheckStatus.Error -> "Ошибка подключения"
-                    HealthCheckStatus.Checking -> "Проверка соединения..."
-                    HealthCheckStatus.Idle -> "Сервер по умолчанию"
-                },
-                badgeText = if (state.healthStatus is HealthCheckStatus.Error) "Ошибка" else null,
-                expanded = serverExpanded || state.healthStatus is HealthCheckStatus.Error,
-                onToggle = {
-                    haptics.tick()
-                    serverExpanded = !serverExpanded
-                }
-            ) {
-                GlassInputField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = "Адрес сервера",
-                    placeholder = BuildConfig.DEFAULT_API_BASE_URL,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Server URL section (debug builds only to prevent redirecting release builds)
+            if (BuildConfig.DEBUG) {
+                CollapsibleGlassSection(
+                    title = "Настройки сервера",
+                    subtitle = when (state.healthStatus) {
+                        is HealthCheckStatus.Ok -> "Сервер доступен"
+                        is HealthCheckStatus.Error -> "Ошибка подключения"
+                        HealthCheckStatus.Checking -> "Проверка соединения..."
+                        HealthCheckStatus.Idle -> "Сервер по умолчанию"
+                    },
+                    badgeText = if (state.healthStatus is HealthCheckStatus.Error) "Ошибка" else null,
+                    expanded = serverExpanded || state.healthStatus is HealthCheckStatus.Error,
+                    onToggle = {
+                        haptics.tick()
+                        serverExpanded = !serverExpanded
+                    }
                 ) {
-                    GlassSecondaryButton(
-                        text = "Проверить связь",
-                        leadingIcon = Icons.Rounded.Refresh,
-                        tintColor = colors.primary,
-                        onClick = {
-                            haptics.tick()
-                            onCheckHealth(serverUrl)
-                        },
-                        modifier = Modifier.weight(1f)
+                    GlassInputField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = "Адрес сервера",
+                        placeholder = BuildConfig.DEFAULT_API_BASE_URL,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                     )
-                    when (state.healthStatus) {
-                        HealthCheckStatus.Idle -> Unit
-                        HealthCheckStatus.Checking -> CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.primary
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassSecondaryButton(
+                            text = "Проверить связь",
+                            leadingIcon = Icons.Rounded.Refresh,
+                            tintColor = colors.primary,
+                            onClick = {
+                                haptics.tick()
+                                onCheckHealth(serverUrl)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
-                        is HealthCheckStatus.Ok -> Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Доступен",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        when (state.healthStatus) {
+                            HealthCheckStatus.Idle -> Unit
+                            HealthCheckStatus.Checking -> CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
                                 color = colors.primary
                             )
-                        }
-                        is HealthCheckStatus.Error -> Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(PetPulseRadii.Pill))
-                                .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = colors.terracotta,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = "Ошибка",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.terracotta
-                            )
+                            is HealthCheckStatus.Ok -> Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Доступен",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.primary
+                                )
+                            }
+                            is HealthCheckStatus.Error -> Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.terracotta.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = colors.terracotta,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Ошибка",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.terracotta
+                                )
+                            }
                         }
                     }
-                }
-                if (state.healthStatus is HealthCheckStatus.Error) {
-                    Text(
-                        text = state.healthStatus.message,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.terracotta
-                    )
+                    if (state.healthStatus is HealthCheckStatus.Error) {
+                        Text(
+                            text = state.healthStatus.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.terracotta
+                        )
+                    }
                 }
             }
 

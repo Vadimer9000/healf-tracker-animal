@@ -773,7 +773,7 @@ private fun DialogConversationView(
     val latestCanSendTextOrFiles by rememberUpdatedState(
         draftText.isNotBlank() || state.pendingAttachments.isNotEmpty()
     )
-    val latestCanUseCloudFeatures by rememberUpdatedState(state.session.canUseCloudFeatures)
+    val latestCanUseAiChat by rememberUpdatedState(state.session.canUseAiChat)
     val latestDraftText by rememberUpdatedState(draftText)
     val latestStartRecording by rememberUpdatedState(onStartRecording)
     val latestLockRecording by rememberUpdatedState(onLockRecording)
@@ -1216,7 +1216,7 @@ private fun DialogConversationView(
                                             up.consume()
                                             haptics.confirm()
                                             val toSend = latestDraftText
-                                            if (latestCanUseCloudFeatures) {
+                                            if (latestCanUseAiChat) {
                                                 draftText = ""
                                                 onDraftChanged("")
                                                 showAttachMenu = false

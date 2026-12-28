@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS households (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     owner_user_id TEXT NOT NULL,
+    last_member_removed_at INTEGER,
     created_at INTEGER NOT NULL
 );
 
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_blocked INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1)),
     blocked_reason TEXT,
     token_version INTEGER NOT NULL DEFAULT 1,
+    last_household_left_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     FOREIGN KEY (household_id) REFERENCES households(id)
@@ -186,6 +188,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_jobs_user_client_msg
 
 CREATE INDEX IF NOT EXISTS idx_ai_jobs_household_updated
     ON ai_jobs(household_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS ai_trial_ledger (
+    email_hash TEXT PRIMARY KEY,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER NOT NULL,
+    last_ip_hash TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ai_trial_ip_usage (
+    id TEXT PRIMARY KEY,
+    ip_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_trial_ip_created
+    ON ai_trial_ip_usage(ip_hash, created_at);
 """
 
 
@@ -221,6 +239,13 @@ async def init_schema(
         await conn.execute("ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0")
     if "blocked_reason" not in user_cols:
         await conn.execute("ALTER TABLE users ADD COLUMN blocked_reason TEXT")
+    if "last_household_left_at" not in user_cols:
+        await conn.execute("ALTER TABLE users ADD COLUMN last_household_left_at INTEGER")
+
+    async with conn.execute("PRAGMA table_info(households)") as cur:
+        hh_cols = {row["name"] for row in await cur.fetchall()}
+    if "last_member_removed_at" not in hh_cols:
+        await conn.execute("ALTER TABLE households ADD COLUMN last_member_removed_at INTEGER")
     if admin_emails:
         normalized = sorted({e.strip().lower() for e in admin_emails if e.strip()})
         if normalized:

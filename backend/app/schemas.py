@@ -144,6 +144,12 @@ class DeleteAccountRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class EntitlementsPublicKeyResponse(BaseModel):
+    algorithm: str
+    keyId: str
+    publicKeySpkiBase64: str
+
+
 class PremiumStatus(BaseModel):
     isPremium: bool
     hasOwnPremium: bool
@@ -153,6 +159,17 @@ class PremiumStatus(BaseModel):
     aiQuotaUsedThisMonth: int
     aiQuotaRemaining: int
     quotaScope: Literal["USER", "HOUSEHOLD"]
+    tier: Literal["FREE", "PREMIUM"] = "FREE"
+    syncEnabled: bool = False
+    filesEnabled: bool = False
+    familyEnabled: bool = False
+    maxHouseholdMembers: int = 2
+    aiTrialLimit: int = 3
+    aiTrialUsed: int = 0
+    aiTrialRemaining: int = 3
+    aiMediaEnabled: bool = False
+    householdCooldownUntil: int | None = None
+    entitlementsToken: str | None = None
 
 
 class HouseholdMemberDto(BaseModel):
@@ -169,6 +186,8 @@ class HouseholdSummary(BaseModel):
     members: list[HouseholdMemberDto]
     activeInviteCode: str | None = None
     activeInviteExpiresAt: int | None = None
+    maxMembers: int = 2
+    cooldownUntil: int | None = None
 
 
 class UserProfile(BaseModel):

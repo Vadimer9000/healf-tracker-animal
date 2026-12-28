@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, status
 from app.config import INVITE_TTL_MS, Settings, get_settings
 from app.db import db_transaction, get_db
 from app.errors import AppError
-from app.premium import AccessContext, require_premium
+from app.premium import AccessContext, is_flag_active, require_premium
 from app.routers.auth import build_household_summary
 from app.schemas import HouseholdInviteResponse, HouseholdJoinRequest, HouseholdSummary
 from app.security import generate_invite_code, get_current_user
@@ -115,24 +115,64 @@ def _apply_fs_ops(
 async def get_current_household(
     ctx: AccessContext = Depends(require_premium),
     db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> HouseholdSummary:
-    return await build_household_summary(db, ctx.user["household_id"])
+    return await build_household_summary(db, ctx.user["household_id"], settings=settings)
 
 
 @router.post("/invite", response_model=HouseholdInviteResponse, status_code=status.HTTP_201_CREATED)
 async def create_invite(
     ctx: AccessContext = Depends(require_premium),
     db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> HouseholdInviteResponse:
     ts = now_ms()
     expires_at = ts + INVITE_TTL_MS
     household_id = ctx.user["household_id"]
     user_id = ctx.user["id"]
+    max_members = max(1, int(settings.max_household_members))
+    cooldown_ms = max(0, int(settings.household_member_cooldown_days)) * 86_400_000
 
     for _ in range(10):
         code = generate_invite_code()
         try:
             async with db_transaction(db):
+                async with db.execute(
+                    "SELECT COUNT(*) AS cnt FROM users WHERE household_id = ?",
+                    (household_id,),
+                ) as cur:
+                    member_count = int((await cur.fetchone())["cnt"])
+                if member_count >= max_members:
+                    raise AppError(
+                        status.HTTP_409_CONFLICT,
+                        "HOUSEHOLD_FULL",
+                        f"В семье может быть не более {max_members} участников",
+                    )
+
+                async with db.execute(
+                    "SELECT last_member_removed_at FROM households WHERE id = ?",
+                    (household_id,),
+                ) as cur:
+                    hh_row = await cur.fetchone()
+                if (
+                    hh_row is not None
+                    and hh_row["last_member_removed_at"]
+                    and cooldown_ms > 0
+                    and int(hh_row["last_member_removed_at"]) + cooldown_ms > ts
+                ):
+                    until = int(hh_row["last_member_removed_at"]) + cooldown_ms
+                    days_left = max(1, (until - ts + 86_399_999) // 86_400_000)
+                    raise AppError(
+                        status.HTTP_409_CONFLICT,
+                        "HOUSEHOLD_COOLDOWN_ACTIVE",
+                        f"Заменить второго участника семьи можно через {days_left} дн.",
+                    )
+
+                # Strictly 1 active invite code per household at a time
+                await db.execute(
+                    "DELETE FROM household_invites WHERE household_id = ? AND used_by_user_id IS NULL",
+                    (household_id,),
+                )
                 await db.execute(
                     """
                     INSERT INTO household_invites (
@@ -179,12 +219,9 @@ async def join_household(
         async with db.execute(
             """
             SELECT i.code, i.household_id, i.expires_at, i.used_by_user_id,
-                   h.owner_user_id,
-                   owner.is_premium AS owner_is_premium,
-                   owner.premium_until AS owner_premium_until
+                   h.owner_user_id, h.last_member_removed_at
             FROM household_invites i
             JOIN households h ON h.id = i.household_id
-            JOIN users owner ON owner.id = h.owner_user_id
             WHERE i.code = ?
             """,
             (code,),
@@ -211,13 +248,50 @@ async def join_household(
             )
 
         target_hh_id = invite["household_id"]
-        owner_active = bool(invite["owner_is_premium"]) and (
-            invite["owner_premium_until"] is None or int(invite["owner_premium_until"]) > ts
+        max_members = max(1, int(settings.max_household_members))
+        cooldown_ms = max(0, int(settings.household_member_cooldown_days)) * 86_400_000
+
+        # Anti-abuse: enforce user cooldown after leaving a household
+        user_last_left = user.get("last_household_left_at")
+        if user_last_left and cooldown_ms > 0 and int(user_last_left) + cooldown_ms > ts:
+            until = int(user_last_left) + cooldown_ms
+            days_left = max(1, (until - ts + 86_399_999) // 86_400_000)
+            raise AppError(
+                status.HTTP_409_CONFLICT,
+                "USER_HOUSEHOLD_COOLDOWN_ACTIVE",
+                f"Вы недавно вышли из семьи. Вступить в новую можно через {days_left} дн.",
+            )
+
+        # Anti-abuse: enforce target household cooldown after member removal
+        hh_last_removed = invite["last_member_removed_at"]
+        if hh_last_removed and cooldown_ms > 0 and int(hh_last_removed) + cooldown_ms > ts:
+            until = int(hh_last_removed) + cooldown_ms
+            days_left = max(1, (until - ts + 86_399_999) // 86_400_000)
+            raise AppError(
+                status.HTTP_409_CONFLICT,
+                "HOUSEHOLD_COOLDOWN_ACTIVE",
+                f"Заменить второго участника семьи можно через {days_left} дн.",
+            )
+
+        # Atomic check of household member limit inside BEGIN IMMEDIATE transaction
+        async with db.execute(
+            "SELECT id, is_premium, premium_until FROM users WHERE household_id = ?",
+            (target_hh_id,),
+        ) as cur:
+            target_members = await cur.fetchall()
+        if len(target_members) >= max_members:
+            raise AppError(
+                status.HTTP_409_CONFLICT,
+                "HOUSEHOLD_FULL",
+                f"В семье может быть не более {max_members} участников",
+            )
+
+        target_has_premium = any(
+            is_flag_active(m["is_premium"], m["premium_until"], ts)
+            for m in target_members
         )
-        user_own_active = bool(user["is_premium"]) and (
-            user["premium_until"] is None or int(user["premium_until"]) > ts
-        )
-        if not (owner_active or user_own_active):
+        user_own_active = is_flag_active(user["is_premium"], user["premium_until"], ts)
+        if not (target_has_premium or user_own_active):
             raise AppError(
                 status.HTTP_403_FORBIDDEN,
                 "PREMIUM_REQUIRED",
@@ -363,6 +437,10 @@ async def join_household(
             "UPDATE household_invites SET used_by_user_id = ?, used_at = ? WHERE code = ?",
             (user["id"], ts, code),
         )
+        await db.execute(
+            "DELETE FROM household_invites WHERE household_id = ? AND used_by_user_id IS NULL AND code != ?",
+            (target_hh_id, code),
+        )
         if current_member_count <= 1:
             await db.execute("DELETE FROM households WHERE id = ?", (current_hh_id,))
 
@@ -376,7 +454,7 @@ async def join_household(
             cleanup_old_hh_dir,
         )
 
-    return await build_household_summary(db, target_hh_id, current_ms=ts)
+    return await build_household_summary(db, target_hh_id, current_ms=ts, settings=settings)
 
 
 @router.post("/leave", response_model=HouseholdSummary)
@@ -666,8 +744,16 @@ async def leave_household(
             new_next_ts += 1
 
         await db.execute(
-            "UPDATE users SET household_id = ?, updated_at = ? WHERE id = ?",
-            (new_hh_id, ts, leaving_user_id),
+            "UPDATE users SET household_id = ?, last_household_left_at = ?, updated_at = ? WHERE id = ?",
+            (new_hh_id, ts, ts, leaving_user_id),
+        )
+        await db.execute(
+            "UPDATE households SET last_member_removed_at = ? WHERE id = ?",
+            (ts, current_hh_id),
+        )
+        await db.execute(
+            "DELETE FROM household_invites WHERE household_id = ? AND used_by_user_id IS NULL",
+            (current_hh_id,),
         )
         await db.execute(
             "UPDATE ai_jobs SET household_id = ? WHERE user_id = ? AND household_id = ?",
@@ -677,4 +763,4 @@ async def leave_household(
     if fs_copies:
         await asyncio.to_thread(_apply_fs_ops, settings.uploads_path, [], fs_copies, [], None)
 
-    return await build_household_summary(db, new_hh_id, current_ms=ts)
+    return await build_household_summary(db, new_hh_id, current_ms=ts, settings=settings)

@@ -259,7 +259,11 @@ fun AiAssistantSheet(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "ИИ разбирает фото анализов и назначений, проверяет видовые риски, создаёт расписание лекарств в один тап и готовит структурированный анамнез для врача.",
+                        text = if (state.segment == AiSegment.DOCUMENT) {
+                            "Разбор фото анализов и назначений доступен в Premium. В бесплатном тарифе доступны 3 текстовых пробных запроса в ИИ-чате и анамнезе."
+                        } else {
+                            "Бесплатные пробные запросы к ИИ закончились (${state.session.aiTrialLimit}/${state.session.aiTrialLimit}). С Premium вы получаете месячный лимит на всю семью из 2 человек, разбор фото/PDF и голосовые сообщения."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )

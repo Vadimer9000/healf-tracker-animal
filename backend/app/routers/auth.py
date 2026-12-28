@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from app.config import Settings, get_settings
 from app.db import db_transaction, get_db
 from app.email_service import send_password_reset_email
+from app.entitlements import get_public_key_info
 from app.errors import AppError
 from app.premium import resolve_access_context
 from app.schemas import (
@@ -23,6 +24,7 @@ from app.schemas import (
     ChangeEmailRequest,
     ChangePasswordRequest,
     DeleteAccountRequest,
+    EntitlementsPublicKeyResponse,
     ForgotPasswordRequest,
     HouseholdMemberDto,
     HouseholdSummary,
@@ -99,10 +101,12 @@ async def build_household_summary(
     db: aiosqlite.Connection,
     household_id: str,
     current_ms: int | None = None,
+    settings: Settings | None = None,
 ) -> HouseholdSummary:
+    cfg = get_settings() if settings is None else settings
     ts = now_ms() if current_ms is None else current_ms
     async with db.execute(
-        "SELECT id, name, owner_user_id FROM households WHERE id = ?",
+        "SELECT id, name, owner_user_id, last_member_removed_at FROM households WHERE id = ?",
         (household_id,),
     ) as cur:
         hh_row = await cur.fetchone()
@@ -148,6 +152,13 @@ async def build_household_summary(
     ) as cur:
         invite_row = await cur.fetchone()
 
+    last_removed = hh_row["last_member_removed_at"]
+    cooldown_until: int | None = None
+    if last_removed and cfg.household_member_cooldown_days > 0:
+        candidate = int(last_removed) + cfg.household_member_cooldown_days * 86_400_000
+        if candidate > ts:
+            cooldown_until = candidate
+
     return HouseholdSummary(
         id=hh_row["id"],
         name=hh_row["name"],
@@ -155,6 +166,8 @@ async def build_household_summary(
         members=members,
         activeInviteCode=invite_row["code"] if invite_row else None,
         activeInviteExpiresAt=invite_row["expires_at"] if invite_row else None,
+        maxMembers=cfg.max_household_members,
+        cooldownUntil=cooldown_until,
     )
 
 
@@ -163,12 +176,20 @@ async def build_user_profile(
     user: dict[str, Any],
     *,
     include_household: bool = True,
+    settings: Settings | None = None,
 ) -> UserProfile:
+    cfg = get_settings() if settings is None else settings
     ts = now_ms()
-    ctx = await resolve_access_context(db, user, current_ms=ts)
+    ctx = await resolve_access_context(
+        db,
+        user,
+        current_ms=ts,
+        settings=cfg,
+        include_signed_token=True,
+    )
     prem = ctx.to_status_model()
     household = (
-        await build_household_summary(db, user["household_id"], current_ms=ts)
+        await build_household_summary(db, user["household_id"], current_ms=ts, settings=cfg)
         if include_household
         else None
     )
@@ -298,7 +319,7 @@ async def register(
             "Пользователь с таким email уже зарегистрирован",
         ) from exc
 
-    profile = await build_user_profile(db, user_row, include_household=True)
+    profile = await build_user_profile(db, user_row, include_household=True, settings=settings)
     return AuthTokensResponse(
         accessToken=access,
         refreshToken=refresh,
@@ -353,7 +374,7 @@ async def login(
             user_row["is_admin"] = 1
         access, refresh = await _issue_token_pair(db, user_row, settings)
 
-    profile = await build_user_profile(db, user_row, include_household=True)
+    profile = await build_user_profile(db, user_row, include_household=True, settings=settings)
     return AuthTokensResponse(
         accessToken=access,
         refreshToken=refresh,
@@ -447,7 +468,7 @@ async def refresh_tokens(
             "Срок действия refresh-токена истёк",
         )
 
-    profile = await build_user_profile(db, user_row, include_household=True)
+    profile = await build_user_profile(db, user_row, include_household=True, settings=settings)
     return AuthTokensResponse(
         accessToken=access,
         refreshToken=refresh,
@@ -470,12 +491,20 @@ async def logout(
     return {"status": "ok"}
 
 
+@router.get("/entitlements-key", response_model=EntitlementsPublicKeyResponse)
+async def get_entitlements_public_key(
+    settings: Settings = Depends(get_settings),
+) -> EntitlementsPublicKeyResponse:
+    return EntitlementsPublicKeyResponse(**get_public_key_info(settings))
+
+
 @router.get("/me", response_model=UserProfile)
 async def get_me(
     user: dict[str, Any] = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> UserProfile:
-    return await build_user_profile(db, user, include_household=True)
+    return await build_user_profile(db, user, include_household=True, settings=settings)
 
 
 @router.patch("/me", response_model=UserProfile)
@@ -1005,6 +1034,12 @@ async def delete_account(
             await db.execute(
                 "DELETE FROM household_invites WHERE created_by_user_id = ?",
                 (user["id"],),
+            )
+            # Trigger household replacement cooldown so deleting the 2nd account
+            # cannot bypass the partner rotation anti-abuse window.
+            await db.execute(
+                "UPDATE households SET last_member_removed_at = ? WHERE id = ?",
+                (ts, household_id),
             )
             await db.execute("DELETE FROM users WHERE id = ?", (user["id"],))
         else:

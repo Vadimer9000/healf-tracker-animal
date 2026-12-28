@@ -14,6 +14,8 @@
 -keepclasseswithmembers class com.petpulse.tracker.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+# Keep only @Serializable data classes rather than whole network/security/prefs packages
+-keep @kotlinx.serialization.Serializable class com.petpulse.tracker.** { *; }
 
 # Hilt / Dagger
 -keep class dagger.hilt.** { *; }
@@ -37,13 +39,10 @@
 }
 -dontwarn androidx.room.**
 
-# Kotlinx Serialization Stage 2+ models, export, sync & navigation routes
+# Keep models & navigation routes used by reflection/serialization; allow R8 to obfuscate API client & entitlements logic
 -keep class com.petpulse.tracker.core.model.** { *; }
 -keep class com.petpulse.tracker.core.navigation.** { *; }
--keep class com.petpulse.tracker.core.network.** { *; }
--keep class com.petpulse.tracker.core.sync.** { *; }
--keep class com.petpulse.tracker.core.export.** { *; }
--keep class com.petpulse.tracker.core.preferences.** { *; }
+-keep class com.petpulse.tracker.core.export.backup.** { *; }
 
 # OkHttp & Okio
 -dontwarn okhttp3.**

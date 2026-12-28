@@ -574,8 +574,16 @@ class AiChatViewModel @Inject constructor(
 
         viewModelScope.launch {
             val session = sessionStore.current()
-            if (!session.canUseCloudFeatures) {
-                errorMessage.value = "Для ИИ-чата требуется вход и активный Premium"
+            if (!session.canUseAiChat) {
+                errorMessage.value = if (session.isAuthenticated) {
+                    "Пробные запросы к ИИ закончились (${session.aiTrialLimit}/${session.aiTrialLimit}). Оформите Premium."
+                } else {
+                    "Для ИИ-чата требуется вход и активный Premium"
+                }
+                return@launch
+            }
+            if (!session.isPremium && (audioFile != null || attachments.isNotEmpty())) {
+                errorMessage.value = "Голосовые сообщения, фото и PDF доступны только в Premium."
                 return@launch
             }
 
@@ -643,8 +651,16 @@ class AiChatViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val session = sessionStore.current()
-            if (!session.canUseCloudFeatures) {
-                errorMessage.value = "Для ИИ-чата требуется вход и активный Premium"
+            if (!session.canUseAiChat) {
+                errorMessage.value = if (session.isAuthenticated) {
+                    "Пробные запросы к ИИ закончились (${session.aiTrialLimit}/${session.aiTrialLimit}). Оформите Premium."
+                } else {
+                    "Для ИИ-чата требуется вход и активный Premium"
+                }
+                return@launch
+            }
+            if (!session.isPremium && (userMsg.audioPath != null || userMsg.attachmentPaths.isNotEmpty())) {
+                errorMessage.value = "Голосовые сообщения, фото и PDF доступны только в Premium."
                 return@launch
             }
             failedMessageUuids.value = failedMessageUuids.value - userMsg.uuid

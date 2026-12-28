@@ -92,6 +92,12 @@ class Settings(BaseSettings):
     ai_total_budget_seconds: int = Field(default=180, ge=15, le=600)
 
     default_ai_monthly_quota: int = Field(default=50, ge=0)
+    free_ai_trial_limit: int = Field(default=3, ge=0, le=50)
+    free_ai_trial_per_ip_limit: int = Field(default=6, ge=0, le=200)
+    max_household_members: int = Field(default=2, ge=1, le=20)
+    household_member_cooldown_days: int = Field(default=30, ge=0, le=365)
+    entitlements_private_key_pem: str = Field(default="")
+    entitlements_token_ttl_hours: int = Field(default=168, ge=1, le=720)
     max_upload_mb: int = Field(default=10, ge=1, le=50)
     max_total_ai_upload_mb: int = Field(default=20, ge=1, le=100)
     max_household_storage_mb: int = Field(default=500, ge=10, le=10000)

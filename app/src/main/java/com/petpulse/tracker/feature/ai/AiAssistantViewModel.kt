@@ -146,13 +146,18 @@ class AiAssistantViewModel @Inject constructor(
         } else {
             allHistory
         }
+        val isLockedByPlan = when (seg) {
+            AiSegment.DOCUMENT -> !session.isAuthenticated || !session.isPremium
+            AiSegment.ANAMNESIS -> !session.canUseAiChat
+            AiSegment.HISTORY -> false
+        }
         AiUiState(
             session = session,
             segment = seg,
             attachedFiles = files,
             isLoading = loading,
             errorMessage = res.error,
-            isPremiumLocked = res.locked || !session.isAuthenticated || !session.isPremium,
+            isPremiumLocked = res.locked || isLockedByPlan,
             documentResult = res.doc,
             anamnesisResult = res.anamnesis,
             anamnesisPeriodDays = res.periodDays,

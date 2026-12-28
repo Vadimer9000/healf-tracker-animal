@@ -184,7 +184,7 @@ async def get_current_user(
         SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit,
                is_admin, is_blocked, blocked_reason,
-               token_version, created_at, updated_at
+               token_version, last_household_left_at, created_at, updated_at
         FROM users
         WHERE id = ?
         """,

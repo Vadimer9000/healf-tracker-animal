@@ -63,6 +63,10 @@ object ApiErrorCodes {
     const val INVALID_RESET_CODE = "INVALID_RESET_CODE"
     const val TOO_MANY_ATTEMPTS = "TOO_MANY_ATTEMPTS"
     const val EMAIL_SEND_FAILED = "EMAIL_SEND_FAILED"
+    const val HOUSEHOLD_FULL = "HOUSEHOLD_FULL"
+    const val HOUSEHOLD_COOLDOWN_ACTIVE = "HOUSEHOLD_COOLDOWN_ACTIVE"
+    const val USER_HOUSEHOLD_COOLDOWN_ACTIVE = "USER_HOUSEHOLD_COOLDOWN_ACTIVE"
+    const val TRIAL_IP_LIMIT_EXCEEDED = "TRIAL_IP_LIMIT_EXCEEDED"
     const val INVITE_ALREADY_USED = "INVITE_ALREADY_USED"
     const val INVITE_EXPIRED = "INVITE_EXPIRED"
     const val INVITE_NOT_FOUND = "INVITE_NOT_FOUND"
@@ -120,6 +124,10 @@ object ApiErrorParser {
         ApiErrorCodes.INVALID_RESET_CODE -> "Код недействителен или срок его действия истёк"
         ApiErrorCodes.TOO_MANY_ATTEMPTS -> "Превышено количество попыток. Запросите новый код"
         ApiErrorCodes.EMAIL_SEND_FAILED -> "Не удалось отправить письмо. Попробуйте позже"
+        ApiErrorCodes.HOUSEHOLD_FULL -> "В семье может быть не более 2 участников"
+        ApiErrorCodes.HOUSEHOLD_COOLDOWN_ACTIVE -> "Заменить второго участника семьи можно через 30 дней"
+        ApiErrorCodes.USER_HOUSEHOLD_COOLDOWN_ACTIVE -> "Вступить в новую семью можно через 30 дней после выхода"
+        ApiErrorCodes.TRIAL_IP_LIMIT_EXCEEDED -> "Достигнут лимит пробных ИИ-запросов с этого IP"
         ApiErrorCodes.INVITE_EXPIRED -> "Срок действия кода истёк (24 ч)"
         ApiErrorCodes.INVITE_ALREADY_USED -> "Этот код приглашения уже использован"
         ApiErrorCodes.OWNER_CANNOT_LEAVE -> "Владелец не может покинуть семью с другими участниками"
@@ -229,6 +237,13 @@ data class DeleteAccountRequest(
 )
 
 @Serializable
+data class EntitlementsPublicKeyDto(
+    val algorithm: String = "",
+    val keyId: String = "",
+    val publicKeySpkiBase64: String = ""
+)
+
+@Serializable
 data class PremiumStatusDto(
     val isPremium: Boolean = false,
     val hasOwnPremium: Boolean = false,
@@ -237,7 +252,18 @@ data class PremiumStatusDto(
     val aiQuotaLimit: Int = 0,
     val aiQuotaUsedThisMonth: Int = 0,
     val aiQuotaRemaining: Int = 0,
-    val quotaScope: String = "USER"
+    val quotaScope: String = "USER",
+    val tier: String = "FREE",
+    val syncEnabled: Boolean = false,
+    val filesEnabled: Boolean = false,
+    val familyEnabled: Boolean = false,
+    val maxHouseholdMembers: Int = 2,
+    val aiTrialLimit: Int = 3,
+    val aiTrialUsed: Int = 0,
+    val aiTrialRemaining: Int = 0,
+    val aiMediaEnabled: Boolean = false,
+    val householdCooldownUntil: Long? = null,
+    val entitlementsToken: String? = null
 )
 
 @Serializable
@@ -255,7 +281,9 @@ data class HouseholdSummaryDto(
     val ownerUserId: String,
     val members: List<HouseholdMemberDto> = emptyList(),
     val activeInviteCode: String? = null,
-    val activeInviteExpiresAt: Long? = null
+    val activeInviteExpiresAt: Long? = null,
+    val maxMembers: Int = 2,
+    val cooldownUntil: Long? = null
 )
 
 @Serializable

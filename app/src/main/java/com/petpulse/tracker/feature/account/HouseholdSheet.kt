@@ -175,8 +175,9 @@ fun HouseholdSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val maxMembers = state.household?.maxMembers ?: state.session.maxHouseholdMembers
                     Text(
-                        text = "Участники (${members.size.coerceAtLeast(1)})",
+                        text = "Участники (${members.size.coerceAtLeast(1)}/$maxMembers)",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary
                     )
@@ -321,16 +322,40 @@ fun HouseholdSheet(
                         }
                     }
 
-                    GlassSecondaryButton(
-                        text = if (invite == null) "Создать код приглашения" else "Создать новый код",
-                        leadingIcon = Icons.Rounded.GroupAdd,
-                        tintColor = colors.primary,
-                        onClick = {
-                            haptics.tick()
-                            onCreateInvite()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    val maxMembers = state.household?.maxMembers ?: state.session.maxHouseholdMembers
+                    val cooldownUntil = state.household?.cooldownUntil ?: state.session.householdCooldownUntil
+                    val nowMs = System.currentTimeMillis()
+                    val isFull = members.size >= maxMembers
+                    val isOnCooldown = cooldownUntil != null && cooldownUntil > nowMs
+                    if (isFull) {
+                        Text(
+                            text = "Семья заполнена ($maxMembers/$maxMembers). Одна подписка Premium действует на двоих.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    } else if (isOnCooldown && cooldownUntil != null) {
+                        val untilStr = remember(cooldownUntil) {
+                            Instant.ofEpochMilli(cooldownUntil)
+                                .atZone(ZoneId.systemDefault())
+                                .format(expiresFormatter)
+                        }
+                        Text(
+                            text = "Заменить второго участника можно после $untilStr (ограничение 30 дней).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.honeyText
+                        )
+                    } else {
+                        GlassSecondaryButton(
+                            text = if (invite == null) "Создать код приглашения" else "Создать новый код",
+                            leadingIcon = Icons.Rounded.GroupAdd,
+                            tintColor = colors.primary,
+                            onClick = {
+                                haptics.tick()
+                                onCreateInvite()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

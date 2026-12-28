@@ -6,7 +6,9 @@ from typing import Any, Literal
 import aiosqlite
 from fastapi import Depends, status
 
+from app.config import Settings, get_settings
 from app.db import db_transaction, get_db
+from app.entitlements import hash_trial_email, sign_entitlements_token
 from app.errors import AppError
 from app.schemas import PremiumStatus
 from app.security import get_current_user
@@ -33,6 +35,16 @@ class AccessContext:
     quota_remaining: int
     quota_scope: Literal["USER", "HOUSEHOLD"]
     month_key: str
+    max_household_members: int = 2
+    ai_trial_limit: int = 3
+    ai_trial_used: int = 0
+    ai_trial_remaining: int = 3
+    household_cooldown_until: int | None = None
+    entitlements_token: str | None = None
+
+    @property
+    def can_use_ai_trial(self) -> bool:
+        return (not self.is_premium_active) and self.ai_trial_remaining > 0
 
     def to_status_model(self) -> PremiumStatus:
         return PremiumStatus(
@@ -44,37 +56,91 @@ class AccessContext:
             aiQuotaUsedThisMonth=self.quota_used,
             aiQuotaRemaining=self.quota_remaining,
             quotaScope=self.quota_scope,
+            tier="PREMIUM" if self.is_premium_active else "FREE",
+            syncEnabled=self.is_premium_active,
+            filesEnabled=self.is_premium_active,
+            familyEnabled=self.is_premium_active,
+            maxHouseholdMembers=self.max_household_members,
+            aiTrialLimit=self.ai_trial_limit,
+            aiTrialUsed=self.ai_trial_used,
+            aiTrialRemaining=self.ai_trial_remaining,
+            aiMediaEnabled=self.is_premium_active,
+            householdCooldownUntil=self.household_cooldown_until,
+            entitlementsToken=self.entitlements_token,
         )
+
+
+def _compute_cooldown_until(last_removed_at: int | None, cooldown_days: int, current_ms: int) -> int | None:
+    if not last_removed_at or cooldown_days <= 0:
+        return None
+    until = int(last_removed_at) + cooldown_days * 86_400_000
+    return until if until > current_ms else None
+
+
+async def _get_trial_used(
+    db: aiosqlite.Connection,
+    email: str,
+    settings: Settings,
+) -> int:
+    email_hash = hash_trial_email(email, settings)
+    async with db.execute(
+        "SELECT used_count FROM ai_trial_ledger WHERE email_hash = ?",
+        (email_hash,),
+    ) as cur:
+        row = await cur.fetchone()
+    return int(row["used_count"]) if row else 0
 
 
 async def resolve_access_context(
     db: aiosqlite.Connection,
     user: dict[str, Any],
     current_ms: int | None = None,
+    settings: Settings | None = None,
+    *,
+    include_signed_token: bool = False,
 ) -> AccessContext:
+    cfg = get_settings() if settings is None else settings
     ts = now_ms() if current_ms is None else current_ms
     pending_cutoff = ts - 15 * 60 * 1000
     mkey = month_key_utc(ts)
 
     own_active = is_flag_active(user["is_premium"], user["premium_until"], ts)
     inherited = False
-    owner_row: dict[str, Any] | None = None
+    sponsor_row: dict[str, Any] | None = None
+    hh_cooldown_until: int | None = None
 
+    async with db.execute(
+        "SELECT owner_user_id, last_member_removed_at FROM households WHERE id = ?",
+        (user["household_id"],),
+    ) as cur:
+        hh_row = await cur.fetchone()
+    if hh_row is not None:
+        hh_cooldown_until = _compute_cooldown_until(
+            hh_row["last_member_removed_at"],
+            cfg.household_member_cooldown_days,
+            ts,
+        )
+
+    # Symmetric family inheritance (max 2 members): if the user doesn't have personal Premium,
+    # inherit from ANY household member with active Premium (prioritizing the owner).
     if not own_active:
         async with db.execute(
             """
-            SELECT u.id, u.is_premium, u.premium_until, u.ai_quota_limit
+            SELECT u.id, u.is_premium, u.premium_until, u.ai_quota_limit,
+                   CASE WHEN h.owner_user_id = u.id THEN 0 ELSE 1 END AS priority
             FROM households h
-            JOIN users u ON u.id = h.owner_user_id
-            WHERE h.id = ?
+            JOIN users u ON u.household_id = h.id
+            WHERE h.id = ? AND u.id != ?
+            ORDER BY priority ASC, u.created_at ASC
             """,
-            (user["household_id"],),
+            (user["household_id"], user["id"]),
         ) as cur:
-            row = await cur.fetchone()
-            if row is not None:
-                owner_row = dict(row)
-                if is_flag_active(owner_row["is_premium"], owner_row["premium_until"], ts):
-                    inherited = True
+            candidates = await cur.fetchall()
+        for row in candidates:
+            if is_flag_active(row["is_premium"], row["premium_until"], ts):
+                sponsor_row = dict(row)
+                inherited = True
+                break
 
     effective_active = own_active or inherited
 
@@ -82,22 +148,20 @@ async def resolve_access_context(
         quota_scope: Literal["USER", "HOUSEHOLD"] = "USER"
         quota_limit = max(0, int(user["ai_quota_limit"]))
         effective_until = user["premium_until"]
-        # Count owner's own usage PLUS usage by household members inheriting owner's Premium
-        # so family members and owner cannot double-spend the same quota pool.
+        # Count payer's own usage PLUS usage by non-premium household members inheriting
+        # this payer's Premium so a 2-person family shares one quota pool instead of doubling it.
         async with db.execute(
             """
             SELECT COUNT(*) AS cnt
             FROM ai_usage_logs l
             LEFT JOIN users u ON u.id = l.user_id
             WHERE l.month_key = ?
+              AND l.endpoint NOT LIKE '%_trial'
               AND (l.status = 'SUCCESS' OR (l.status = 'PENDING' AND l.created_at > ?))
               AND (
                 l.user_id = ?
                 OR (
                   l.household_id = ?
-                  AND EXISTS (
-                    SELECT 1 FROM households h WHERE h.id = ? AND h.owner_user_id = ?
-                  )
                   AND (
                     u.id IS NULL
                     OR u.is_premium = 0
@@ -106,22 +170,22 @@ async def resolve_access_context(
                 )
               )
             """,
-            (mkey, pending_cutoff, user["id"], user["household_id"], user["household_id"], user["id"], ts),
+            (mkey, pending_cutoff, user["id"], user["household_id"], ts),
         ) as cur:
             row = await cur.fetchone()
             quota_used = int(row["cnt"]) if row else 0
-    elif inherited and owner_row is not None:
-        # Family members without personal Premium share the owner's monthly AI quota
-        # to prevent multiplying free quotas by inviting extra accounts.
+    elif inherited and sponsor_row is not None:
+        # Non-premium partner shares the paying partner's monthly AI quota pool.
         quota_scope = "HOUSEHOLD"
-        quota_limit = max(0, int(owner_row["ai_quota_limit"]))
-        effective_until = owner_row["premium_until"]
+        quota_limit = max(0, int(sponsor_row["ai_quota_limit"]))
+        effective_until = sponsor_row["premium_until"]
         async with db.execute(
             """
             SELECT COUNT(*) AS cnt
             FROM ai_usage_logs l
             LEFT JOIN users u ON u.id = l.user_id
             WHERE l.household_id = ? AND l.month_key = ?
+              AND l.endpoint NOT LIKE '%_trial'
               AND (l.status = 'SUCCESS' OR (l.status = 'PENDING' AND l.created_at > ?))
               AND (
                 l.user_id = ?
@@ -130,7 +194,7 @@ async def resolve_access_context(
                 OR (u.premium_until IS NOT NULL AND u.premium_until <= ?)
               )
             """,
-            (user["household_id"], mkey, pending_cutoff, owner_row["id"], ts),
+            (user["household_id"], mkey, pending_cutoff, sponsor_row["id"], ts),
         ) as cur:
             row = await cur.fetchone()
             quota_used = int(row["cnt"]) if row else 0
@@ -143,6 +207,7 @@ async def resolve_access_context(
             SELECT COUNT(*) AS cnt
             FROM ai_usage_logs
             WHERE user_id = ? AND month_key = ?
+              AND endpoint NOT LIKE '%_trial'
               AND (status = 'SUCCESS' OR (status = 'PENDING' AND created_at > ?))
             """,
             (user["id"], mkey, pending_cutoff),
@@ -151,6 +216,35 @@ async def resolve_access_context(
             quota_used = int(row["cnt"]) if row else 0
 
     quota_remaining = max(0, quota_limit - quota_used)
+
+    trial_limit = max(0, int(cfg.free_ai_trial_limit))
+    trial_used = await _get_trial_used(db, user["email"], cfg)
+    trial_remaining = max(0, trial_limit - trial_used)
+
+    entitlements_token: str | None = None
+    if include_signed_token:
+        ttl_ms = max(1, int(cfg.entitlements_token_ttl_hours)) * 3_600_000
+        entitlements_token = sign_entitlements_token(
+            {
+                "uid": user["id"],
+                "hh": user["household_id"],
+                "tier": "PREMIUM" if effective_active else "FREE",
+                "prem": effective_active,
+                "own": own_active,
+                "inh": inherited,
+                "until": effective_until,
+                "sync": effective_active,
+                "files": effective_active,
+                "family": effective_active,
+                "aiMedia": effective_active,
+                "trialLim": trial_limit,
+                "trialRem": trial_remaining,
+                "maxMem": cfg.max_household_members,
+                "iat": ts,
+                "exp": ts + ttl_ms,
+            },
+            cfg,
+        )
 
     return AccessContext(
         user=user,
@@ -163,14 +257,21 @@ async def resolve_access_context(
         quota_remaining=quota_remaining,
         quota_scope=quota_scope,
         month_key=mkey,
+        max_household_members=cfg.max_household_members,
+        ai_trial_limit=trial_limit,
+        ai_trial_used=trial_used,
+        ai_trial_remaining=trial_remaining,
+        household_cooldown_until=hh_cooldown_until,
+        entitlements_token=entitlements_token,
     )
 
 
 async def require_premium(
     user: dict[str, Any] = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> AccessContext:
-    ctx = await resolve_access_context(db, user)
+    ctx = await resolve_access_context(db, user, settings=settings)
     if not ctx.is_premium_active:
         raise AppError(
             status.HTTP_403_FORBIDDEN,
@@ -178,6 +279,15 @@ async def require_premium(
             "Функция доступна в Premium-подписке",
         )
     return ctx
+
+
+async def require_ai_access(
+    user: dict[str, Any] = Depends(get_current_user),
+    db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AccessContext:
+    """Allows active Premium users (full quota + media) or Free users with remaining text-only trial."""
+    return await resolve_access_context(db, user, settings=settings)
 
 
 async def grant_premium_for_email(
@@ -239,7 +349,7 @@ async def grant_premium_for_email(
         SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit,
                is_admin, is_blocked, blocked_reason,
-               token_version, created_at, updated_at
+               token_version, last_household_left_at, created_at, updated_at
         FROM users WHERE id = ?
         """,
         (row["id"],),
@@ -277,7 +387,7 @@ async def revoke_premium_for_email(db: aiosqlite.Connection, email: str) -> dict
         SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
                is_premium, premium_until, ai_quota_limit,
                is_admin, is_blocked, blocked_reason,
-               token_version, created_at, updated_at
+               token_version, last_household_left_at, created_at, updated_at
         FROM users WHERE id = ?
         """,
         (row["id"],),
