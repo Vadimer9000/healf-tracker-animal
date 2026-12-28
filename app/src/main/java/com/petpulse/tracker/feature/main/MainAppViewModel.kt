@@ -48,6 +48,7 @@ import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
 import com.petpulse.tracker.core.preferences.AppIconManager
 import com.petpulse.tracker.core.preferences.AppIconOption
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.preferences.ThemeMode
 import com.petpulse.tracker.core.preferences.UserPreferences
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
@@ -275,10 +276,20 @@ class MainAppViewModel @Inject constructor(
     fun savePet(
         draft: PetDraft,
         newPhotoUri: Uri?,
+        onLimitReached: (String) -> Unit = {},
         onSaved: (pet: Pet, isNew: Boolean, photoError: String?) -> Unit
     ) {
         viewModelScope.launch {
             val isNew = draft.existingPet == null
+            val session = sessionStore.current()
+            val isPremium = session.isPremium
+            if (isNew) {
+                val totalPets = petRepository.countTotalNonDeletedPets()
+                if (!PremiumPolicy.canCreatePet(isPremium, totalPets)) {
+                    onLimitReached(PremiumPolicy.MSG_PET_LIMIT)
+                    return@launch
+                }
+            }
             val uuid = draft.existingPet?.uuid ?: UUID.randomUUID().toString()
             val existingPhotoPath = draft.existingPet?.photoPath
             var photoError: String? = null
@@ -337,17 +348,23 @@ class MainAppViewModel @Inject constructor(
                 chronicConditions = draft.chronicConditions?.trim()?.takeIf { it.isNotEmpty() },
                 vetNotes = draft.vetNotes?.trim()?.takeIf { it.isNotEmpty() },
                 weightUnit = draft.weightUnit,
-                customTempMin = draft.customTempMin,
-                customTempMax = draft.customTempMax,
-                customWeightDropPercent = draft.customWeightDropPercent,
-                targetWeightMinGrams = draft.targetWeightMinGrams,
-                targetWeightMaxGrams = draft.targetWeightMaxGrams,
-                enabledModules = draft.enabledModules,
+                customTempMin = if (isPremium) draft.customTempMin else draft.existingPet?.customTempMin,
+                customTempMax = if (isPremium) draft.customTempMax else draft.existingPet?.customTempMax,
+                customWeightDropPercent = if (isPremium) draft.customWeightDropPercent else draft.existingPet?.customWeightDropPercent,
+                targetWeightMinGrams = if (isPremium) draft.targetWeightMinGrams else draft.existingPet?.targetWeightMinGrams,
+                targetWeightMaxGrams = if (isPremium) draft.targetWeightMaxGrams else draft.existingPet?.targetWeightMaxGrams,
+                enabledModules = if (isPremium) {
+                    draft.enabledModules
+                } else {
+                    val existingHasBreathing = draft.existingPet?.enabledModules?.contains(PetModule.BREATHING_RR) == true
+                    if (existingHasBreathing) draft.enabledModules + PetModule.BREATHING_RR
+                    else draft.enabledModules - PetModule.BREATHING_RR
+                },
                 latestWeightGrams = if (isNew) initialWeightGrams else draft.existingPet?.latestWeightGrams,
                 latestTempCelsius = draft.existingPet?.latestTempCelsius,
                 isArchived = false,
                 sortOrder = draft.existingPet?.sortOrder ?: uiState.value.pets.size,
-                ownerUserId = draft.existingPet?.ownerUserId ?: sessionStore.current().userId.takeIf { it.isNotBlank() }
+                ownerUserId = draft.existingPet?.ownerUserId ?: session.userId.takeIf { it.isNotBlank() }
             )
 
             val saved = petRepository.savePet(petToSave)
@@ -387,7 +404,8 @@ class MainAppViewModel @Inject constructor(
                 )
             )
             val pet = petRepository.getPetById(petUuid)
-            val alertMessage = if (pet != null) {
+            val isPremium = sessionStore.current().isPremium
+            val alertMessage = if (pet != null && PremiumPolicy.isWeightAlertNotifyAllowed(isPremium)) {
                 val allWeights = vitalsRepository.observeWeightsForPet(petUuid).first()
                 WeightAlertNotifier.checkAndNotify(
                     context = context,
@@ -437,6 +455,9 @@ class MainAppViewModel @Inject constructor(
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
+            if (!PremiumPolicy.isBreathingAllowed(sessionStore.current().isPremium)) {
+                return@launch
+            }
             vitalsRepository.saveBreathing(
                 BreathingRecord(
                     uuid = UUID.randomUUID().toString(),

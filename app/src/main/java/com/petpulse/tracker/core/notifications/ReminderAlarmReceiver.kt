@@ -9,6 +9,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.petpulse.tracker.MainActivity
 import com.petpulse.tracker.R
 import com.petpulse.tracker.core.model.ReminderPriority
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,27 +37,40 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val prefs = runCatching {
-                    val entryPoint = EntryPointAccessors.fromApplication(
+                val entryPoint = runCatching {
+                    EntryPointAccessors.fromApplication(
                         appContext,
                         CareEntryPoint::class.java
                     )
-                    entryPoint.userPreferencesRepository().current()
+                }.getOrNull()
+                val isPremium = runCatching {
+                    entryPoint?.accountSessionStore()?.current()?.isPremium ?: false
+                }.getOrDefault(false)
+                val prefs = runCatching {
+                    entryPoint?.userPreferencesRepository()?.current()
                 }.getOrNull()
 
-                val snoozeMinutes = prefs?.snoozeMinutes ?: 60
+                val snoozeMinutes = if (isPremium) {
+                    prefs?.snoozeMinutes ?: PremiumPolicy.FREE_SNOOZE_MINUTES
+                } else {
+                    PremiumPolicy.FREE_SNOOZE_MINUTES
+                }
                 val snoozeLabel = when {
                     snoozeMinutes % 60 == 0 -> "+${snoozeMinutes / 60} ч"
                     else -> "+$snoozeMinutes мин"
                 }
 
-                val inQuietHours = prefs?.let {
-                    it.quietHoursEnabled && isMinuteInQuietWindow(
-                        nowMinutes = LocalTime.now().let { t -> t.hour * 60 + t.minute },
-                        startMinutes = it.quietHoursStartMinutes,
-                        endMinutes = it.quietHoursEndMinutes
-                    )
-                } ?: false
+                val inQuietHours = if (isPremium) {
+                    prefs?.let {
+                        it.quietHoursEnabled && isMinuteInQuietWindow(
+                            nowMinutes = LocalTime.now().let { t -> t.hour * 60 + t.minute },
+                            startMinutes = it.quietHoursStartMinutes,
+                            endMinutes = it.quietHoursEndMinutes
+                        )
+                    } ?: false
+                } else {
+                    false
+                }
 
                 val priority = ReminderPriority.entries.firstOrNull { it.name == priorityName }
                     ?: ReminderPriority.REGULAR

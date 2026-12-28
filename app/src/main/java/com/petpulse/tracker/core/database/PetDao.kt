@@ -31,6 +31,9 @@ interface PetDao {
     @Query("SELECT * FROM pets")
     suspend fun getAllPetsIncludingDeleted(): List<PetEntity>
 
+    @Query("SELECT COUNT(*) FROM pets WHERE isDeleted = 0")
+    suspend fun countTotalNonDeletedPets(): Int
+
     @Upsert
     suspend fun upsertPet(entity: PetEntity)
 

@@ -288,7 +288,8 @@ class AiJobMonitorWorker(
             if (pendingJobs.isEmpty()) return Result.success()
 
             val prefs = runCatching { prefsRepo.current() }.getOrNull()
-            val notifyEnabled = prefs?.aiRepliesNotifyEnabled ?: true
+            val isPremium = runCatching { sessionStore.current().isPremium }.getOrDefault(false)
+            val notifyEnabled = isPremium && (prefs?.aiRepliesNotifyEnabled ?: true)
             val showPreview = prefs?.aiRepliesShowPreview ?: true
 
             var stillRunning = false

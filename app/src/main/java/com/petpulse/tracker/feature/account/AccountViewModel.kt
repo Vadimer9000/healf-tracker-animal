@@ -6,12 +6,13 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
-import coil.imageLoader
+import com.petpulse.tracker.core.database.AccountDataVault
 import com.petpulse.tracker.core.database.PetPhotoStorage
 import com.petpulse.tracker.core.database.PetPulseDatabase
 import com.petpulse.tracker.core.database.ReminderRescheduler
 import com.petpulse.tracker.core.database.SyncAndAiDao
-import com.petpulse.tracker.core.notifications.AiChatPendingJobsStore
+import com.petpulse.tracker.core.network.api.AuthTokensResponse
+import com.petpulse.tracker.core.sync.AutoSyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -52,6 +53,8 @@ data class AccountUiState(
     val isAuthBusy: Boolean = false,
     val isRefreshingProfile: Boolean = false,
     val isSyncing: Boolean = false,
+    val isInitialSyncRunning: Boolean = false,
+    val initialSyncError: String? = null,
     val isHouseholdBusy: Boolean = false,
     val household: HouseholdSummaryDto? = null,
     val activeInvite: HouseholdInviteResponse? = null,
@@ -69,8 +72,19 @@ class AccountViewModel @Inject constructor(
     private val photoStorage: PetPhotoStorage,
     private val preferencesRepository: UserPreferencesRepository,
     private val database: PetPulseDatabase,
-    private val rescheduler: ReminderRescheduler
+    private val rescheduler: ReminderRescheduler,
+    private val accountDataVault: AccountDataVault,
+    private val autoSyncScheduler: AutoSyncScheduler
 ) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            val current = sessionStore.current()
+            if (current.isAuthenticated && current.userId.isNotBlank()) {
+                accountDataVault.ensureActiveOwnerMarked(current.userId)
+            }
+        }
+    }
 
     private val healthStatus = MutableStateFlow<HealthCheckStatus>(HealthCheckStatus.Idle)
     private val isAuthBusy = MutableStateFlow(false)
@@ -86,22 +100,27 @@ class AccountViewModel @Inject constructor(
         val auth: Boolean,
         val refresh: Boolean,
         val sync: Boolean,
-        val household: Boolean
+        val household: Boolean,
+        val initialSync: Boolean
     )
 
     private data class Messages(
         val error: String?,
-        val info: String?
+        val info: String?,
+        val initialSyncError: String?
     )
 
     private val busyFlags = combine(
         isAuthBusy,
         isRefreshingProfile,
         isSyncing,
-        isHouseholdBusy
-    ) { auth, refresh, sync, hh -> BusyFlags(auth, refresh, sync, hh) }
+        isHouseholdBusy,
+        autoSyncScheduler.isInitialSyncRunning
+    ) { auth, refresh, sync, hh, initSync -> BusyFlags(auth, refresh, sync, hh, initSync) }
 
-    private val messages = combine(errorMessage, infoMessage) { err, info -> Messages(err, info) }
+    private val messages = combine(errorMessage, infoMessage, autoSyncScheduler.initialSyncError) { err, info, initErr ->
+        Messages(err, info, initErr)
+    }
 
     val uiState: StateFlow<AccountUiState> = combine(
         sessionStore.session,
@@ -118,6 +137,8 @@ class AccountViewModel @Inject constructor(
             isAuthBusy = busy.auth,
             isRefreshingProfile = busy.refresh,
             isSyncing = busy.sync,
+            isInitialSyncRunning = busy.initialSync,
+            initialSyncError = hhBundle.third.initialSyncError,
             isHouseholdBusy = busy.household,
             household = hhBundle.first,
             activeInvite = hhBundle.second,
@@ -175,33 +196,44 @@ class AccountViewModel @Inject constructor(
             isAuthBusy.value = true
             clearMessages()
             sessionStore.setServerBaseUrl(normalized)
-            when (val res = apiClient.login(email, password)) {
+            when (val res = apiClient.login(email, password, persistSession = false)) {
                 is ApiResult.Success -> {
+                    val prev = sessionStore.current()
+                    val restored = accountDataVault.switchToUser(
+                        previousUserId = prev.userId,
+                        previousLastSyncServerTs = prev.lastSyncServerTs,
+                        previousLastSyncLocalAt = prev.lastSyncLocalAt,
+                        targetUserId = res.data.user.id
+                    )
+                    sessionStore.saveAuthResponse(
+                        response = res.data,
+                        overrideLastSyncServerTs = restored.lastSyncServerTs,
+                        overrideLastSyncLocalAt = restored.lastSyncLocalAt
+                    )
                     household.value = res.data.user.household
-                    res.data.user.household?.let { hh ->
+                    activeInvite.value = res.data.user.household?.let { hh ->
                         if (!hh.activeInviteCode.isNullOrBlank() && hh.activeInviteExpiresAt != null) {
-                            activeInvite.value = HouseholdInviteResponse(
+                            HouseholdInviteResponse(
                                 code = hh.activeInviteCode,
                                 householdId = hh.id,
                                 expiresAt = hh.activeInviteExpiresAt
                             )
+                        } else {
+                            null
                         }
                     }
                     val isPrem = res.data.user.premiumStatus?.isPremium ?: res.data.user.isPremium
-                    syncPeriodicWorkerState(isPrem)
+                    rescheduler.rescheduleAll()
                     syncAvatarIfNeeded(res.data.user.avatarFileId)
-                    if (isPrem) {
-                        sessionStore.resetSyncCursor()
-                        when (val outcome = syncEngine.syncNow(forceFullPull = true)) {
-                            is SyncOutcome.Success -> {
-                                infoMessage.value = "Вход выполнен · загружено из облака: ${outcome.pulledCount}"
-                            }
-                            else -> {
-                                infoMessage.value = "Вход выполнен"
-                            }
-                        }
+                    // Run initial cloud sync in the background with a visible status banner
+                    autoSyncScheduler.onAccountSwitched(
+                        isPremium = isPrem,
+                        forceFullPull = !restored.restoredFromSnapshot
+                    )
+                    infoMessage.value = if (restored.restoredFromSnapshot) {
+                        "Вход выполнен · данные восстановлены"
                     } else {
-                        infoMessage.value = "Вход выполнен"
+                        "Вход выполнен"
                     }
                     onSuccess()
                 }
@@ -238,10 +270,25 @@ class AccountViewModel @Inject constructor(
             isAuthBusy.value = true
             clearMessages()
             sessionStore.setServerBaseUrl(normalized)
-            when (val res = apiClient.register(email = email, password = password, displayName = displayName)) {
+            when (val res = apiClient.register(email = email, password = password, displayName = displayName, persistSession = false)) {
                 is ApiResult.Success -> {
+                    val prev = sessionStore.current()
+                    val restored = accountDataVault.switchToUser(
+                        previousUserId = prev.userId,
+                        previousLastSyncServerTs = prev.lastSyncServerTs,
+                        previousLastSyncLocalAt = prev.lastSyncLocalAt,
+                        targetUserId = res.data.user.id
+                    )
+                    sessionStore.saveAuthResponse(
+                        response = res.data,
+                        overrideLastSyncServerTs = restored.lastSyncServerTs,
+                        overrideLastSyncLocalAt = restored.lastSyncLocalAt
+                    )
                     household.value = res.data.user.household
-                    syncPeriodicWorkerState(res.data.user.premiumStatus?.isPremium ?: res.data.user.isPremium)
+                    activeInvite.value = null
+                    val isPrem = res.data.user.premiumStatus?.isPremium ?: res.data.user.isPremium
+                    rescheduler.rescheduleAll()
+                    autoSyncScheduler.onAccountSwitched(isPremium = isPrem, forceFullPull = false)
                     infoMessage.value = "Аккаунт создан"
                     onSuccess()
                 }
@@ -471,21 +518,6 @@ class AccountViewModel @Inject constructor(
         }
     }
 
-    @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    private suspend fun wipeLocalDataForAccountExit() {
-        withContext(Dispatchers.IO) {
-            AiChatPendingJobsStore.clearAll(context)
-            context.getSharedPreferences("petpulse_alarm_prefs", Context.MODE_PRIVATE).edit().clear().apply()
-            database.clearAllTables()
-            photoStorage.clearAllMedia()
-            deleteLocalAvatarFilesSync()
-            runCatching { context.imageLoader.memoryCache?.clear() }
-            runCatching { context.imageLoader.diskCache?.clear() }
-            preferencesRepository.setLastSelectedPetUuid(null)
-        }
-        rescheduler.rescheduleAll()
-    }
-
     private suspend fun retainOnlyUserPetsLocally(currentUserId: String) {
         withContext(Dispatchers.IO) {
             database.withTransaction {
@@ -530,17 +562,99 @@ class AccountViewModel @Inject constructor(
         }
     }
 
+    fun switchToImpersonatedSession(tokens: AuthTokensResponse, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            val prev = sessionStore.current()
+            // Preserve the admin's original session so they can return with one tap.
+            sessionStore.saveAdminReturnBackupIfNotImpersonating()
+            val restored = accountDataVault.switchToUser(
+                previousUserId = prev.userId,
+                previousLastSyncServerTs = prev.lastSyncServerTs,
+                previousLastSyncLocalAt = prev.lastSyncLocalAt,
+                targetUserId = tokens.user.id
+            )
+            sessionStore.saveAuthResponse(
+                response = tokens,
+                overrideLastSyncServerTs = restored.lastSyncServerTs,
+                overrideLastSyncLocalAt = restored.lastSyncLocalAt
+            )
+            household.value = tokens.user.household
+            activeInvite.value = tokens.user.household?.let { hh ->
+                if (!hh.activeInviteCode.isNullOrBlank() && hh.activeInviteExpiresAt != null) {
+                    HouseholdInviteResponse(hh.activeInviteCode, hh.id, hh.activeInviteExpiresAt)
+                } else {
+                    null
+                }
+            }
+            val isPrem = tokens.user.premiumStatus?.isPremium ?: tokens.user.isPremium
+            rescheduler.rescheduleAll()
+            syncAvatarIfNeeded(tokens.user.avatarFileId)
+            autoSyncScheduler.onAccountSwitched(
+                isPremium = isPrem,
+                forceFullPull = !restored.restoredFromSnapshot
+            )
+            isAuthBusy.value = false
+            onDone()
+        }
+    }
+
+    fun returnToAdminAccount(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            isAuthBusy.value = true
+            clearMessages()
+            val backup = sessionStore.peekAdminReturnBackup()
+            if (backup == null) {
+                isAuthBusy.value = false
+                onDone(false, "Сессия администратора не найдена")
+                return@launch
+            }
+            val current = sessionStore.current()
+            val restored = accountDataVault.switchToUser(
+                previousUserId = current.userId,
+                previousLastSyncServerTs = current.lastSyncServerTs,
+                previousLastSyncLocalAt = current.lastSyncLocalAt,
+                targetUserId = backup.userId
+            )
+            sessionStore.restoreAdminReturnBackup(
+                overrideLastSyncServerTs = restored.lastSyncServerTs,
+                overrideLastSyncLocalAt = restored.lastSyncLocalAt
+            )
+            household.value = null
+            activeInvite.value = null
+            rescheduler.rescheduleAll()
+            syncAvatarIfNeeded(backup.avatarFileId)
+            autoSyncScheduler.onAccountSwitched(
+                isPremium = backup.isPremium,
+                forceFullPull = !restored.restoredFromSnapshot
+            )
+            // Refresh admin profile silently so permissions/quota are up to date
+            refreshProfile { }
+            isAuthBusy.value = false
+            onDone(true, "Вы вернулись в аккаунт ${backup.email}")
+        }
+    }
+
     fun logoutAll(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
             isAuthBusy.value = true
             clearMessages()
-            if (sessionStore.current().canUseCloudFeatures) {
+            val prev = sessionStore.current()
+            if (prev.canUseCloudFeatures) {
                 runCatching { syncEngine.syncNow() }
             }
-            when (val res = apiClient.logoutAll()) {
+            when (val res = apiClient.logoutAll(clearLocalSession = false)) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
-                    wipeLocalDataForAccountExit()
+                    // Park current user's data instead of deleting it.
+                    accountDataVault.parkCurrentUser(
+                        ownerUserId = prev.userId,
+                        lastSyncServerTs = prev.lastSyncServerTs,
+                        lastSyncLocalAt = prev.lastSyncLocalAt
+                    )
+                    sessionStore.clearAuthKeepingServerUrl()
+                    rescheduler.rescheduleAll()
                     household.value = null
                     activeInvite.value = null
                     infoMessage.value = "Выход выполнен на всех устройствах"
@@ -621,10 +735,12 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             isAuthBusy.value = true
             clearMessages()
+            val targetUserId = sessionStore.current().userId
             when (val res = apiClient.deleteAccount(password)) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
-                    wipeLocalDataForAccountExit()
+                    accountDataVault.deleteAccountData(targetUserId)
+                    rescheduler.rescheduleAll()
                     household.value = null
                     activeInvite.value = null
                     infoMessage.value = "Аккаунт удалён"
@@ -716,12 +832,20 @@ class AccountViewModel @Inject constructor(
         viewModelScope.launch {
             isAuthBusy.value = true
             clearMessages()
-            if (sessionStore.current().canUseCloudFeatures) {
+            val prev = sessionStore.current()
+            if (prev.canUseCloudFeatures) {
                 runCatching { syncEngine.syncNow() }
             }
             BackgroundSyncWorker.cancelPeriodicSync(context)
-            apiClient.logout()
-            wipeLocalDataForAccountExit()
+            apiClient.logout(clearLocalSession = false)
+            // Park current user's data into their per-user vault instead of deleting it.
+            accountDataVault.parkCurrentUser(
+                ownerUserId = prev.userId,
+                lastSyncServerTs = prev.lastSyncServerTs,
+                lastSyncLocalAt = prev.lastSyncLocalAt
+            )
+            sessionStore.clearAuthKeepingServerUrl()
+            rescheduler.rescheduleAll()
             household.value = null
             activeInvite.value = null
             infoMessage.value = "Вы вышли из аккаунта"

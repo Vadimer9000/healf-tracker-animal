@@ -13,6 +13,7 @@ interface PetRepository {
     fun observeArchivedPets(): Flow<List<Pet>>
     fun observePetById(uuid: String): Flow<Pet?>
     suspend fun getPetById(uuid: String): Pet?
+    suspend fun countTotalNonDeletedPets(): Int
     suspend fun savePet(pet: Pet): Pet
     suspend fun softDeletePet(uuid: String)
     suspend fun archivePet(uuid: String, archived: Boolean = true)
@@ -44,6 +45,9 @@ class PetRepositoryImpl(
 
     override suspend fun getPetById(uuid: String): Pet? =
         petDao.getPetById(uuid)?.toDomain()
+
+    override suspend fun countTotalNonDeletedPets(): Int =
+        petDao.countTotalNonDeletedPets()
 
     override suspend fun savePet(pet: Pet): Pet {
         val now = clock()

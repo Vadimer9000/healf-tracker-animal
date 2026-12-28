@@ -67,7 +67,8 @@ class PetPulseApiClient @Inject constructor(
         email: String,
         password: String,
         displayName: String,
-        householdName: String? = null
+        householdName: String? = null,
+        persistSession: Boolean = true
     ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrlOrNull() ?: return@withContext invalidUrlError()
         val body = ApiJson.instance.encodeToString(
@@ -86,14 +87,17 @@ class PetPulseApiClient @Inject constructor(
         val result = executeJson(defaultClient, request, AuthTokensResponse.serializer())
         if (result is ApiResult.Success) {
             fetchAndCacheEntitlementsKeyIfNeeded(baseUrl)
-            sessionStore.saveAuthResponse(result.data)
+            if (persistSession) {
+                sessionStore.saveAuthResponse(result.data)
+            }
         }
         result
     }
 
     suspend fun login(
         email: String,
-        password: String
+        password: String,
+        persistSession: Boolean = true
     ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrlOrNull() ?: return@withContext invalidUrlError()
         val body = ApiJson.instance.encodeToString(
@@ -107,12 +111,14 @@ class PetPulseApiClient @Inject constructor(
         val result = executeJson(defaultClient, request, AuthTokensResponse.serializer())
         if (result is ApiResult.Success) {
             fetchAndCacheEntitlementsKeyIfNeeded(baseUrl)
-            sessionStore.saveAuthResponse(result.data)
+            if (persistSession) {
+                sessionStore.saveAuthResponse(result.data)
+            }
         }
         result
     }
 
-    suspend fun logout(): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+    suspend fun logout(clearLocalSession: Boolean = true): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
         val session = sessionStore.current()
         val baseUrl = ServerUrlNormalizer.normalize(session.serverBaseUrl)
         val refresh = session.refreshToken
@@ -129,7 +135,9 @@ class PetPulseApiClient @Inject constructor(
         } else {
             ApiResult.Success(StatusResponse("ok"))
         }
-        sessionStore.clearAuthKeepingServerUrl()
+        if (clearLocalSession) {
+            sessionStore.clearAuthKeepingServerUrl()
+        }
         result
     }
 
@@ -263,14 +271,14 @@ class PetPulseApiClient @Inject constructor(
         result
     }
 
-    suspend fun logoutAll(): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+    suspend fun logoutAll(clearLocalSession: Boolean = true): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
         val result = executeAuthorizedJson(
             client = defaultClient,
             path = "/v1/auth/logout-all",
             serializer = StatusResponse.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).post("{}".toRequestBody(JSON_MEDIA_TYPE)) }
         )
-        if (result is ApiResult.Success) {
+        if (result is ApiResult.Success && clearLocalSession) {
             sessionStore.clearAuthKeepingServerUrl()
         }
         result
@@ -811,7 +819,10 @@ class PetPulseApiClient @Inject constructor(
         )
     }
 
-    suspend fun adminImpersonateUser(userId: String): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
+    suspend fun adminImpersonateUser(
+        userId: String,
+        persistSession: Boolean = true
+    ): ApiResult<AuthTokensResponse> = withContext(Dispatchers.IO) {
         val empty = "{}".toRequestBody(JSON_MEDIA_TYPE)
         val result = executeAuthorizedJson(
             client = defaultClient,
@@ -820,7 +831,10 @@ class PetPulseApiClient @Inject constructor(
             requestBuilder = { url -> Request.Builder().url(url).post(empty) }
         )
         if (result is ApiResult.Success) {
-            sessionStore.saveAuthResponse(result.data)
+            currentBaseUrlOrNull()?.let { fetchAndCacheEntitlementsKeyIfNeeded(it) }
+            if (persistSession) {
+                sessionStore.saveAuthResponse(result.data)
+            }
         }
         result
     }

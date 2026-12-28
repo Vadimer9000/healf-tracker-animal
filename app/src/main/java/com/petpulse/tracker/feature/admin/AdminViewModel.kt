@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.petpulse.tracker.core.network.api.AdminStatsResponse
 import com.petpulse.tracker.core.network.api.AdminUserItemDto
 import com.petpulse.tracker.core.network.api.ApiResult
+import com.petpulse.tracker.core.network.api.AuthTokensResponse
 import com.petpulse.tracker.core.network.api.PetPulseApiClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -187,17 +188,17 @@ class AdminViewModel @Inject constructor(
         )
     }
 
-    fun impersonate(user: AdminUserItemDto, onDone: (Boolean, String) -> Unit) {
+    fun impersonate(user: AdminUserItemDto, onDone: (Boolean, String, AuthTokensResponse?) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isActionBusy = true, errorMessage = null) }
-            when (val res = apiClient.adminImpersonateUser(user.id)) {
+            when (val res = apiClient.adminImpersonateUser(user.id, persistSession = false)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isActionBusy = false) }
-                    onDone(true, "Вы вошли как ${res.data.user.email}")
+                    onDone(true, "Вы вошли как ${res.data.user.email}", res.data)
                 }
                 is ApiResult.Error -> {
                     _uiState.update { it.copy(isActionBusy = false, errorMessage = res.message) }
-                    onDone(false, res.message)
+                    onDone(false, res.message, null)
                 }
             }
         }

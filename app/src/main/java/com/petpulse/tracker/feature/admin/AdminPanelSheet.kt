@@ -78,6 +78,7 @@ import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.network.api.AdminStatsResponse
 import com.petpulse.tracker.core.network.api.AdminUserItemDto
+import com.petpulse.tracker.core.network.api.AuthTokensResponse
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
@@ -96,7 +97,7 @@ fun AdminPanelSheet(
     currentUserId: String,
     onDismiss: () -> Unit,
     onToast: (String) -> Unit,
-    onImpersonated: () -> Unit,
+    onImpersonated: (AuthTokensResponse) -> Unit,
     viewModel: AdminViewModel = hiltViewModel()
 ) {
     BackHandler(enabled = visible) { onDismiss() }
@@ -339,11 +340,11 @@ fun AdminPanelSheet(
                     }
                 },
                 onImpersonate = {
-                    viewModel.impersonate(user) { ok, msg ->
+                    viewModel.impersonate(user) { ok, msg, tokens ->
                         onToast(msg)
-                        if (ok) {
+                        if (ok && tokens != null) {
                             selectedUser = null
-                            onImpersonated()
+                            onImpersonated(tokens)
                         }
                     }
                 },

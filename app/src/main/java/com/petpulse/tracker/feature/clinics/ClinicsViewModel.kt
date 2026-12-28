@@ -21,9 +21,11 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.VetClinic
 import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
+import com.petpulse.tracker.core.network.api.AccountSessionStore
 import com.petpulse.tracker.core.network.osm.OsmSearchResult
 import com.petpulse.tracker.core.network.osm.OsmVetClinicService
 import com.petpulse.tracker.core.notifications.WeightAlertNotifier
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -112,7 +114,8 @@ class ClinicsViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val osmService: OsmVetClinicService,
     private val photoStorage: PetPhotoStorage,
-    private val rescheduler: ReminderRescheduler
+    private val rescheduler: ReminderRescheduler,
+    private val sessionStore: AccountSessionStore
 ) : ViewModel() {
 
     private val osmStateFlow = MutableStateFlow(OsmDirectoryState())
@@ -338,9 +341,12 @@ class ClinicsViewModel @Inject constructor(
                                 updatedAt = now
                             )
                         )
-                        petRepository.getPetById(request.petUuid)?.let { pet ->
-                            val allWeights = vitalsRepository.observeWeightsForPet(request.petUuid).first()
-                            WeightAlertNotifier.checkAndNotify(context, pet, allWeights)
+                        val isPremium = runCatching { sessionStore.current().isPremium }.getOrDefault(false)
+                        if (PremiumPolicy.isWeightAlertNotifyAllowed(isPremium)) {
+                            petRepository.getPetById(request.petUuid)?.let { pet ->
+                                val allWeights = vitalsRepository.observeWeightsForPet(request.petUuid).first()
+                                WeightAlertNotifier.checkAndNotify(context, pet, allWeights)
+                            }
                         }
                     }
                     request.tempCelsiusAtVisit?.let { temp ->

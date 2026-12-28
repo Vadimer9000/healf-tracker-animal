@@ -49,8 +49,10 @@ import com.petpulse.tracker.core.model.VetDoctor
 import com.petpulse.tracker.core.model.VetVisit
 import com.petpulse.tracker.core.model.WeightRecord
 import com.petpulse.tracker.core.model.WeightUnit
+import com.petpulse.tracker.core.network.api.AccountSessionStore
 import com.petpulse.tracker.core.network.api.ApiJson
 import com.petpulse.tracker.core.network.api.ProposedChatActionDto
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.sync.SyncPayloadHelper
 import com.petpulse.tracker.feature.ai.AiDraftMapper
 import kotlinx.coroutines.flow.first
@@ -91,7 +93,8 @@ class AiChatActionExecutor @Inject constructor(
     private val customMetricRepository: CustomMetricRepository,
     private val aiChatRepository: AiChatRepository,
     private val photoStorage: PetPhotoStorage,
-    private val rescheduler: ReminderRescheduler
+    private val rescheduler: ReminderRescheduler,
+    private val sessionStore: AccountSessionStore
 ) {
     suspend fun buildHouseholdContextJson(activePetUuid: String?): String {
         val pets = petRepository.observeActivePets().first()
@@ -616,6 +619,10 @@ class AiChatActionExecutor @Inject constructor(
             return Triple(existing.uuid, prev, null)
         }
         val existing = id?.let { petRepository.getPetById(it) }
+        val isPremium = runCatching { sessionStore.current().isPremium }.getOrDefault(false)
+        if (existing == null && !PremiumPolicy.canCreatePet(isPremium, petRepository.countTotalNonDeletedPets())) {
+            throw IllegalStateException(PremiumPolicy.MSG_PET_LIMIT)
+        }
         val prev = existing?.let { ApiJson.instance.encodeToString(Pet.serializer(), it) }
         val species = data.str("species")?.let { raw -> runCatching { PetSpecies.valueOf(raw) }.getOrNull() }
             ?: existing?.species ?: PetSpecies.DOG
@@ -642,12 +649,12 @@ class AiChatActionExecutor @Inject constructor(
             chronicConditions = if (data.containsKey("chronicConditions")) data.str("chronicConditions") else existing?.chronicConditions,
             vetNotes = if (data.containsKey("vetNotes")) data.str("vetNotes") else existing?.vetNotes,
             weightUnit = unit,
-            customTempMin = if (data.containsKey("customTempMin")) data.float("customTempMin") else existing?.customTempMin,
-            customTempMax = if (data.containsKey("customTempMax")) data.float("customTempMax") else existing?.customTempMax,
-            customWeightDropPercent = if (data.containsKey("customWeightDropPercent")) data.float("customWeightDropPercent") else existing?.customWeightDropPercent,
-            targetWeightMinGrams = if (data.containsKey("targetWeightMinGrams")) data.float("targetWeightMinGrams") else existing?.targetWeightMinGrams,
-            targetWeightMaxGrams = if (data.containsKey("targetWeightMaxGrams")) data.float("targetWeightMaxGrams") else existing?.targetWeightMaxGrams,
-            enabledModules = existing?.enabledModules ?: preset.defaultModules,
+            customTempMin = if (isPremium && data.containsKey("customTempMin")) data.float("customTempMin") else existing?.customTempMin,
+            customTempMax = if (isPremium && data.containsKey("customTempMax")) data.float("customTempMax") else existing?.customTempMax,
+            customWeightDropPercent = if (isPremium && data.containsKey("customWeightDropPercent")) data.float("customWeightDropPercent") else existing?.customWeightDropPercent,
+            targetWeightMinGrams = if (isPremium && data.containsKey("targetWeightMinGrams")) data.float("targetWeightMinGrams") else existing?.targetWeightMinGrams,
+            targetWeightMaxGrams = if (isPremium && data.containsKey("targetWeightMaxGrams")) data.float("targetWeightMaxGrams") else existing?.targetWeightMaxGrams,
+            enabledModules = existing?.enabledModules ?: if (isPremium) preset.defaultModules else (preset.defaultModules - com.petpulse.tracker.core.model.PetModule.BREATHING_RR),
             latestWeightGrams = existing?.latestWeightGrams,
             latestTempCelsius = existing?.latestTempCelsius,
             isArchived = existing?.isArchived ?: false,
@@ -691,7 +698,8 @@ class AiChatActionExecutor @Inject constructor(
         )
         val saved = vitalsRepository.saveWeight(model)
         val pet = petRepository.getPetById(resolvedPet)
-        if (pet != null) {
+        val isPremium = runCatching { sessionStore.current().isPremium }.getOrDefault(false)
+        if (pet != null && PremiumPolicy.isWeightAlertNotifyAllowed(isPremium)) {
             val allWeights = vitalsRepository.observeWeightsForPet(resolvedPet).first()
             WeightAlertNotifier.checkAndNotify(context, pet, allWeights)?.let(onAlert)
         }
@@ -747,6 +755,10 @@ class AiChatActionExecutor @Inject constructor(
             val target = existing ?: throw IllegalStateException("Запись ЧДД не найдена")
             vitalsRepository.softDeleteBreathing(target.uuid)
             return Triple(target.uuid, prev, null)
+        }
+        val isPremium = runCatching { sessionStore.current().isPremium }.getOrDefault(false)
+        if (!PremiumPolicy.isBreathingAllowed(isPremium)) {
+            throw IllegalStateException(PremiumPolicy.MSG_BREATHING_PREMIUM)
         }
         val resolvedPet = petUuid ?: existing?.petUuid ?: throw IllegalArgumentException("Не выбран питомец")
         val bpm = data.int("breathsPerMinute") ?: existing?.breathsPerMinute ?: throw IllegalArgumentException("Не указано значение ЧДД")

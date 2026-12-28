@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -78,6 +81,7 @@ import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.TemperatureRecord
 import com.petpulse.tracker.core.model.TreatmentEpisode
@@ -359,9 +363,14 @@ fun MainAppShell(
     }
 
     val openAddWizard: () -> Unit = {
-        editingPet = null
-        editPetExpandModules = false
-        showAddEditSheet = true
+        val totalPets = state.pets.size + state.archivedPets.size
+        if (!PremiumPolicy.canCreatePet(accountState.session.isPremium, totalPets)) {
+            toastState.show(PremiumPolicy.MSG_PET_LIMIT)
+        } else {
+            editingPet = null
+            editPetExpandModules = false
+            showAddEditSheet = true
+        }
     }
 
     val openEditWizard: (Pet) -> Unit = { pet ->
@@ -380,6 +389,8 @@ fun MainAppShell(
         if (pet == null) {
             toastState.show("Сначала добавьте питомца")
             openAddWizard()
+        } else if (sheetType == VitalSheetType.BREATHING && !PremiumPolicy.isBreathingAllowed(accountState.session.isPremium)) {
+            toastState.show(PremiumPolicy.MSG_BREATHING_PREMIUM)
         } else {
             editingWeightRecord = null
             editingTempRecord = null
@@ -453,13 +464,21 @@ fun MainAppShell(
                             }
                         },
                         onAddCustomMetricClick = { pet, editing ->
-                            customMetricTargetPet = pet
-                            editingCustomMetric = editing
-                            showCustomMetricSheet = true
+                            if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                                toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                            } else {
+                                customMetricTargetPet = pet
+                                editingCustomMetric = editing
+                                showCustomMetricSheet = true
+                            }
                         },
                         onRecordCustomMetricClick = { pet, def, lastVal ->
-                            editingCustomRecord = null
-                            recordingCustomMetric = Triple(pet, def, lastVal)
+                            if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                                toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                            } else {
+                                editingCustomRecord = null
+                                recordingCustomMetric = Triple(pet, def, lastVal)
+                            }
                         },
                         onExportPdfClick = { pet -> pdfExportPet = pet },
                         onOpenAiAnalysis = { pet ->
@@ -497,13 +516,21 @@ fun MainAppShell(
                         onOpenManageModules = openManageModulesWizard,
                         onRequestEntryAction = { entry -> medcardEntryPendingAction = entry },
                         onOpenAddCustomMetric = { pet, editing ->
-                            customMetricTargetPet = pet
-                            editingCustomMetric = editing
-                            showCustomMetricSheet = true
+                            if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                                toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                            } else {
+                                customMetricTargetPet = pet
+                                editingCustomMetric = editing
+                                showCustomMetricSheet = true
+                            }
                         },
                         onOpenAddCustomMetricRecord = { pet, def, lastVal ->
-                            editingCustomRecord = null
-                            recordingCustomMetric = Triple(pet, def, lastVal)
+                            if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                                toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                            } else {
+                                editingCustomRecord = null
+                                recordingCustomMetric = Triple(pet, def, lastVal)
+                            }
                         },
                         viewModel = medcardViewModel
                     )
@@ -567,6 +594,76 @@ fun MainAppShell(
                         .navigationBarsPadding()
                         .padding(bottom = 96.dp)
                 )
+            }
+
+            // Top floating status banners (admin impersonation return & initial cloud sync)
+            if (accountState.session.isImpersonating || accountState.isInitialSyncRunning) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (accountState.session.isImpersonating) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.honey.copy(alpha = if (colors.isDark) 0.92f else 0.95f))
+                                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Режим просмотра: ${accountState.session.email}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.onPrimary,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Вернуться",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = colors.onPrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(PetPulseRadii.Pill))
+                                    .background(colors.textPrimary.copy(alpha = 0.18f))
+                                    .clickable {
+                                        accountViewModel.returnToAdminAccount { _, msg ->
+                                            toastState.show(msg)
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (accountState.isInitialSyncRunning) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.glassSurfaceFallback.copy(alpha = 0.94f))
+                                .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Medium))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primary
+                            )
+                            Text(
+                                text = "Синхронизация данных с облаком…",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
             }
 
             // Main floating bottom dock
@@ -837,8 +934,12 @@ fun MainAppShell(
                                             activeVitalSheet = VitalSheetType.TEMPERATURE
                                         }
                                         is TimelineEntry.CustomMetric -> {
-                                            editingCustomRecord = target.record
-                                            recordingCustomMetric = Triple(pet, target.metric, target.record.value)
+                                            if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                                                toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                                            } else {
+                                                editingCustomRecord = target.record
+                                                recordingCustomMetric = Triple(pet, target.metric, target.record.value)
+                                            }
                                         }
                                         is TimelineEntry.Visit -> {
                                             visitTargetPet = pet
@@ -893,6 +994,8 @@ fun MainAppShell(
                 nextAccentIndex = state.pets.size,
                 customMetrics = editingPet?.let { state.customMetricsByPet[it.uuid].orEmpty() }.orEmpty(),
                 initialExpandModules = editPetExpandModules,
+                isPremium = accountState.session.isPremium,
+                onPremiumLocked = { msg -> toastState.show(msg) },
                 onDismiss = {
                     showAddEditSheet = false
                     editingPet = null
@@ -900,7 +1003,13 @@ fun MainAppShell(
                 },
                 onSave = { draft, photoUri ->
                     val openedFromMedcard = editPetExpandModules
-                    viewModel.savePet(draft, photoUri) { _, isNew, photoError ->
+                    viewModel.savePet(
+                        draft = draft,
+                        newPhotoUri = photoUri,
+                        onLimitReached = { msg ->
+                            toastState.show(msg)
+                        }
+                    ) { _, isNew, photoError ->
                         showAddEditSheet = false
                         editingPet = null
                         editPetExpandModules = false
@@ -918,14 +1027,22 @@ fun MainAppShell(
                 onArchiveClick = { pet -> petPendingArchive = pet },
                 onDeleteClick = { pet -> petPendingDelete = pet },
                 onAddCustomMetric = { pet ->
-                    customMetricTargetPet = pet
-                    editingCustomMetric = null
-                    showCustomMetricSheet = true
+                    if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                        toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                    } else {
+                        customMetricTargetPet = pet
+                        editingCustomMetric = null
+                        showCustomMetricSheet = true
+                    }
                 },
                 onEditCustomMetric = { pet, def ->
-                    customMetricTargetPet = pet
-                    editingCustomMetric = def
-                    showCustomMetricSheet = true
+                    if (!PremiumPolicy.isCustomMetricsAllowed(accountState.session.isPremium)) {
+                        toastState.show(PremiumPolicy.MSG_CUSTOM_METRICS_PREMIUM)
+                    } else {
+                        customMetricTargetPet = pet
+                        editingCustomMetric = def
+                        showCustomMetricSheet = true
+                    }
                 },
                 onToggleCustomMetricEnabled = { def, enabled ->
                     medcardViewModel.setCustomMetricEnabled(def.uuid, enabled) {
@@ -1732,6 +1849,12 @@ fun MainAppShell(
                 onOpenAccountSettings = {
                     showAccountSheet = false
                     showAccountSettingsSheet = true
+                },
+                onReturnToAdmin = {
+                    showAccountSheet = false
+                    accountViewModel.returnToAdminAccount { _, msg ->
+                        toastState.show(msg)
+                    }
                 }
             )
 
@@ -1776,10 +1899,10 @@ fun MainAppShell(
                 currentUserId = accountState.session.userId,
                 onDismiss = { showAdminPanelSheet = false },
                 onToast = { msg -> toastState.show(msg) },
-                onImpersonated = {
+                onImpersonated = { tokens ->
                     showAdminPanelSheet = false
                     showSettingsSheet = false
-                    accountViewModel.refreshProfile { }
+                    accountViewModel.switchToImpersonatedSession(tokens)
                 }
             )
 

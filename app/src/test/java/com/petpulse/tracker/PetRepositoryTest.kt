@@ -46,6 +46,8 @@ private class FakePetDao : PetDao {
 
     override suspend fun getAllPetsIncludingDeleted(): List<PetEntity> = store.value.values.toList()
 
+    override suspend fun countTotalNonDeletedPets(): Int = store.value.values.count { !it.isDeleted }
+
     override suspend fun upsertPet(entity: PetEntity) {
         val next = LinkedHashMap(store.value)
         next[entity.uuid] = entity

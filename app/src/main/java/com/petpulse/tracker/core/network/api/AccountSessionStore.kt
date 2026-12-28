@@ -17,9 +17,43 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+
+@Serializable
+data class AdminImpersonationBackup(
+    val accessToken: String,
+    val refreshToken: String,
+    val userId: String,
+    val email: String,
+    val displayName: String,
+    val avatarFileId: String? = null,
+    val localAvatarPath: String? = null,
+    val birthDate: String? = null,
+    val householdId: String = "",
+    val householdName: String = "",
+    val isHouseholdOwner: Boolean = false,
+    val isPremium: Boolean = false,
+    val isAdmin: Boolean = true,
+    val hasOwnPremium: Boolean = false,
+    val inheritedFromHouseholdOwner: Boolean = false,
+    val premiumUntil: Long? = null,
+    val aiQuotaLimit: Int = 0,
+    val aiQuotaUsed: Int = 0,
+    val aiQuotaRemaining: Int = 0,
+    val quotaScope: String = "USER",
+    val aiTrialLimit: Int = 3,
+    val aiTrialUsed: Int = 0,
+    val aiTrialRemaining: Int = 0,
+    val maxHouseholdMembers: Int = 2,
+    val householdCooldownUntil: Long? = null,
+    val entitlementsToken: String? = null,
+    val premiumCheckedAt: Long = 0L,
+    val lastSyncServerTs: Long = 0L,
+    val lastSyncLocalAt: Long = 0L
+)
 
 data class AccountSession(
     val serverBaseUrl: String = BuildConfig.DEFAULT_API_BASE_URL,
@@ -51,7 +85,9 @@ data class AccountSession(
     val entitlementsVerified: Boolean = false,
     val premiumCheckedAt: Long = 0L,
     val lastSyncServerTs: Long = 0L,
-    val lastSyncLocalAt: Long = 0L
+    val lastSyncLocalAt: Long = 0L,
+    val isImpersonating: Boolean = false,
+    val adminReturnEmail: String? = null
 ) {
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && refreshToken.isNotBlank() && userId.isNotBlank()
@@ -116,6 +152,8 @@ class AccountSessionStore @Inject constructor(
         val PREMIUM_CHECKED_AT = longPreferencesKey("premium_checked_at")
         val LAST_SYNC_SERVER_TS = longPreferencesKey("last_sync_server_ts")
         val LAST_SYNC_LOCAL_AT = longPreferencesKey("last_sync_local_at")
+        val ADMIN_RETURN_BACKUP_ENC = stringPreferencesKey("admin_return_backup_enc")
+        val ADMIN_RETURN_EMAIL = stringPreferencesKey("admin_return_email")
     }
 
     val session: Flow<AccountSession> = dataStore.data
@@ -197,7 +235,9 @@ class AccountSessionStore @Inject constructor(
                 entitlementsVerified = verifiedPayload != null,
                 premiumCheckedAt = prefs[Keys.PREMIUM_CHECKED_AT] ?: 0L,
                 lastSyncServerTs = prefs[Keys.LAST_SYNC_SERVER_TS] ?: 0L,
-                lastSyncLocalAt = prefs[Keys.LAST_SYNC_LOCAL_AT] ?: 0L
+                lastSyncLocalAt = prefs[Keys.LAST_SYNC_LOCAL_AT] ?: 0L,
+                isImpersonating = !prefs[Keys.ADMIN_RETURN_BACKUP_ENC].isNullOrBlank(),
+                adminReturnEmail = prefs[Keys.ADMIN_RETURN_EMAIL]?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -219,11 +259,157 @@ class AccountSessionStore @Inject constructor(
         }
     }
 
-    suspend fun saveAuthResponse(response: AuthTokensResponse, checkedAt: Long = System.currentTimeMillis()) {
+    suspend fun saveAuthResponse(
+        response: AuthTokensResponse,
+        checkedAt: Long = System.currentTimeMillis(),
+        overrideLastSyncServerTs: Long? = null,
+        overrideLastSyncLocalAt: Long? = null
+    ) {
         dataStore.edit { prefs ->
+            val previousUserId = prefs[Keys.USER_ID].orEmpty()
             prefs[Keys.ACCESS_TOKEN_ENC] = tokenCrypto.encrypt(response.accessToken)
             prefs[Keys.REFRESH_TOKEN_ENC] = tokenCrypto.encrypt(response.refreshToken)
             applyUserProfileToPrefs(prefs, response.user, checkedAt)
+            if (overrideLastSyncServerTs != null) {
+                prefs[Keys.LAST_SYNC_SERVER_TS] = overrideLastSyncServerTs.coerceAtLeast(0L)
+                prefs[Keys.LAST_SYNC_LOCAL_AT] = (overrideLastSyncLocalAt ?: 0L).coerceAtLeast(0L)
+            } else if (previousUserId.isNotBlank() && previousUserId != response.user.id) {
+                // Never carry one user's sync cursor into another user's account
+                prefs[Keys.LAST_SYNC_SERVER_TS] = 0L
+                prefs[Keys.LAST_SYNC_LOCAL_AT] = 0L
+            }
+        }
+    }
+
+    suspend fun saveAdminReturnBackupIfNotImpersonating() {
+        dataStore.edit { prefs ->
+            if (!prefs[Keys.ADMIN_RETURN_BACKUP_ENC].isNullOrBlank()) return@edit
+            val userId = prefs[Keys.USER_ID].orEmpty()
+            val access = prefs[Keys.ACCESS_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty()
+            val refresh = prefs[Keys.REFRESH_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty()
+            if (userId.isBlank() || access.isBlank() || refresh.isBlank()) return@edit
+            val hasUntil = prefs[Keys.HAS_PREMIUM_UNTIL] ?: false
+            val hasCooldown = prefs[Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL] ?: false
+            val backup = AdminImpersonationBackup(
+                accessToken = access,
+                refreshToken = refresh,
+                userId = userId,
+                email = prefs[Keys.EMAIL].orEmpty(),
+                displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
+                avatarFileId = prefs[Keys.AVATAR_FILE_ID]?.takeIf { it.isNotBlank() },
+                localAvatarPath = prefs[Keys.LOCAL_AVATAR_PATH]?.takeIf { it.isNotBlank() },
+                birthDate = prefs[Keys.BIRTH_DATE]?.takeIf { it.isNotBlank() },
+                householdId = prefs[Keys.HOUSEHOLD_ID].orEmpty(),
+                householdName = prefs[Keys.HOUSEHOLD_NAME].orEmpty(),
+                isHouseholdOwner = prefs[Keys.IS_HOUSEHOLD_OWNER] ?: false,
+                isPremium = prefs[Keys.IS_PREMIUM] ?: false,
+                isAdmin = prefs[Keys.IS_ADMIN] ?: false,
+                hasOwnPremium = prefs[Keys.HAS_OWN_PREMIUM] ?: false,
+                inheritedFromHouseholdOwner = prefs[Keys.INHERITED_FROM_OWNER] ?: false,
+                premiumUntil = if (hasUntil) prefs[Keys.PREMIUM_UNTIL] else null,
+                aiQuotaLimit = prefs[Keys.AI_QUOTA_LIMIT] ?: 0,
+                aiQuotaUsed = prefs[Keys.AI_QUOTA_USED] ?: 0,
+                aiQuotaRemaining = prefs[Keys.AI_QUOTA_REMAINING] ?: 0,
+                quotaScope = prefs[Keys.QUOTA_SCOPE] ?: "USER",
+                aiTrialLimit = prefs[Keys.AI_TRIAL_LIMIT] ?: 3,
+                aiTrialUsed = prefs[Keys.AI_TRIAL_USED] ?: 0,
+                aiTrialRemaining = prefs[Keys.AI_TRIAL_REMAINING] ?: 0,
+                maxHouseholdMembers = prefs[Keys.MAX_HOUSEHOLD_MEMBERS] ?: 2,
+                householdCooldownUntil = if (hasCooldown) prefs[Keys.HOUSEHOLD_COOLDOWN_UNTIL] else null,
+                entitlementsToken = prefs[Keys.ENTITLEMENTS_TOKEN_ENC]?.let(tokenCrypto::decrypt)?.takeIf { it.isNotBlank() },
+                premiumCheckedAt = prefs[Keys.PREMIUM_CHECKED_AT] ?: 0L,
+                lastSyncServerTs = prefs[Keys.LAST_SYNC_SERVER_TS] ?: 0L,
+                lastSyncLocalAt = prefs[Keys.LAST_SYNC_LOCAL_AT] ?: 0L
+            )
+            val encoded = ApiJson.instance.encodeToString(AdminImpersonationBackup.serializer(), backup)
+            prefs[Keys.ADMIN_RETURN_BACKUP_ENC] = tokenCrypto.encrypt(encoded)
+            prefs[Keys.ADMIN_RETURN_EMAIL] = backup.email
+        }
+    }
+
+    suspend fun peekAdminReturnBackup(): AdminImpersonationBackup? {
+        val prefs = dataStore.data.first()
+        val enc = prefs[Keys.ADMIN_RETURN_BACKUP_ENC]?.takeIf { it.isNotBlank() } ?: return null
+        val decoded = tokenCrypto.decrypt(enc)
+        if (decoded.isBlank()) return null
+        return runCatching {
+            ApiJson.instance.decodeFromString(AdminImpersonationBackup.serializer(), decoded)
+        }.getOrNull()
+    }
+
+    suspend fun restoreAdminReturnBackup(
+        overrideLastSyncServerTs: Long? = null,
+        overrideLastSyncLocalAt: Long? = null
+    ): AdminImpersonationBackup? {
+        val backup = peekAdminReturnBackup() ?: return null
+        dataStore.edit { prefs ->
+            prefs[Keys.ACCESS_TOKEN_ENC] = tokenCrypto.encrypt(backup.accessToken)
+            prefs[Keys.REFRESH_TOKEN_ENC] = tokenCrypto.encrypt(backup.refreshToken)
+            prefs[Keys.USER_ID] = backup.userId
+            prefs[Keys.EMAIL] = backup.email
+            prefs[Keys.DISPLAY_NAME] = backup.displayName
+            if (!backup.avatarFileId.isNullOrBlank()) {
+                prefs[Keys.AVATAR_FILE_ID] = backup.avatarFileId
+            } else {
+                prefs.remove(Keys.AVATAR_FILE_ID)
+            }
+            if (!backup.localAvatarPath.isNullOrBlank()) {
+                prefs[Keys.LOCAL_AVATAR_PATH] = backup.localAvatarPath
+            } else {
+                prefs.remove(Keys.LOCAL_AVATAR_PATH)
+            }
+            if (!backup.birthDate.isNullOrBlank()) {
+                prefs[Keys.BIRTH_DATE] = backup.birthDate
+            } else {
+                prefs.remove(Keys.BIRTH_DATE)
+            }
+            prefs[Keys.HOUSEHOLD_ID] = backup.householdId
+            prefs[Keys.HOUSEHOLD_NAME] = backup.householdName
+            prefs[Keys.IS_HOUSEHOLD_OWNER] = backup.isHouseholdOwner
+            prefs[Keys.IS_PREMIUM] = backup.isPremium
+            prefs[Keys.IS_ADMIN] = backup.isAdmin
+            prefs[Keys.HAS_OWN_PREMIUM] = backup.hasOwnPremium
+            prefs[Keys.INHERITED_FROM_OWNER] = backup.inheritedFromHouseholdOwner
+            if (backup.premiumUntil != null) {
+                prefs[Keys.HAS_PREMIUM_UNTIL] = true
+                prefs[Keys.PREMIUM_UNTIL] = backup.premiumUntil
+            } else {
+                prefs[Keys.HAS_PREMIUM_UNTIL] = false
+                prefs.remove(Keys.PREMIUM_UNTIL)
+            }
+            prefs[Keys.AI_QUOTA_LIMIT] = backup.aiQuotaLimit
+            prefs[Keys.AI_QUOTA_USED] = backup.aiQuotaUsed
+            prefs[Keys.AI_QUOTA_REMAINING] = backup.aiQuotaRemaining
+            prefs[Keys.QUOTA_SCOPE] = backup.quotaScope
+            prefs[Keys.AI_TRIAL_LIMIT] = backup.aiTrialLimit
+            prefs[Keys.AI_TRIAL_USED] = backup.aiTrialUsed
+            prefs[Keys.AI_TRIAL_REMAINING] = backup.aiTrialRemaining
+            prefs[Keys.MAX_HOUSEHOLD_MEMBERS] = backup.maxHouseholdMembers
+            if (backup.householdCooldownUntil != null) {
+                prefs[Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL] = true
+                prefs[Keys.HOUSEHOLD_COOLDOWN_UNTIL] = backup.householdCooldownUntil
+            } else {
+                prefs[Keys.HAS_HOUSEHOLD_COOLDOWN_UNTIL] = false
+                prefs.remove(Keys.HOUSEHOLD_COOLDOWN_UNTIL)
+            }
+            if (!backup.entitlementsToken.isNullOrBlank()) {
+                prefs[Keys.ENTITLEMENTS_TOKEN_ENC] = tokenCrypto.encrypt(backup.entitlementsToken)
+            } else {
+                prefs.remove(Keys.ENTITLEMENTS_TOKEN_ENC)
+            }
+            prefs[Keys.PREMIUM_CHECKED_AT] = backup.premiumCheckedAt
+            prefs[Keys.LAST_SYNC_SERVER_TS] = (overrideLastSyncServerTs ?: backup.lastSyncServerTs).coerceAtLeast(0L)
+            prefs[Keys.LAST_SYNC_LOCAL_AT] = (overrideLastSyncLocalAt ?: backup.lastSyncLocalAt).coerceAtLeast(0L)
+            prefs.remove(Keys.ADMIN_RETURN_BACKUP_ENC)
+            prefs.remove(Keys.ADMIN_RETURN_EMAIL)
+        }
+        return backup
+    }
+
+    suspend fun clearAdminReturnBackup() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.ADMIN_RETURN_BACKUP_ENC)
+            prefs.remove(Keys.ADMIN_RETURN_EMAIL)
         }
     }
 
@@ -342,6 +528,8 @@ class AccountSessionStore @Inject constructor(
             prefs.remove(Keys.PREMIUM_CHECKED_AT)
             prefs.remove(Keys.LAST_SYNC_SERVER_TS)
             prefs.remove(Keys.LAST_SYNC_LOCAL_AT)
+            prefs.remove(Keys.ADMIN_RETURN_BACKUP_ENC)
+            prefs.remove(Keys.ADMIN_RETURN_EMAIL)
         }
     }
 

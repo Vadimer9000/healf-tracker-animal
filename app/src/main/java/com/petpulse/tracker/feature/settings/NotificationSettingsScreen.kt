@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +54,9 @@ import com.petpulse.tracker.core.designsystem.OrganicMeshBackground
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
 import com.petpulse.tracker.core.designsystem.PetPulseTheme
 import com.petpulse.tracker.core.designsystem.currentAppHaptics
+import com.petpulse.tracker.core.network.api.AccountSessionStore
 import com.petpulse.tracker.core.notifications.ReminderScheduler
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.preferences.ReminderLeadDaysCodec
 import com.petpulse.tracker.core.preferences.UserPreferences
 import com.petpulse.tracker.core.preferences.UserPreferencesRepository
@@ -65,6 +68,7 @@ import com.petpulse.tracker.core.ui.components.WheelTimePickerSheet
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalTime
@@ -74,8 +78,17 @@ import javax.inject.Inject
 @HiltViewModel
 class NotificationSettingsViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
-    private val reminderScheduler: ReminderScheduler
+    private val reminderScheduler: ReminderScheduler,
+    private val sessionStore: AccountSessionStore
 ) : ViewModel() {
+
+    val isPremium: StateFlow<Boolean> = sessionStore.session
+        .map { it.isPremium }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = false
+        )
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences.stateIn(
         scope = viewModelScope,
@@ -141,6 +154,7 @@ fun NotificationSettingsScreen(
     viewModel: NotificationSettingsViewModel = hiltViewModel()
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val isPremium by viewModel.isPremium.collectAsStateWithLifecycle()
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
     val context = LocalContext.current
@@ -245,8 +259,35 @@ fun NotificationSettingsScreen(
                         }
                     }
 
-                    // 1. AI Chat replies
-                    NotificationSectionCard(title = "ИИ-чат") {
+                    // Free tier notice banner
+                    if (!isPremium) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Card))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
+                                .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(PetPulseRadii.Card))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Базовый тариф Free",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.primary
+                            )
+                            Text(
+                                text = "Доступны напоминания о лекарствах и прививках (за 1 день и в день события). Остальные типы, гибкие сроки, тихие часы, откладывание и уведомления об ИИ — в Premium.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+
+                    // 1. AI Chat replies (Premium)
+                    NotificationSectionCard(
+                        title = if (isPremium) "ИИ-чат" else "ИИ-чат · Premium",
+                        locked = !isPremium
+                    ) {
                         GlassSwitchRow(
                             title = "Уведомлять об ответе ИИ",
                             subtitle = "Придёт пуш, если уйти из чата или свернуть приложение",
@@ -269,8 +310,11 @@ fun NotificationSettingsScreen(
                         }
                     }
 
-                    // 2. General schedule
-                    NotificationSectionCard(title = "Общее расписание") {
+                    // 2. General schedule (Premium)
+                    NotificationSectionCard(
+                        title = if (isPremium) "Общее расписание" else "Общее расписание · Premium",
+                        locked = !isPremium
+                    ) {
                         TimeSettingRow(
                             title = "Время утренних напоминаний",
                             subtitle = "Прививки, глистогонка, визиты и корм",
@@ -337,22 +381,24 @@ fun NotificationSettingsScreen(
                             }
                         )
                         GlassSwitchRow(
-                            title = "Кормления и переход корма",
-                            checked = prefs.notifyFeedingsEnabled,
+                            title = if (isPremium) "Кормления и переход корма" else "Кормления и переход корма · Premium",
+                            checked = isPremium && prefs.notifyFeedingsEnabled,
                             onCheckedChange = {
+                                if (!isPremium) return@GlassSwitchRow
                                 haptics.tick()
                                 viewModel.setFeedingsEnabled(it)
                             }
                         )
                         GlassSwitchRow(
-                            title = "Заканчивающийся корм",
-                            checked = prefs.notifyLowFoodEnabled,
+                            title = if (isPremium) "Заканчивающийся корм" else "Заканчивающийся корм · Premium",
+                            checked = isPremium && prefs.notifyLowFoodEnabled,
                             onCheckedChange = {
+                                if (!isPremium) return@GlassSwitchRow
                                 haptics.tick()
                                 viewModel.setLowFoodEnabled(it)
                             }
                         )
-                        if (prefs.notifyLowFoodEnabled) {
+                        if (isPremium && prefs.notifyLowFoodEnabled) {
                             Text(
                                 text = "Предупреждать за сколько дней до конца пачки",
                                 style = MaterialTheme.typography.labelMedium,
@@ -376,14 +422,20 @@ fun NotificationSettingsScreen(
                     // 4. Preventatives & Visits lead times
                     NotificationSectionCard(title = "Прививки и профилактика") {
                         LeadDaysEditor(
-                            title = "Прививки",
+                            title = if (isPremium) "Прививки" else "Прививки (в Free: за 1 дн. и в день)",
                             enabled = prefs.notifyVaccinationsEnabled,
                             onEnabledChange = viewModel::setVaccinationsEnabled,
-                            selectedDays = ReminderLeadDaysCodec.parse(prefs.vaccinationLeadDaysCsv).toSet(),
+                            selectedDays = if (isPremium) {
+                                ReminderLeadDaysCodec.parse(prefs.vaccinationLeadDaysCsv).toSet()
+                            } else {
+                                ReminderLeadDaysCodec.parse(PremiumPolicy.FREE_VACCINATION_LEAD_DAYS_CSV).toSet()
+                            },
                             options = listOf(30, 14, 7, 3, 1, 0),
-                            onSelectionChange = viewModel::setVaccinationLeadDays
+                            onSelectionChange = { days ->
+                                if (isPremium) viewModel.setVaccinationLeadDays(days)
+                            }
                         )
-                        if (prefs.notifyVaccinationsEnabled) {
+                        if (isPremium && prefs.notifyVaccinationsEnabled) {
                             GlassSwitchRow(
                                 title = "Напоминать записаться в клинику",
                                 subtitle = "Отдельное уведомление перед прививкой",
@@ -406,41 +458,52 @@ fun NotificationSettingsScreen(
                             }
                         }
 
-                        LeadDaysEditor(
-                            title = "Глистогонка",
-                            enabled = prefs.notifyDewormingEnabled,
-                            onEnabledChange = viewModel::setDewormingEnabled,
-                            selectedDays = ReminderLeadDaysCodec.parse(prefs.dewormingLeadDaysCsv).toSet(),
-                            options = listOf(14, 7, 3, 1, 0),
-                            onSelectionChange = viewModel::setDewormingLeadDays
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (isPremium) 1f else 0.48f)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LeadDaysEditor(
+                                    title = if (isPremium) "Глистогонка" else "Глистогонка · Premium",
+                                    enabled = isPremium && prefs.notifyDewormingEnabled,
+                                    onEnabledChange = { if (isPremium) viewModel.setDewormingEnabled(it) },
+                                    selectedDays = ReminderLeadDaysCodec.parse(prefs.dewormingLeadDaysCsv).toSet(),
+                                    options = listOf(14, 7, 3, 1, 0),
+                                    onSelectionChange = { if (isPremium) viewModel.setDewormingLeadDays(it) }
+                                )
 
-                        LeadDaysEditor(
-                            title = "Блохи и клещи",
-                            enabled = prefs.notifyFleaTickEnabled,
-                            onEnabledChange = viewModel::setFleaTickEnabled,
-                            selectedDays = ReminderLeadDaysCodec.parse(prefs.fleaTickLeadDaysCsv).toSet(),
-                            options = listOf(7, 3, 1, 0),
-                            onSelectionChange = viewModel::setFleaTickLeadDays
-                        )
+                                LeadDaysEditor(
+                                    title = if (isPremium) "Блохи и клещи" else "Блохи и клещи · Premium",
+                                    enabled = isPremium && prefs.notifyFleaTickEnabled,
+                                    onEnabledChange = { if (isPremium) viewModel.setFleaTickEnabled(it) },
+                                    selectedDays = ReminderLeadDaysCodec.parse(prefs.fleaTickLeadDaysCsv).toSet(),
+                                    options = listOf(7, 3, 1, 0),
+                                    onSelectionChange = { if (isPremium) viewModel.setFleaTickLeadDays(it) }
+                                )
 
-                        LeadDaysEditor(
-                            title = "Груминг, когти, уши, зубы, осмотры",
-                            enabled = prefs.notifyCareEventsEnabled,
-                            onEnabledChange = viewModel::setCareEventsEnabled,
-                            selectedDays = ReminderLeadDaysCodec.parse(prefs.careEventsLeadDaysCsv).toSet(),
-                            options = listOf(7, 3, 1, 0),
-                            onSelectionChange = viewModel::setCareEventsLeadDays
-                        )
+                                LeadDaysEditor(
+                                    title = if (isPremium) "Груминг, когти, уши, зубы, осмотры" else "Груминг, когти, уши, зубы, осмотры · Premium",
+                                    enabled = isPremium && prefs.notifyCareEventsEnabled,
+                                    onEnabledChange = { if (isPremium) viewModel.setCareEventsEnabled(it) },
+                                    selectedDays = ReminderLeadDaysCodec.parse(prefs.careEventsLeadDaysCsv).toSet(),
+                                    options = listOf(7, 3, 1, 0),
+                                    onSelectionChange = { if (isPremium) viewModel.setCareEventsLeadDays(it) }
+                                )
 
-                        LeadDaysEditor(
-                            title = "Запланированные визиты в клинику",
-                            enabled = prefs.notifyVetVisitsEnabled,
-                            onEnabledChange = viewModel::setVetVisitsEnabled,
-                            selectedDays = ReminderLeadDaysCodec.parse(prefs.vetVisitLeadDaysCsv).toSet(),
-                            options = listOf(14, 7, 3, 1, 0),
-                            onSelectionChange = viewModel::setVetVisitLeadDays
-                        )
+                                LeadDaysEditor(
+                                    title = if (isPremium) "Запланированные визиты в клинику" else "Запланированные визиты в клинику · Premium",
+                                    enabled = isPremium && prefs.notifyVetVisitsEnabled,
+                                    onEnabledChange = { if (isPremium) viewModel.setVetVisitsEnabled(it) },
+                                    selectedDays = ReminderLeadDaysCodec.parse(prefs.vetVisitLeadDaysCsv).toSet(),
+                                    options = listOf(14, 7, 3, 1, 0),
+                                    onSelectionChange = { if (isPremium) viewModel.setVetVisitLeadDays(it) }
+                                )
+                            }
+                            if (!isPremium) {
+                                Box(modifier = Modifier.matchParentSize().clickable { })
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -503,24 +566,35 @@ fun NotificationSettingsScreen(
 @Composable
 private fun NotificationSectionCard(
     title: String,
+    locked: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colors = PetPulseTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(PetPulseRadii.Card))
-            .background(colors.glassSurfaceFallback)
-            .border(0.75.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Card))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.primary
-        )
-        content()
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(PetPulseRadii.Card))
+                .background(colors.glassSurfaceFallback)
+                .border(0.75.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Card))
+                .alpha(if (locked) 0.5f else 1f)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = if (locked) colors.textSecondary else colors.primary
+            )
+            content()
+        }
+        if (locked) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clickable { }
+            )
+        }
     }
 }
 

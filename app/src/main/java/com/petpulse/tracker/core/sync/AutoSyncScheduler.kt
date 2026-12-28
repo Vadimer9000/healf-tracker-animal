@@ -13,6 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -47,6 +50,10 @@ class AutoSyncScheduler @Inject constructor(
     private var pollingJob: Job? = null
     private val lastForegroundTriggerAt = AtomicLong(0L)
     private val lastNetworkSyncAt = AtomicLong(0L)
+    private val _isInitialSyncRunning = MutableStateFlow(false)
+    val isInitialSyncRunning: StateFlow<Boolean> = _isInitialSyncRunning.asStateFlow()
+    private val _initialSyncError = MutableStateFlow<String?>(null)
+    val initialSyncError: StateFlow<String?> = _initialSyncError.asStateFlow()
 
     private val connectivityManager: ConnectivityManager? by lazy {
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -122,6 +129,63 @@ class AutoSyncScheduler @Inject constructor(
                 runDirectOrEnqueue()
             } else {
                 triggerWorkManagerIfAllowed()
+            }
+        }
+    }
+
+    fun onAccountSwitched(isPremium: Boolean, forceFullPull: Boolean = false) {
+        startObserving()
+        lastForegroundTriggerAt.set(0L)
+        lastNetworkSyncAt.set(0L)
+        _initialSyncError.value = null
+        scope.launch {
+            val prefs = preferencesRepository.current()
+            if (!isPremium) {
+                _isInitialSyncRunning.value = false
+                pollingJob?.cancel()
+                pollingJob = null
+                BackgroundSyncWorker.cancelPeriodicSync(context)
+                return@launch
+            }
+            if (prefs.autoSyncEnabled) {
+                BackgroundSyncWorker.schedulePeriodicSync(
+                    context = context,
+                    wifiOnly = prefs.autoSyncWifiOnly,
+                    replaceExisting = true
+                )
+            }
+            if (!isNetworkAllowed(prefs.autoSyncWifiOnly)) {
+                _isInitialSyncRunning.value = false
+                if (prefs.autoSyncEnabled) {
+                    BackgroundSyncWorker.triggerImmediateSync(context, wifiOnly = prefs.autoSyncWifiOnly)
+                }
+                return@launch
+            }
+            _isInitialSyncRunning.value = true
+            try {
+                when (val outcome = syncEngine.syncNow(forceFullPull = forceFullPull)) {
+                    is SyncOutcome.Success -> {
+                        _initialSyncError.value = null
+                    }
+                    is SyncOutcome.PremiumRequired -> {
+                        _initialSyncError.value = null
+                        BackgroundSyncWorker.cancelPeriodicSync(context)
+                    }
+                    is SyncOutcome.Skipped -> {
+                        _initialSyncError.value = null
+                    }
+                    is SyncOutcome.Error -> {
+                        _initialSyncError.value = outcome.message
+                        if (!outcome.isTokenRevoked && prefs.autoSyncEnabled) {
+                            BackgroundSyncWorker.triggerImmediateSync(context, wifiOnly = prefs.autoSyncWifiOnly)
+                        }
+                    }
+                }
+            } finally {
+                _isInitialSyncRunning.value = false
+            }
+            if (isForeground.get() && prefs.autoSyncEnabled) {
+                startForegroundPolling()
             }
         }
     }

@@ -17,6 +17,7 @@ import com.petpulse.tracker.core.database.toDomain
 import com.petpulse.tracker.core.database.toEntity
 import com.petpulse.tracker.core.model.SyncStatus
 import com.petpulse.tracker.core.network.api.AccountSessionStore
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -259,6 +260,20 @@ class LocalBackupManager @Inject constructor(
             } else {
                 val existing = buildSnapshot(appVersion)
                 BackupMergeEngine.mergePayloads(existing = existing, incoming = normalizedIncoming, mode = mode)
+            }
+
+            // Prevent bypassing the Free 2-pet cap via backup import while allowing updates to already-existing pets
+            val isPremium = runCatching { sessionStore.current().isPremium }.getOrDefault(false)
+            if (!isPremium) {
+                val existingUuids = petDao.getAllPetsIncludingDeleted()
+                    .filter { !it.isDeleted }
+                    .map { it.uuid }
+                    .toSet()
+                val resultingNonDeleted = finalPayload.pets.filter { !it.isDeleted }
+                val introducesNewPet = resultingNonDeleted.any { it.uuid !in existingUuids }
+                if (introducesNewPet && resultingNonDeleted.size > PremiumPolicy.FREE_MAX_PETS_TOTAL) {
+                    throw IllegalStateException(PremiumPolicy.MSG_PET_LIMIT)
+                }
             }
 
             database.withTransaction {

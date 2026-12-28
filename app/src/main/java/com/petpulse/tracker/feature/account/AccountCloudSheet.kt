@@ -94,7 +94,8 @@ fun AccountCloudSheet(
     onSyncNow: () -> Unit,
     onForceFullPull: () -> Unit = {},
     onOpenHousehold: () -> Unit,
-    onOpenAccountSettings: () -> Unit
+    onOpenAccountSettings: () -> Unit,
+    onReturnToAdmin: () -> Unit = {}
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
@@ -548,6 +549,41 @@ fun AccountCloudSheet(
                     }
 
                     // Premium badge
+                    if (session.isImpersonating) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(colors.honey.copy(alpha = if (colors.isDark) 0.24f else 0.16f))
+                                .clickable {
+                                    haptics.tick()
+                                    onReturnToAdmin()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ManageAccounts,
+                                contentDescription = null,
+                                tint = colors.honey,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Вернуться в админ-аккаунт${session.adminReturnEmail?.let { " ($it)" }.orEmpty()}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
                     val badgeBg = if (session.isPremium) colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else colors.canvas.copy(alpha = 0.6f)
                     val badgeFg = if (session.isPremium) colors.primary else colors.textSecondary
                     val statusText = if (session.isPremium) {
@@ -875,14 +911,14 @@ fun AccountCloudSheet(
 
     if (confirmLogout) {
         val pendingText = if (state.pendingUploadCount > 0) {
-            "\n\nНе отправлено в облако изменений: ${state.pendingUploadCount}. Они останутся локально, но лучше сначала выполнить синхронизацию."
+            "\n\nНе отправлено в облако изменений: ${state.pendingUploadCount}. Они сохранятся на этом устройстве и будут доступны при следующем входе в этот аккаунт."
         } else {
             ""
         }
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text("Выйти из аккаунта?") },
-            text = { Text("Токены на этом устройстве будут удалены.$pendingText") },
+            text = { Text("Токены будут удалены. Локальные данные останутся привязаны к этому аккаунту до очистки данных или удаления приложения.$pendingText") },
             confirmButton = {
                 TextButton(
                     onClick = {

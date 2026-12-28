@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +78,7 @@ import com.petpulse.tracker.core.model.PetSpecies
 import com.petpulse.tracker.core.model.SpeciesPresets
 import com.petpulse.tracker.core.model.WeightFormatter
 import com.petpulse.tracker.core.model.WeightUnit
+import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.ui.components.CollapsibleGlassSection
 import com.petpulse.tracker.core.ui.components.GlassBottomSheet
 import com.petpulse.tracker.core.ui.components.GlassCalendarSheet
@@ -111,6 +113,8 @@ fun AddEditPetSheet(
     nextAccentIndex: Int,
     customMetrics: List<CustomMetricDefinition> = emptyList(),
     initialExpandModules: Boolean = false,
+    isPremium: Boolean = true,
+    onPremiumLocked: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (draft: PetDraft, newPhotoUri: Uri?) -> Unit,
     onArchiveClick: ((Pet) -> Unit)? = null,
@@ -1046,13 +1050,18 @@ fun AddEditPetSheet(
                     }
 
                     val toggleModule: (PetModule) -> Unit = { module ->
-                        val active = module in enabledModules
-                        enabledModules = if (active) {
-                            if (enabledModules.size > 1) enabledModules - module else enabledModules
+                        if (!isPremium && module == PetModule.BREATHING_RR) {
+                            onPremiumLocked(PremiumPolicy.MSG_BREATHING_PREMIUM)
+                            haptics.warning()
                         } else {
-                            enabledModules + module
+                            val active = module in enabledModules
+                            enabledModules = if (active) {
+                                if (enabledModules.size > 1) enabledModules - module else enabledModules
+                            } else {
+                                enabledModules + module
+                            }
+                            haptics.tick()
                         }
-                        haptics.tick()
                     }
 
                     CollapsibleGlassSection(
@@ -1094,19 +1103,25 @@ fun AddEditPetSheet(
                             }
                         }
 
-                        // Individual health norms (editable for ALL species)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Individual health norms (Premium)
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (isPremium) 1f else 0.52f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Норма температуры (°C)",
+                                    text = if (isPremium) "Норма температуры (°C)" else "Норма температуры (°C) · Premium",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.textSecondary
                                 )
-                                if (hasCustomTempNorm) {
+                                if (isPremium && hasCustomTempNorm) {
                                     Text(
                                         text = "Сбросить (${String.format(Locale.US, "%.1f", currentPreset.tempNormalMin)}–${String.format(Locale.US, "%.1f", currentPreset.tempNormalMax)})",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -1314,6 +1329,17 @@ fun AddEditPetSheet(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (showWeightRangeError) colors.terracotta else colors.textSecondary
                             )
+                            }
+                            if (!isPremium) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable {
+                                            haptics.warning()
+                                            onPremiumLocked(PremiumPolicy.MSG_CUSTOM_NORMS_PREMIUM)
+                                        }
+                                )
+                            }
                         }
 
                         // Group 1: Numeric metrics (shown in Medcard -> Graphs)
