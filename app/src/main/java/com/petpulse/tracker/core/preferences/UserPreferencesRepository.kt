@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -54,6 +55,7 @@ class UserPreferencesRepository @Inject constructor(
         val NOTIFY_LOW_FOOD_ENABLED = booleanPreferencesKey("notify_low_food_enabled")
         val LOW_FOOD_DAYS_THRESHOLD = intPreferencesKey("low_food_days_threshold")
         val ADVANCE_NOTIFY_TIME_MINUTES = intPreferencesKey("advance_notify_time_minutes")
+        val PROMO_BANNER_DISMISSED_UNTIL_MS = longPreferencesKey("promo_banner_dismissed_until_ms")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data
@@ -108,7 +110,8 @@ class UserPreferencesRepository @Inject constructor(
                 vetVisitLeadDaysCsv = prefs[Keys.VET_VISIT_LEAD_DAYS_CSV] ?: "7,1",
                 notifyLowFoodEnabled = prefs[Keys.NOTIFY_LOW_FOOD_ENABLED] ?: true,
                 lowFoodDaysThreshold = (prefs[Keys.LOW_FOOD_DAYS_THRESHOLD] ?: 5).coerceIn(1, 30),
-                advanceNotifyTimeMinutes = (prefs[Keys.ADVANCE_NOTIFY_TIME_MINUTES] ?: (10 * 60)).coerceIn(0, 1439)
+                advanceNotifyTimeMinutes = (prefs[Keys.ADVANCE_NOTIFY_TIME_MINUTES] ?: (10 * 60)).coerceIn(0, 1439),
+                promoBannerDismissedUntilMs = prefs[Keys.PROMO_BANNER_DISMISSED_UNTIL_MS] ?: 0L
             )
         }
 
@@ -250,5 +253,9 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setAdvanceNotifyTimeMinutes(minutes: Int) {
         dataStore.edit { prefs -> prefs[Keys.ADVANCE_NOTIFY_TIME_MINUTES] = minutes.coerceIn(0, 1439) }
+    }
+
+    suspend fun setPromoBannerDismissedUntilMs(timestampMs: Long) {
+        dataStore.edit { prefs -> prefs[Keys.PROMO_BANNER_DISMISSED_UNTIL_MS] = timestampMs.coerceAtLeast(0L) }
     }
 }

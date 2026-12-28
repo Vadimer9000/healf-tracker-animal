@@ -67,7 +67,8 @@ data class UserPreferences(
     val vetVisitLeadDaysCsv: String = "7,1",
     val notifyLowFoodEnabled: Boolean = true,
     val lowFoodDaysThreshold: Int = 5,
-    val advanceNotifyTimeMinutes: Int = 10 * 60
+    val advanceNotifyTimeMinutes: Int = 10 * 60,
+    val promoBannerDismissedUntilMs: Long = 0L
 )
 
 object ReminderLeadDaysCodec {

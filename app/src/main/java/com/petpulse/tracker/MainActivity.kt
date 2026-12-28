@@ -29,6 +29,7 @@ import com.petpulse.tracker.core.navigation.CalendarRoute
 import com.petpulse.tracker.core.navigation.MainShellRoute
 import com.petpulse.tracker.core.navigation.NotificationSettingsRoute
 import com.petpulse.tracker.core.navigation.ShowcaseRoute
+import com.petpulse.tracker.core.navigation.SupportRoute
 import com.petpulse.tracker.core.notifications.CareEntryPoint
 import com.petpulse.tracker.core.notifications.NotificationDeepLink
 import com.petpulse.tracker.core.preferences.ThemeMode
@@ -42,6 +43,7 @@ import com.petpulse.tracker.feature.main.MainAppShell
 import com.petpulse.tracker.feature.main.MainAppViewModel
 import com.petpulse.tracker.feature.settings.NotificationSettingsScreen
 import com.petpulse.tracker.feature.showcase.DesignShowcaseScreen
+import com.petpulse.tracker.feature.support.SupportScreen
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import java.time.LocalDate
@@ -237,6 +239,11 @@ class MainActivity : ComponentActivity() {
                                         navController.navigate(NotificationSettingsRoute) {
                                             launchSingleTop = true
                                         }
+                                    },
+                                    onOpenSupport = { openTickets ->
+                                        navController.navigate(SupportRoute(openTicketsTab = openTickets)) {
+                                            launchSingleTop = true
+                                        }
                                     }
                                 )
                             }
@@ -244,6 +251,11 @@ class MainActivity : ComponentActivity() {
                                 val route = backStackEntry.toRoute<AiChatRoute>()
                                 AiChatScreen(
                                     onBack = safePopBack,
+                                    onOpenSupport = {
+                                        navController.navigate(SupportRoute(openTicketsTab = false)) {
+                                            launchSingleTop = true
+                                        }
+                                    },
                                     activePetUuid = route.petUuid ?: state.activePet?.uuid,
                                     initialThreadUuid = route.threadUuid
                                 )
@@ -262,6 +274,13 @@ class MainActivity : ComponentActivity() {
                             }
                             composable<NotificationSettingsRoute> {
                                 NotificationSettingsScreen(onBack = safePopBack)
+                            }
+                            composable<SupportRoute> { backStackEntry ->
+                                val route = backStackEntry.toRoute<SupportRoute>()
+                                SupportScreen(
+                                    onBack = safePopBack,
+                                    initialTabTickets = route.openTicketsTab
+                                )
                             }
                             composable<ShowcaseRoute> {
                                 DesignShowcaseScreen()

@@ -242,6 +242,17 @@ class AdminRevokePremiumRequest(BaseModel):
         return v.strip().lower()
 
 
+class AdminExtendPremiumRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=254)
+    days: int = Field(..., ge=1, le=3650)
+    reason: str | None = Field(default=None, max_length=300)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
 class AdminUserItem(BaseModel):
     id: str
     email: str
@@ -273,6 +284,7 @@ class AdminStatsResponse(BaseModel):
     aiRequestsThisMonth: int
     storedFilesCount: int
     storedFilesBytes: int
+    openSupportTickets: int = 0
 
 
 class AdminBlockUserRequest(BaseModel):
@@ -350,3 +362,127 @@ class FileUploadResponse(BaseModel):
     originalName: str
     deduplicated: bool
     createdAt: int
+
+
+# ---------- Support ----------
+
+SupportTicketCategory = Literal["BUG", "BILLING", "QUESTION", "FEATURE", "OTHER"]
+SupportTicketStatus = Literal["OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"]
+SupportTicketSource = Literal["MANUAL", "AI_SUPPORT"]
+SupportSenderRole = Literal["USER", "AI", "ADMIN"]
+
+
+class CreateSupportTicketRequest(BaseModel):
+    category: SupportTicketCategory = "QUESTION"
+    subject: str = Field(..., min_length=2, max_length=160)
+    message: str = Field(..., min_length=2, max_length=4000)
+
+    @field_validator("subject", "message")
+    @classmethod
+    def strip_text(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Поле не может быть пустым")
+        return cleaned
+
+
+class SupportMessageRequest(BaseModel):
+    body: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("body")
+    @classmethod
+    def strip_body(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Сообщение не может быть пустым")
+        return cleaned
+
+
+class SupportMessageDto(BaseModel):
+    id: str
+    ticketId: str
+    senderRole: SupportSenderRole
+    senderUserId: str | None = None
+    body: str
+    createdAt: int
+
+
+class SupportTicketSummaryDto(BaseModel):
+    id: str
+    userId: str
+    userEmail: str | None = None
+    userDisplayName: str | None = None
+    userIsPremium: bool = False
+    category: SupportTicketCategory
+    subject: str
+    status: SupportTicketStatus
+    source: SupportTicketSource
+    aiSummary: str | None = None
+    aiResolutionAttempt: str | None = None
+    lastMessagePreview: str | None = None
+    createdAt: int
+    updatedAt: int
+    resolvedAt: int | None = None
+
+
+class SupportTicketDetailDto(SupportTicketSummaryDto):
+    messages: list[SupportMessageDto] = Field(default_factory=list)
+
+
+class SupportTicketsListResponse(BaseModel):
+    tickets: list[SupportTicketSummaryDto]
+
+
+class SupportAiHistoryItem(BaseModel):
+    role: Literal["USER", "AI"]
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+class SupportAiChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: list[SupportAiHistoryItem] = Field(default_factory=list, max_length=20)
+    appVersion: str | None = Field(default=None, max_length=64)
+
+    @field_validator("message")
+    @classmethod
+    def strip_message(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Введите сообщение")
+        return cleaned
+
+
+class SupportAiChatResponse(BaseModel):
+    replyText: str
+    suggestedAction: str | None = None
+    shouldEscalate: bool = False
+    escalationCategory: SupportTicketCategory = "QUESTION"
+    escalationSubject: str | None = None
+    escalationSummary: str | None = None
+    attemptedSolution: str | None = None
+
+
+class SupportAiEscalateRequest(BaseModel):
+    category: SupportTicketCategory = "BUG"
+    subject: str = Field(..., min_length=2, max_length=160)
+    summary: str = Field(..., min_length=2, max_length=4000)
+    attemptedSolution: str | None = Field(default=None, max_length=2000)
+    appVersion: str | None = Field(default=None, max_length=64)
+    transcript: list[SupportAiHistoryItem] = Field(default_factory=list, max_length=30)
+
+
+class AdminSupportReplyRequest(BaseModel):
+    body: str = Field(..., min_length=1, max_length=4000)
+    status: SupportTicketStatus | None = None
+
+    @field_validator("body")
+    @classmethod
+    def strip_body(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Ответ не может быть пустым")
+        return cleaned
+
+
+class AdminSupportStatusRequest(BaseModel):
+    status: SupportTicketStatus

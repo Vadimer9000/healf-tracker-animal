@@ -25,11 +25,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
@@ -47,8 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.petpulse.tracker.BuildConfig
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
@@ -95,10 +100,13 @@ fun AccountCloudSheet(
     onForceFullPull: () -> Unit = {},
     onOpenHousehold: () -> Unit,
     onOpenAccountSettings: () -> Unit,
+    onOpenSupport: () -> Unit = {},
+    onCopyUserId: (String) -> Unit = {},
     onReturnToAdmin: () -> Unit = {}
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val clipboardManager = LocalClipboardManager.current
 
     var serverUrl by remember(visible, state.session.serverBaseUrl) {
         mutableStateOf(state.session.serverBaseUrl.ifBlank { BuildConfig.DEFAULT_API_BASE_URL })
@@ -545,6 +553,39 @@ fun AccountCloudSheet(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary
                             )
+                            if (session.userId.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                        .background(colors.canvas.copy(alpha = if (colors.isDark) 0.45f else 0.7f))
+                                        .clickable {
+                                            haptics.tick()
+                                            clipboardManager.setText(AnnotatedString(session.userId))
+                                            onCopyUserId(session.userId)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "ID: ${session.userId}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Скопировать ID",
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -878,6 +919,58 @@ fun AccountCloudSheet(
                             Text(
                                 text = state.household?.name
                                     ?: session.householdName.ifBlank { "Коды приглашений и участники" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary
+                    )
+                }
+
+                // Support entry
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PetPulseRadii.Card))
+                        .background(colors.secondarySurface)
+                        .clickable {
+                            haptics.tick()
+                            onOpenSupport()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SupportAgent,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Поддержка и баг-репорт",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "ИИ-помощь по приложению и заявки админу",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary
                             )

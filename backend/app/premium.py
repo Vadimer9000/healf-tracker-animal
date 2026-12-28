@@ -358,6 +358,91 @@ async def grant_premium_for_email(
     return dict(updated)
 
 
+async def extend_premium_for_email(
+    db: aiosqlite.Connection,
+    email: str,
+    *,
+    days: int,
+    reason: str | None = None,
+    actor_user_id: str | None = None,
+) -> dict[str, Any]:
+    import uuid as _uuid
+
+    normalized = email.strip().lower()
+    if days <= 0:
+        raise AppError(
+            status.HTTP_400_BAD_REQUEST,
+            "INVALID_DAYS",
+            "Количество дней должно быть положительным",
+        )
+    async with db.execute(
+        "SELECT id, email, is_premium, premium_until FROM users WHERE email = ?",
+        (normalized,),
+    ) as cur:
+        row = await cur.fetchone()
+    if row is None:
+        raise AppError(
+            status.HTTP_404_NOT_FOUND,
+            "USER_NOT_FOUND",
+            f"Пользователь {normalized} не найден",
+        )
+
+    ts = now_ms()
+    prev_until = row["premium_until"]
+    is_prem_flag = bool(row["is_premium"])
+    # Preserve lifetime premium (is_premium=1 and premium_until is NULL)
+    if is_prem_flag and prev_until is None:
+        new_until: int | None = None
+    else:
+        base_ms = prev_until if (is_prem_flag and prev_until is not None and prev_until > ts) else ts
+        new_until = base_ms + days * 86_400_000
+
+    cleaned_reason = (reason or "").strip() or None
+    async with db_transaction(db):
+        await db.execute(
+            """
+            UPDATE users
+            SET is_premium = 1,
+                premium_until = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (new_until, ts, row["id"]),
+        )
+        await db.execute(
+            """
+            INSERT INTO premium_adjustments (
+                id, user_id, actor_user_id, days_added, reason,
+                previous_until, new_until, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(_uuid.uuid4()),
+                row["id"],
+                actor_user_id,
+                int(days),
+                cleaned_reason,
+                prev_until,
+                new_until,
+                ts,
+            ),
+        )
+
+    async with db.execute(
+        """
+        SELECT id, email, display_name, household_id, avatar_file_id, birth_date,
+               is_premium, premium_until, ai_quota_limit,
+               is_admin, is_blocked, blocked_reason,
+               token_version, last_household_left_at, created_at, updated_at
+        FROM users WHERE id = ?
+        """,
+        (row["id"],),
+    ) as cur:
+        updated = await cur.fetchone()
+    return dict(updated)
+
+
 async def revoke_premium_for_email(db: aiosqlite.Connection, email: str) -> dict[str, Any]:
     normalized = email.strip().lower()
     async with db.execute("SELECT id FROM users WHERE email = ?", (normalized,)) as cur:

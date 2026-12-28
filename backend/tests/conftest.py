@@ -24,6 +24,7 @@ from app.config import Settings, get_settings
 from app.db import init_schema, open_db
 from app.errors import AppError
 from app.main import create_app
+from app.schemas import SupportAiChatResponse
 
 
 class MockAIProvider(AIProvider):
@@ -149,6 +150,26 @@ class MockAIProvider(AIProvider):
                     if present
                 ],
             ),
+        )
+
+    async def support_chat(
+        self,
+        *,
+        message: str,
+        history: list[dict[str, str]],
+        user_context: dict[str, str],
+    ) -> SupportAiChatResponse:
+        if self._should_fail:
+            raise AppError(502, "AI_PROVIDER_ERROR", "Simulated provider outage")
+        escalate = any(w in message.lower() for w in ("ошиб", "баг", "оплат", "не купи"))
+        return SupportAiChatResponse(
+            replyText="Попробуйте синхронизировать данные вручную или передать заявку администратору.",
+            suggestedAction="Проверить раздел Аккаунт и облако",
+            shouldEscalate=escalate,
+            escalationCategory="BUG" if escalate else "QUESTION",
+            escalationSubject=message[:80] if escalate else None,
+            escalationSummary=f"Пользователь сообщил: {message}" if escalate else None,
+            attemptedSolution="Предложена ручная синхронизация." if escalate else None,
         )
 
 

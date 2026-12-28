@@ -97,6 +97,9 @@ import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetAgeFormatter
 import com.petpulse.tracker.core.model.ReminderPriority
 import com.petpulse.tracker.core.model.TaskSourceType
+import com.petpulse.tracker.core.monetization.AdBannerSlot
+import com.petpulse.tracker.core.monetization.AdPlacement
+import com.petpulse.tracker.core.monetization.PremiumWelcomeBanner
 import com.petpulse.tracker.core.notifications.ReminderScheduler
 import com.petpulse.tracker.core.ui.components.AmbidextrousSwipeCard
 import com.petpulse.tracker.core.ui.components.GlassIconButton
@@ -120,6 +123,10 @@ fun TodayScreen(
     onOpenAiChat: () -> Unit = {},
     onOpenCalendar: () -> Unit = {},
     isCloudActive: Boolean = false,
+    isPremium: Boolean = false,
+    showPromoBanner: Boolean = false,
+    onOpenPremiumDetails: () -> Unit = {},
+    onDismissPromoBanner: () -> Unit = {},
     onAddPetClick: () -> Unit,
     onPetCardClick: (Pet) -> Unit,
     onRequestSkip: (CareTaskItem) -> Unit,
@@ -274,6 +281,16 @@ fun TodayScreen(
                         onClick = onOpenSettings
                     )
                 }
+            }
+        }
+
+        if (showPromoBanner && !isPremium) {
+            item(key = "premium_welcome_banner") {
+                PremiumWelcomeBanner(
+                    onOpenDetails = onOpenPremiumDetails,
+                    onDismiss = onDismissPromoBanner,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
         }
 
@@ -698,6 +715,17 @@ fun TodayScreen(
                     onClick = { onPetCardClick(pet) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+            }
+
+            if (!isPremium) {
+                item(key = "ad_slot_today_inline") {
+                    AdBannerSlot(
+                        placement = AdPlacement.TODAY_FEED_INLINE,
+                        isPremium = isPremium,
+                        onRemoveAdsClick = onOpenPremiumDetails,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
     }

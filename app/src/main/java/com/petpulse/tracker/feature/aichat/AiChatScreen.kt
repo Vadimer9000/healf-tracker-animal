@@ -84,6 +84,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -157,6 +158,7 @@ import java.util.Locale
 @Composable
 fun AiChatScreen(
     onBack: () -> Unit,
+    onOpenSupport: () -> Unit = {},
     activePetUuid: String? = null,
     initialThreadUuid: String? = null,
     viewModel: AiChatViewModel = hiltViewModel()
@@ -285,6 +287,7 @@ fun AiChatScreen(
                     threads = state.threads,
                     isCloudActive = state.session.canUseCloudFeatures,
                     onOpenThread = viewModel::openThread,
+                    onOpenSupport = onOpenSupport,
                     onStartNew = viewModel::startNewDialog,
                     onDeleteThread = viewModel::deleteThread
                 )
@@ -382,6 +385,7 @@ private fun ThreadListView(
     threads: List<AiChatThread>,
     isCloudActive: Boolean,
     onOpenThread: (String) -> Unit,
+    onOpenSupport: () -> Unit,
     onStartNew: () -> Unit,
     onDeleteThread: (String) -> Unit
 ) {
@@ -394,6 +398,54 @@ private fun ThreadListView(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item(key = "ai_support_entry") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(PetPulseRadii.Card))
+                    .background(colors.primary.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                    .border(
+                        width = 1.dp,
+                        color = colors.primary.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(PetPulseRadii.Card)
+                    )
+                    .clickable {
+                        haptics.tick()
+                        onOpenSupport()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.28f else 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SupportAgent,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ИИ-поддержка по приложению",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Помощь с ошибками, тарифом и отправка заявки админу",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+
         if (!isCloudActive) {
             item {
                 GlassSurface(

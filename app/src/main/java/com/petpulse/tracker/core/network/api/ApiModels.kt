@@ -328,7 +328,8 @@ data class AdminStatsResponse(
     val totalHouseholds: Int = 0,
     val aiRequestsThisMonth: Int = 0,
     val storedFilesCount: Int = 0,
-    val storedFilesBytes: Long = 0L
+    val storedFilesBytes: Long = 0L,
+    val openSupportTickets: Int = 0
 )
 
 @Serializable
@@ -366,6 +367,13 @@ data class AdminGrantPremiumRequest(
 @Serializable
 data class AdminRevokePremiumRequest(
     val email: String
+)
+
+@Serializable
+data class AdminExtendPremiumRequest(
+    val email: String,
+    val days: Int,
+    val reason: String? = null
 )
 
 @Serializable
@@ -620,4 +628,117 @@ data class AiJobResponseDto(
 data class AiJobsListResponseDto(
     val jobs: List<AiJobResponseDto> = emptyList(),
     val serverTime: Long = 0L
+)
+
+// --- Support ---
+
+@Serializable
+data class CreateSupportTicketRequest(
+    val category: String = "QUESTION",
+    val subject: String,
+    val message: String
+)
+
+@Serializable
+data class SupportMessageRequest(
+    val body: String
+)
+
+@Serializable
+data class SupportMessageDto(
+    val id: String,
+    val ticketId: String,
+    val senderRole: String = "USER",
+    val senderUserId: String? = null,
+    val body: String = "",
+    val createdAt: Long = 0L
+)
+
+@Serializable
+data class SupportTicketSummaryDto(
+    val id: String,
+    val userId: String,
+    val userEmail: String? = null,
+    val userDisplayName: String? = null,
+    val userIsPremium: Boolean = false,
+    val category: String = "QUESTION",
+    val subject: String = "",
+    val status: String = "OPEN",
+    val source: String = "MANUAL",
+    val aiSummary: String? = null,
+    val aiResolutionAttempt: String? = null,
+    val lastMessagePreview: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val resolvedAt: Long? = null
+)
+
+@Serializable
+data class SupportTicketDetailDto(
+    val id: String,
+    val userId: String,
+    val userEmail: String? = null,
+    val userDisplayName: String? = null,
+    val userIsPremium: Boolean = false,
+    val category: String = "QUESTION",
+    val subject: String = "",
+    val status: String = "OPEN",
+    val source: String = "MANUAL",
+    val aiSummary: String? = null,
+    val aiResolutionAttempt: String? = null,
+    val lastMessagePreview: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val resolvedAt: Long? = null,
+    val messages: List<SupportMessageDto> = emptyList()
+)
+
+@Serializable
+data class SupportTicketsListResponse(
+    val tickets: List<SupportTicketSummaryDto> = emptyList()
+)
+
+@Serializable
+data class SupportAiHistoryItemDto(
+    val role: String,
+    val text: String
+)
+
+@Serializable
+data class SupportAiChatRequest(
+    val message: String,
+    val history: List<SupportAiHistoryItemDto> = emptyList(),
+    val appVersion: String? = null
+)
+
+@Serializable
+data class SupportAiChatResponseDto(
+    val replyText: String = "",
+    val suggestedAction: String? = null,
+    val shouldEscalate: Boolean = false,
+    val escalationCategory: String = "QUESTION",
+    val escalationSubject: String? = null,
+    val escalationSummary: String? = null,
+    val attemptedSolution: String? = null
+)
+
+@Serializable
+data class SupportAiEscalateRequest(
+    val category: String = "BUG",
+    val subject: String,
+    val summary: String,
+    val attemptedSolution: String? = null,
+    val appVersion: String? = null,
+    val transcript: List<SupportAiHistoryItemDto> = emptyList()
+)
+
+@Serializable
+data class AdminSupportReplyRequest(
+    val body: String,
+    val status: String? = null
+)
+
+@Serializable
+data class AdminSupportStatusRequest(
+    val status: String
 )

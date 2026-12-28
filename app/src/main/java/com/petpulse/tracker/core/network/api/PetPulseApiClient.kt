@@ -741,6 +741,27 @@ class PetPulseApiClient @Inject constructor(
         )
     }
 
+    suspend fun adminExtendPremium(
+        email: String,
+        days: Int,
+        reason: String? = null
+    ): ApiResult<AdminUserItemDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminExtendPremiumRequest.serializer(),
+            AdminExtendPremiumRequest(
+                email = email.trim(),
+                days = days,
+                reason = reason?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/premium/extend",
+            serializer = AdminUserItemDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
     suspend fun adminSetUserBlocked(
         userId: String,
         blocked: Boolean,
@@ -845,6 +866,155 @@ class PetPulseApiClient @Inject constructor(
             path = "/v1/admin/users/$userId",
             serializer = StatusResponse.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).delete() }
+        )
+    }
+
+    // --- Support (User) ---
+
+    suspend fun listMySupportTickets(): ApiResult<SupportTicketsListResponse> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/support/tickets",
+            serializer = SupportTicketsListResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun createSupportTicket(
+        category: String,
+        subject: String,
+        message: String
+    ): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            CreateSupportTicketRequest.serializer(),
+            CreateSupportTicketRequest(
+                category = category,
+                subject = subject.trim(),
+                message = message.trim()
+            )
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/support/tickets",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun getMySupportTicket(ticketId: String): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/support/tickets/$ticketId",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun sendMySupportMessage(
+        ticketId: String,
+        bodyText: String
+    ): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            SupportMessageRequest.serializer(),
+            SupportMessageRequest(body = bodyText.trim())
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/support/tickets/$ticketId/messages",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun sendSupportAiChat(
+        message: String,
+        history: List<SupportAiHistoryItemDto>,
+        appVersion: String?
+    ): ApiResult<SupportAiChatResponseDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            SupportAiChatRequest.serializer(),
+            SupportAiChatRequest(
+                message = message.trim(),
+                history = history,
+                appVersion = appVersion
+            )
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = aiClient,
+            path = "/v1/support/ai-chat",
+            serializer = SupportAiChatResponseDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun escalateSupportAiChat(
+        request: SupportAiEscalateRequest
+    ): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            SupportAiEscalateRequest.serializer(),
+            request
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/support/ai-chat/escalate",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    // --- Support (Admin) ---
+
+    suspend fun getAdminSupportTickets(
+        statusFilter: String = "active"
+    ): ApiResult<SupportTicketsListResponse> = withContext(Dispatchers.IO) {
+        val suffix = if (statusFilter.isBlank() || statusFilter == "all") "" else "?status=${URLEncoder.encode(statusFilter, "UTF-8")}"
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/support/tickets$suffix",
+            serializer = SupportTicketsListResponse.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun getAdminSupportTicket(ticketId: String): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/support/tickets/$ticketId",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).get() }
+        )
+    }
+
+    suspend fun adminReplySupportTicket(
+        ticketId: String,
+        bodyText: String,
+        newStatus: String? = null
+    ): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminSupportReplyRequest.serializer(),
+            AdminSupportReplyRequest(body = bodyText.trim(), status = newStatus)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/support/tickets/$ticketId/reply",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
+        )
+    }
+
+    suspend fun adminSetSupportTicketStatus(
+        ticketId: String,
+        newStatus: String
+    ): ApiResult<SupportTicketDetailDto> = withContext(Dispatchers.IO) {
+        val body = ApiJson.instance.encodeToString(
+            AdminSupportStatusRequest.serializer(),
+            AdminSupportStatusRequest(status = newStatus)
+        ).toRequestBody(JSON_MEDIA_TYPE)
+        executeAuthorizedJson(
+            client = defaultClient,
+            path = "/v1/admin/support/tickets/$ticketId/status",
+            serializer = SupportTicketDetailDto.serializer(),
+            requestBuilder = { url -> Request.Builder().url(url).post(body) }
         )
     }
 

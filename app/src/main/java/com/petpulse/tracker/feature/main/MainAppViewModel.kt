@@ -662,6 +662,12 @@ class MainAppViewModel @Inject constructor(
         }
     }
 
+    fun dismissPromoBanner(cooldownMs: Long) {
+        viewModelScope.launch {
+            preferencesRepository.setPromoBannerDismissedUntilMs(System.currentTimeMillis() + cooldownMs)
+        }
+    }
+
     fun rescheduleReminders() {
         reminderScheduler.rescheduleAll()
     }

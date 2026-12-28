@@ -10,19 +10,30 @@ from fastapi import APIRouter, Depends, Query, status
 from app.config import Settings, get_settings
 from app.db import db_transaction, get_db
 from app.errors import AppError
-from app.premium import grant_premium_for_email, is_flag_active, revoke_premium_for_email
+from app.premium import (
+    extend_premium_for_email,
+    grant_premium_for_email,
+    is_flag_active,
+    revoke_premium_for_email,
+)
 from app.routers.auth import _issue_token_pair, _remove_avatar_file, build_user_profile
+from app.routers.support import _preview, _row_to_ticket_summary, fetch_ticket_detail
 from app.schemas import (
     AdminBlockUserRequest,
+    AdminExtendPremiumRequest,
     AdminGrantPremiumRequest,
     AdminRevokePremiumRequest,
     AdminSetAdminRequest,
     AdminSetPasswordRequest,
     AdminSetQuotaRequest,
     AdminStatsResponse,
+    AdminSupportReplyRequest,
+    AdminSupportStatusRequest,
     AdminUserItem,
     AdminUsersResponse,
     AuthTokensResponse,
+    SupportTicketDetailDto,
+    SupportTicketsListResponse,
 )
 from app.security import hash_password_async, require_admin_access
 from app.time_utils import month_key_utc, now_ms
@@ -143,6 +154,11 @@ async def admin_stats(
         stored_files_count = int(files_row["cnt"])
         stored_files_bytes = int(files_row["total_bytes"])
 
+    async with db.execute(
+        "SELECT COUNT(*) AS cnt FROM support_tickets WHERE status IN ('OPEN', 'IN_PROGRESS')"
+    ) as cur:
+        open_tickets = int((await cur.fetchone())["cnt"])
+
     return AdminStatsResponse(
         totalUsers=total_users,
         activePremiumUsers=active_premium,
@@ -152,6 +168,7 @@ async def admin_stats(
         aiRequestsThisMonth=ai_requests,
         storedFilesCount=stored_files_count,
         storedFilesBytes=stored_files_bytes,
+        openSupportTickets=open_tickets,
     )
 
 
@@ -177,6 +194,23 @@ async def admin_revoke_premium(
     db: aiosqlite.Connection = Depends(get_db),
 ) -> AdminUserItem:
     updated = await revoke_premium_for_email(db, body.email)
+    ts = now_ms()
+    return await _to_admin_item(db, updated, ts, month_key_utc(ts))
+
+
+@router.post("/premium/extend", response_model=AdminUserItem)
+async def admin_extend_premium(
+    body: AdminExtendPremiumRequest,
+    actor: dict[str, Any] | None = Depends(require_admin_access),
+    db: aiosqlite.Connection = Depends(get_db),
+) -> AdminUserItem:
+    updated = await extend_premium_for_email(
+        db,
+        body.email,
+        days=body.days,
+        reason=body.reason,
+        actor_user_id=actor["id"] if actor is not None else None,
+    )
     ts = now_ms()
     return await _to_admin_item(db, updated, ts, month_key_utc(ts))
 
@@ -227,7 +261,7 @@ async def admin_list_users(
             continue
 
         if search:
-            hay = f"{r['email']} {r['display_name']} {r['household_name'] or ''}".lower()
+            hay = f"{r['id']} {r['email']} {r['display_name']} {r['household_name'] or ''}".lower()
             if search not in hay:
                 continue
 
@@ -452,3 +486,120 @@ async def admin_delete_user(
             await asyncio.to_thread(shutil.rmtree, hh_dir, ignore_errors=True)
 
     return {"status": "ok"}
+
+
+@router.get("/support/tickets", response_model=SupportTicketsListResponse)
+async def admin_list_support_tickets(
+    ticket_status: str | None = Query(default=None, alias="status", max_length=32),
+    db: aiosqlite.Connection = Depends(get_db),
+) -> SupportTicketsListResponse:
+    ts = now_ms()
+    flt = (ticket_status or "all").strip().upper()
+    params: list[Any] = []
+    where = ""
+    if flt == "ACTIVE":
+        where = "WHERE t.status IN ('OPEN', 'IN_PROGRESS')"
+    elif flt in ("OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED"):
+        where = "WHERE t.status = ?"
+        params.append(flt)
+
+    async with db.execute(
+        f"""
+        SELECT t.*, u.email AS user_email, u.display_name AS user_display_name,
+               u.is_premium AS user_is_premium, u.premium_until AS user_premium_until
+        FROM support_tickets t
+        LEFT JOIN users u ON u.id = t.user_id
+        {where}
+        ORDER BY
+            CASE t.status
+                WHEN 'OPEN' THEN 0
+                WHEN 'IN_PROGRESS' THEN 1
+                WHEN 'RESOLVED' THEN 2
+                ELSE 3
+            END,
+            t.updated_at DESC
+        LIMIT 200
+        """,
+        tuple(params),
+    ) as cur:
+        rows = await cur.fetchall()
+
+    return SupportTicketsListResponse(
+        tickets=[_row_to_ticket_summary(r, ts) for r in rows]
+    )
+
+
+@router.get("/support/tickets/{ticket_id}", response_model=SupportTicketDetailDto)
+async def admin_get_support_ticket(
+    ticket_id: str,
+    db: aiosqlite.Connection = Depends(get_db),
+) -> SupportTicketDetailDto:
+    return await fetch_ticket_detail(db, ticket_id)
+
+
+@router.post("/support/tickets/{ticket_id}/reply", response_model=SupportTicketDetailDto)
+async def admin_reply_support_ticket(
+    ticket_id: str,
+    body: AdminSupportReplyRequest,
+    actor: dict[str, Any] | None = Depends(require_admin_access),
+    db: aiosqlite.Connection = Depends(get_db),
+) -> SupportTicketDetailDto:
+    import uuid as _uuid
+
+    existing = await fetch_ticket_detail(db, ticket_id)
+    ts = now_ms()
+    new_status = body.status or ("IN_PROGRESS" if existing.status == "OPEN" else existing.status)
+    resolved_at = ts if new_status in ("RESOLVED", "CLOSED") else None
+    resolved_by = actor["id"] if (actor is not None and resolved_at is not None) else None
+    preview = _preview(body.body)
+
+    async with db_transaction(db):
+        await db.execute(
+            """
+            INSERT INTO support_messages (id, ticket_id, sender_role, sender_user_id, body, created_at)
+            VALUES (?, ?, 'ADMIN', ?, ?, ?)
+            """,
+            (str(_uuid.uuid4()), ticket_id, actor["id"] if actor is not None else None, body.body, ts),
+        )
+        await db.execute(
+            """
+            UPDATE support_tickets
+            SET status = ?,
+                last_message_preview = ?,
+                updated_at = ?,
+                resolved_at = COALESCE(?, resolved_at),
+                resolved_by_user_id = COALESCE(?, resolved_by_user_id)
+            WHERE id = ?
+            """,
+            (new_status, preview, ts, resolved_at, resolved_by, ticket_id),
+        )
+
+    return await fetch_ticket_detail(db, ticket_id)
+
+
+@router.post("/support/tickets/{ticket_id}/status", response_model=SupportTicketDetailDto)
+async def admin_set_support_ticket_status(
+    ticket_id: str,
+    body: AdminSupportStatusRequest,
+    actor: dict[str, Any] | None = Depends(require_admin_access),
+    db: aiosqlite.Connection = Depends(get_db),
+) -> SupportTicketDetailDto:
+    await fetch_ticket_detail(db, ticket_id)
+    ts = now_ms()
+    resolved_at = ts if body.status in ("RESOLVED", "CLOSED") else None
+    resolved_by = actor["id"] if (actor is not None and resolved_at is not None) else None
+
+    async with db_transaction(db):
+        await db.execute(
+            """
+            UPDATE support_tickets
+            SET status = ?,
+                updated_at = ?,
+                resolved_at = ?,
+                resolved_by_user_id = ?
+            WHERE id = ?
+            """,
+            (body.status, ts, resolved_at, resolved_by, ticket_id),
+        )
+
+    return await fetch_ticket_detail(db, ticket_id)

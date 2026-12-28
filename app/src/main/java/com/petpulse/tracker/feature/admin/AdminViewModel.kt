@@ -8,6 +8,8 @@ import com.petpulse.tracker.core.network.api.AdminUserItemDto
 import com.petpulse.tracker.core.network.api.ApiResult
 import com.petpulse.tracker.core.network.api.AuthTokensResponse
 import com.petpulse.tracker.core.network.api.PetPulseApiClient
+import com.petpulse.tracker.core.network.api.SupportTicketDetailDto
+import com.petpulse.tracker.core.network.api.SupportTicketSummaryDto
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,12 +26,24 @@ enum class AdminUserFilter(val apiValue: String, val labelRu: String) {
     ADMIN("admin", "Админы")
 }
 
+enum class AdminSupportFilter(val apiValue: String, val labelRu: String) {
+    ACTIVE("active", "Активные"),
+    OPEN("open", "Открытые"),
+    IN_PROGRESS("in_progress", "В работе"),
+    RESOLVED("resolved", "Решённые"),
+    ALL("all", "Все")
+}
+
 @Immutable
 data class AdminUiState(
     val stats: AdminStatsResponse? = null,
     val users: List<AdminUserItemDto> = emptyList(),
     val searchQuery: String = "",
     val filter: AdminUserFilter = AdminUserFilter.ALL,
+    val tickets: List<SupportTicketSummaryDto> = emptyList(),
+    val supportFilter: AdminSupportFilter = AdminSupportFilter.ACTIVE,
+    val selectedTicketDetail: SupportTicketDetailDto? = null,
+    val isTicketsLoading: Boolean = false,
     val isLoading: Boolean = false,
     val isActionBusy: Boolean = false,
     val errorMessage: String? = null
@@ -45,20 +59,129 @@ class AdminViewModel @Inject constructor(
 
     fun refreshAll() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = true, isTicketsLoading = true, errorMessage = null) }
             val current = _uiState.value
             val statsRes = apiClient.getAdminStats()
             val usersRes = apiClient.getAdminUsers(current.searchQuery, current.filter.apiValue)
-            val err = (usersRes as? ApiResult.Error)?.message ?: (statsRes as? ApiResult.Error)?.message
+            val ticketsRes = apiClient.getAdminSupportTickets(current.supportFilter.apiValue)
+            val err = (usersRes as? ApiResult.Error)?.message
+                ?: (statsRes as? ApiResult.Error)?.message
+                ?: (ticketsRes as? ApiResult.Error)?.message
             _uiState.update { state ->
                 state.copy(
                     stats = (statsRes as? ApiResult.Success)?.data ?: state.stats,
                     users = (usersRes as? ApiResult.Success)?.data?.users ?: state.users,
+                    tickets = (ticketsRes as? ApiResult.Success)?.data?.tickets ?: state.tickets,
                     isLoading = false,
+                    isTicketsLoading = false,
                     errorMessage = err
                 )
             }
         }
+    }
+
+    fun selectSupportFilter(filter: AdminSupportFilter) {
+        _uiState.update { it.copy(supportFilter = filter) }
+        loadTicketsOnly()
+    }
+
+    fun loadTicketsOnly() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTicketsLoading = true, errorMessage = null) }
+            val current = _uiState.value
+            when (val res = apiClient.getAdminSupportTickets(current.supportFilter.apiValue)) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(tickets = res.data.tickets, isTicketsLoading = false)
+                }
+                is ApiResult.Error -> _uiState.update {
+                    it.copy(isTicketsLoading = false, errorMessage = res.message)
+                }
+            }
+        }
+    }
+
+    fun openTicketDetail(ticketId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isActionBusy = true, errorMessage = null) }
+            when (val res = apiClient.getAdminSupportTicket(ticketId)) {
+                is ApiResult.Success -> _uiState.update {
+                    it.copy(selectedTicketDetail = res.data, isActionBusy = false)
+                }
+                is ApiResult.Error -> _uiState.update {
+                    it.copy(isActionBusy = false, errorMessage = res.message)
+                }
+            }
+        }
+    }
+
+    fun closeTicketDetail() {
+        _uiState.update { it.copy(selectedTicketDetail = null) }
+    }
+
+    fun replyToTicket(
+        ticketId: String,
+        replyText: String,
+        newStatus: String?,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        if (replyText.isBlank()) {
+            onDone(false, "Введите текст ответа")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isActionBusy = true, errorMessage = null) }
+            when (val res = apiClient.adminReplySupportTicket(ticketId, replyText, newStatus)) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(selectedTicketDetail = res.data, isActionBusy = false) }
+                    onDone(true, "Ответ отправлен")
+                    refreshAll()
+                }
+                is ApiResult.Error -> {
+                    _uiState.update { it.copy(isActionBusy = false, errorMessage = res.message) }
+                    onDone(false, res.message)
+                }
+            }
+        }
+    }
+
+    fun updateTicketStatus(
+        ticketId: String,
+        newStatus: String,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isActionBusy = true, errorMessage = null) }
+            when (val res = apiClient.adminSetSupportTicketStatus(ticketId, newStatus)) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(selectedTicketDetail = res.data, isActionBusy = false) }
+                    onDone(true, "Статус обновлён")
+                    refreshAll()
+                }
+                is ApiResult.Error -> {
+                    _uiState.update { it.copy(isActionBusy = false, errorMessage = res.message) }
+                    onDone(false, res.message)
+                }
+            }
+        }
+    }
+
+    fun extendPremiumByEmail(
+        email: String,
+        days: Int,
+        reason: String?,
+        onDone: (Boolean, String) -> Unit
+    ) {
+        performAction(
+            block = {
+                apiClient.adminExtendPremium(
+                    email = email,
+                    days = days,
+                    reason = reason
+                )
+            },
+            successMsg = "Добавлено +$days дн. Premium: $email",
+            onDone = onDone
+        )
     }
 
     fun updateSearchQuery(query: String) {

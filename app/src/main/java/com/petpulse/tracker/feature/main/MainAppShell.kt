@@ -81,6 +81,8 @@ import com.petpulse.tracker.core.model.MedicationSchedule
 import com.petpulse.tracker.core.model.Pet
 import com.petpulse.tracker.core.model.PetModule
 import com.petpulse.tracker.core.model.PreventativeRecord
+import com.petpulse.tracker.core.monetization.AdConfig
+import com.petpulse.tracker.core.monetization.PremiumBenefitsSheet
 import com.petpulse.tracker.core.preferences.PremiumPolicy
 import com.petpulse.tracker.core.model.PreventativeType
 import com.petpulse.tracker.core.model.TemperatureRecord
@@ -160,7 +162,8 @@ fun MainAppShell(
     onOpenShowcase: () -> Unit,
     onOpenAiChat: () -> Unit = {},
     onOpenCalendar: () -> Unit = {},
-    onOpenNotificationSettings: () -> Unit = {}
+    onOpenNotificationSettings: () -> Unit = {},
+    onOpenSupport: (openTicketsTab: Boolean) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val todayViewModel: TodayViewModel = hiltViewModel()
@@ -234,6 +237,7 @@ fun MainAppShell(
     var showAccountSheet by remember { mutableStateOf(false) }
     var showAccountSettingsSheet by remember { mutableStateOf(false) }
     var showAdminPanelSheet by remember { mutableStateOf(false) }
+    var showPremiumBenefitsSheet by remember { mutableStateOf(false) }
     var showHouseholdSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
     var aiInitialSegment by remember { mutableStateOf(AiSegment.DOCUMENT) }
@@ -301,6 +305,7 @@ fun MainAppShell(
         showAccountSheet ||
         showAccountSettingsSheet ||
         showAdminPanelSheet ||
+        showPremiumBenefitsSheet ||
         showHouseholdSheet ||
         showAiSheet ||
         medcardEntryPendingAction != null ||
@@ -421,6 +426,15 @@ fun MainAppShell(
                         onOpenAiChat = onOpenAiChat,
                         onOpenCalendar = onOpenCalendar,
                         isCloudActive = accountState.session.canUseCloudFeatures,
+                        isPremium = accountState.session.isPremium,
+                        showPromoBanner = AdConfig.shouldShowPromoBanner(
+                            isPremium = accountState.session.isPremium,
+                            dismissedUntilMs = state.userPreferences.promoBannerDismissedUntilMs
+                        ),
+                        onOpenPremiumDetails = { showPremiumBenefitsSheet = true },
+                        onDismissPromoBanner = {
+                            viewModel.dismissPromoBanner(AdConfig.PROMO_BANNER_DISMISS_MS)
+                        },
                         onAddPetClick = openAddWizard,
                         onPetCardClick = { pet ->
                             viewModel.selectPet(pet.uuid)
@@ -1850,6 +1864,13 @@ fun MainAppShell(
                     showAccountSheet = false
                     showAccountSettingsSheet = true
                 },
+                onOpenSupport = {
+                    showAccountSheet = false
+                    onOpenSupport(false)
+                },
+                onCopyUserId = {
+                    toastState.show("ID аккаунта скопирован")
+                },
                 onReturnToAdmin = {
                     showAccountSheet = false
                     accountViewModel.returnToAdminAccount { _, msg ->
@@ -1891,7 +1912,16 @@ fun MainAppShell(
                         if (ok) showAccountSettingsSheet = false
                         toastState.show(msg)
                     }
+                },
+                onCopyUserId = {
+                    toastState.show("ID аккаунта скопирован")
                 }
+            )
+
+            PremiumBenefitsSheet(
+                visible = showPremiumBenefitsSheet,
+                onDismiss = { showPremiumBenefitsSheet = false },
+                onContactSupport = { onOpenSupport(false) }
             )
 
             AdminPanelSheet(

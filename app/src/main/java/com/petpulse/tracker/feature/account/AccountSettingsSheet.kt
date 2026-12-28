@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
@@ -44,8 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.petpulse.tracker.core.designsystem.PetPulseRadii
@@ -77,10 +81,12 @@ fun AccountSettingsSheet(
     onChangeEmail: (newEmail: String, currentPassword: String) -> Unit,
     onChangePassword: (currentPassword: String, newPassword: String, confirmPassword: String) -> Unit,
     onLogoutAll: () -> Unit,
-    onDeleteAccount: (password: String) -> Unit
+    onDeleteAccount: (password: String) -> Unit,
+    onCopyUserId: (String) -> Unit = {}
 ) {
     val colors = PetPulseTheme.colors
     val haptics = currentAppHaptics()
+    val clipboardManager = LocalClipboardManager.current
     val session = state.session
 
     var nameExpanded by remember(visible) { mutableStateOf(false) }
@@ -127,7 +133,7 @@ fun AccountSettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Настройки аккаунта",
                         style = MaterialTheme.typography.titleLarge,
@@ -138,6 +144,39 @@ fun AccountSettingsSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )
+                    if (session.userId.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(PetPulseRadii.Small))
+                                .background(colors.secondarySurface)
+                                .clickable {
+                                    haptics.tick()
+                                    clipboardManager.setText(AnnotatedString(session.userId))
+                                    onCopyUserId(session.userId)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "ID: ${session.userId}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Скопировать ID",
+                                tint = colors.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
                 GlassIconButton(
                     icon = Icons.Rounded.Close,

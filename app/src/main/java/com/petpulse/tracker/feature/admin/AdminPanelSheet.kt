@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LockOpen
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -66,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,10 +83,13 @@ import com.petpulse.tracker.core.designsystem.currentAppHaptics
 import com.petpulse.tracker.core.network.api.AdminStatsResponse
 import com.petpulse.tracker.core.network.api.AdminUserItemDto
 import com.petpulse.tracker.core.network.api.AuthTokensResponse
+import com.petpulse.tracker.core.network.api.SupportTicketDetailDto
+import com.petpulse.tracker.core.network.api.SupportTicketSummaryDto
 import com.petpulse.tracker.core.ui.components.GlassIconButton
 import com.petpulse.tracker.core.ui.components.GlassInputField
 import com.petpulse.tracker.core.ui.components.GlassPrimaryButton
 import com.petpulse.tracker.core.ui.components.GlassSecondaryButton
+import com.petpulse.tracker.core.ui.components.PetSegmentedControl
 import com.petpulse.tracker.core.ui.components.SelectablePillChip
 import java.time.Instant
 import java.time.ZoneId
@@ -90,6 +97,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val DATE_FMT = DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.US)
+private val DATE_TIME_FMT = DateTimeFormatter.ofPattern("dd.MM HH:mm", Locale.US)
+
+private enum class AdminSectionTab(val labelRu: String) {
+    USERS("Пользователи"),
+    SUPPORT("Заявки")
+}
 
 @Composable
 fun AdminPanelSheet(
@@ -111,6 +124,7 @@ fun AdminPanelSheet(
     }
 
     var selectedUser by remember(visible) { mutableStateOf<AdminUserItemDto?>(null) }
+    var activeTab by remember(visible) { mutableStateOf(AdminSectionTab.USERS) }
 
     // Keep selectedUser synced with refreshed list
     LaunchedEffect(state.users, selectedUser?.id) {
@@ -185,108 +199,202 @@ fun AdminPanelSheet(
                         }
                     }
 
-                    item(key = "search_filters") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GlassInputField(
-                                value = state.searchQuery,
-                                onValueChange = viewModel::updateSearchQuery,
-                                label = "Поиск",
-                                placeholder = "Email, имя или семья",
-                                trailingContent = {
-                                    if (state.searchQuery.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = { viewModel.updateSearchQuery("") },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
+                    item(key = "tabs") {
+                        val openCount = state.stats?.openSupportTickets ?: 0
+                        PetSegmentedControl(
+                            items = AdminSectionTab.entries,
+                            selectedItem = activeTab,
+                            labelProvider = { tab ->
+                                if (tab == AdminSectionTab.SUPPORT && openCount > 0) {
+                                    "${tab.labelRu} ($openCount)"
+                                } else {
+                                    tab.labelRu
+                                }
+                            },
+                            onItemSelected = { tab ->
+                                haptics.tick()
+                                activeTab = tab
+                            }
+                        )
+                    }
+
+                    if (activeTab == AdminSectionTab.USERS) {
+                        item(key = "search_filters") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                GlassInputField(
+                                    value = state.searchQuery,
+                                    onValueChange = viewModel::updateSearchQuery,
+                                    label = "Поиск",
+                                    placeholder = "ID, email, имя или семья",
+                                    trailingContent = {
+                                        if (state.searchQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { viewModel.updateSearchQuery("") },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Очистить",
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else {
                                             Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Очистить",
+                                                imageVector = Icons.Rounded.Search,
+                                                contentDescription = null,
                                                 tint = colors.textSecondary,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            tint = colors.textSecondary,
-                                            modifier = Modifier.size(18.dp)
+                                    }
+                                )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AdminUserFilter.entries.forEach { flt ->
+                                        SelectablePillChip(
+                                            label = flt.labelRu,
+                                            selected = state.filter == flt,
+                                            onClick = {
+                                                haptics.tick()
+                                                viewModel.selectFilter(flt)
+                                            }
                                         )
                                     }
                                 }
-                            )
+                            }
+                        }
 
+                        if (!state.errorMessage.isNullOrBlank()) {
+                            item(key = "error") {
+                                Text(
+                                    text = state.errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.terracotta,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(colors.terracotta.copy(alpha = 0.14f))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+
+                        if (state.isLoading && state.users.isEmpty()) {
+                            item(key = "loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = colors.primary)
+                                }
+                            }
+                        } else if (state.users.isEmpty()) {
+                            item(key = "empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Пользователи не найдены",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        } else {
+                            items(state.users, key = { it.id }) { user ->
+                                AdminUserCard(
+                                    user = user,
+                                    isSelf = user.id == currentUserId,
+                                    onClick = {
+                                        haptics.tick()
+                                        selectedUser = user
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        item(key = "support_filters") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                AdminUserFilter.entries.forEach { flt ->
+                                AdminSupportFilter.entries.forEach { flt ->
                                     SelectablePillChip(
                                         label = flt.labelRu,
-                                        selected = state.filter == flt,
+                                        selected = state.supportFilter == flt,
                                         onClick = {
                                             haptics.tick()
-                                            viewModel.selectFilter(flt)
+                                            viewModel.selectSupportFilter(flt)
                                         }
                                     )
                                 }
                             }
                         }
-                    }
 
-                    if (!state.errorMessage.isNullOrBlank()) {
-                        item(key = "error") {
-                            Text(
-                                text = state.errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.terracotta,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(PetPulseRadii.Medium))
-                                    .background(colors.terracotta.copy(alpha = 0.14f))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
-                        }
-                    }
-
-                    if (state.isLoading && state.users.isEmpty()) {
-                        item(key = "loading") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = colors.primary)
-                            }
-                        }
-                    } else if (state.users.isEmpty()) {
-                        item(key = "empty") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                        if (!state.errorMessage.isNullOrBlank()) {
+                            item(key = "support_error") {
                                 Text(
-                                    text = "Пользователи не найдены",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textSecondary
+                                    text = state.errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.terracotta,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                        .background(colors.terracotta.copy(alpha = 0.14f))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
                                 )
                             }
                         }
-                    } else {
-                        items(state.users, key = { it.id }) { user ->
-                            AdminUserCard(
-                                user = user,
-                                isSelf = user.id == currentUserId,
-                                onClick = {
-                                    haptics.tick()
-                                    selectedUser = user
+
+                        if (state.isTicketsLoading && state.tickets.isEmpty()) {
+                            item(key = "support_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = colors.primary)
                                 }
-                            )
+                            }
+                        } else if (state.tickets.isEmpty()) {
+                            item(key = "support_empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Заявок нет",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        } else {
+                            items(state.tickets, key = { it.id }) { ticket ->
+                                AdminTicketCard(
+                                    ticket = ticket,
+                                    onClick = {
+                                        haptics.tick()
+                                        viewModel.openTicketDetail(ticket.id)
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -308,6 +416,14 @@ fun AdminPanelSheet(
                     viewModel.grantPremium(user, days, lifetime, quota) { _, msg ->
                         onToast(msg)
                     }
+                },
+                onExtendPremium = { days, reason ->
+                    viewModel.extendPremiumByEmail(user.email, days, reason) { _, msg ->
+                        onToast(msg)
+                    }
+                },
+                onCopyId = {
+                    onToast("ID скопирован")
                 },
                 onRevokePremium = {
                     viewModel.revokePremium(user) { _, msg ->
@@ -356,6 +472,31 @@ fun AdminPanelSheet(
                 }
             )
         }
+
+        state.selectedTicketDetail?.let { ticket ->
+            AdminTicketDetailDialog(
+                ticket = ticket,
+                busy = state.isActionBusy,
+                onDismiss = viewModel::closeTicketDetail,
+                onReply = { replyText, newStatus ->
+                    viewModel.replyToTicket(ticket.id, replyText, newStatus) { _, msg ->
+                        onToast(msg)
+                    }
+                },
+                onChangeStatus = { newStatus ->
+                    viewModel.updateTicketStatus(ticket.id, newStatus) { _, msg ->
+                        onToast(msg)
+                    }
+                },
+                onExtendPremium = { days, reason ->
+                    val email = ticket.userEmail ?: return@AdminTicketDetailDialog
+                    viewModel.extendPremiumByEmail(email, days, reason) { _, msg ->
+                        onToast(msg)
+                    }
+                },
+                onCopyUserId = { onToast("ID пользователя скопирован") }
+            )
+        }
     }
 }
 
@@ -369,6 +510,7 @@ private fun AdminStatsRow(stats: AdminStatsResponse) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         StatChip(label = "Всего", value = stats.totalUsers.toString())
+        StatChip(label = "Заявки", value = stats.openSupportTickets.toString())
         StatChip(label = "Premium", value = stats.activePremiumUsers.toString())
         StatChip(label = "Блок", value = stats.blockedUsers.toString())
         StatChip(label = "Админы", value = stats.adminUsers.toString())
@@ -537,6 +679,8 @@ private fun AdminUserActionsDialog(
     busy: Boolean,
     onDismiss: () -> Unit,
     onGrantPremium: (days: Int?, lifetime: Boolean, quota: Int?) -> Unit,
+    onExtendPremium: (days: Int, reason: String?) -> Unit,
+    onCopyId: () -> Unit,
     onRevokePremium: () -> Unit,
     onSetQuota: (Int) -> Unit,
     onSetPassword: (String) -> Unit,
@@ -547,7 +691,9 @@ private fun AdminUserActionsDialog(
     onDeleteUser: () -> Unit
 ) {
     val colors = PetPulseTheme.colors
+    val clipboard = LocalClipboardManager.current
     var quotaInput by remember(user.id, user.aiQuotaLimit) { mutableStateOf(user.aiQuotaLimit.toString()) }
+    var extendReason by remember(user.id) { mutableStateOf("Компенсация за системную ошибку") }
     var newPassword by remember(user.id) { mutableStateOf("") }
     var blockReason by remember(user.id, user.blockedReason) { mutableStateOf(user.blockedReason.orEmpty()) }
     var confirmImpersonate by remember(user.id) { mutableStateOf(false) }
@@ -568,6 +714,33 @@ private fun AdminUserActionsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PetPulseRadii.Small))
+                        .background(colors.secondarySurface)
+                        .clickable {
+                            clipboard.setText(AnnotatedString(user.id))
+                            onCopyId()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "ID: ${user.id}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Скопировать ID",
+                        tint = colors.primary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
                 if (!user.householdName.isNullOrBlank()) {
                     Text(
                         text = "Семья: ${user.householdName}" + if (user.isHouseholdOwner) " (владелец)" else "",
@@ -616,6 +789,33 @@ private fun AdminUserActionsDialog(
                         onClick = { if (!busy) onRevokePremium() },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                // Extend / compensate Premium days (adds on top of existing expiration)
+                Text(
+                    text = "Добавить дни Premium (компенсация)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary
+                )
+                GlassInputField(
+                    value = extendReason,
+                    onValueChange = { extendReason = it },
+                    label = "Причина начисления",
+                    placeholder = "Например: сбой синхронизации"
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(1, 3, 7, 14, 30).forEach { days ->
+                        SelectablePillChip(
+                            label = "+$days дн.",
+                            selected = false,
+                            onClick = {
+                                if (!busy) onExtendPremium(days, extendReason.takeIf { it.isNotBlank() })
+                            }
+                        )
+                    }
                 }
 
                 // AI quota
@@ -799,3 +999,317 @@ private fun formatDate(epochMs: Long): String = runCatching {
         .toLocalDate()
         .format(DATE_FMT)
 }.getOrDefault("—")
+
+private fun formatDateTime(epochMs: Long): String = runCatching {
+    Instant.ofEpochMilli(epochMs)
+        .atZone(ZoneId.systemDefault())
+        .format(DATE_TIME_FMT)
+}.getOrDefault("—")
+
+private fun supportStatusLabel(status: String): String = when (status) {
+    "OPEN" -> "Открыта"
+    "IN_PROGRESS" -> "В работе"
+    "RESOLVED" -> "Решена"
+    "CLOSED" -> "Закрыта"
+    else -> status
+}
+
+private fun supportCategoryLabel(category: String): String = when (category) {
+    "BUG" -> "Ошибка"
+    "BILLING" -> "Оплата"
+    "FEATURE" -> "Идея"
+    "QUESTION" -> "Вопрос"
+    else -> "Другое"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminTicketCard(
+    ticket: SupportTicketSummaryDto,
+    onClick: () -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    val statusColor = when (ticket.status) {
+        "OPEN" -> colors.terracotta
+        "IN_PROGRESS" -> colors.honeyText
+        "RESOLVED" -> Color(0xFF1F9D68)
+        else -> colors.textSecondary
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(PetPulseRadii.Card))
+            .background(colors.secondarySurface)
+            .border(1.dp, colors.glassBorder, RoundedCornerShape(PetPulseRadii.Card))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SupportAgent,
+                contentDescription = null,
+                tint = statusColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = ticket.subject,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = formatDateTime(ticket.updatedAt),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
+        if (!ticket.lastMessagePreview.isNullOrBlank()) {
+            Text(
+                text = ticket.lastMessagePreview,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            StatusBadge(supportStatusLabel(ticket.status), statusColor, statusColor.copy(alpha = 0.16f))
+            StatusBadge(supportCategoryLabel(ticket.category), colors.primary, colors.primary.copy(alpha = 0.14f))
+            if (ticket.source == "AI_SUPPORT") {
+                StatusBadge("Из ИИ-чата", colors.primary, colors.primary.copy(alpha = 0.12f))
+            }
+            if (ticket.userIsPremium) {
+                StatusBadge("PREMIUM", Color(0xFF1F9D68), Color(0xFF1F9D68).copy(alpha = 0.14f))
+            }
+            Text(
+                text = ticket.userEmail ?: ticket.userId.take(8),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminTicketDetailDialog(
+    ticket: SupportTicketDetailDto,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onReply: (body: String, newStatus: String?) -> Unit,
+    onChangeStatus: (String) -> Unit,
+    onExtendPremium: (days: Int, reason: String) -> Unit,
+    onCopyUserId: () -> Unit
+) {
+    val colors = PetPulseTheme.colors
+    val clipboard = LocalClipboardManager.current
+    var replyText by remember(ticket.id) { mutableStateOf("") }
+    var selectedStatus by remember(ticket.id, ticket.status) { mutableStateOf(ticket.status) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = colors.canvas,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = ticket.subject,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "${ticket.userDisplayName.orEmpty()} · ${ticket.userEmail.orEmpty()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(PetPulseRadii.Small))
+                        .background(colors.secondarySurface)
+                        .clickable {
+                            clipboard.setText(AnnotatedString(ticket.userId))
+                            onCopyUserId()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "ID: ${ticket.userId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Скопировать ID",
+                        tint = colors.primary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!ticket.aiSummary.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                            .background(colors.primary.copy(alpha = 0.12f))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Сводка ИИ",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.primary
+                        )
+                        Text(
+                            text = ticket.aiSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary
+                        )
+                        if (!ticket.aiResolutionAttempt.isNullOrBlank()) {
+                            Text(
+                                text = "Что попробовал ИИ: ${ticket.aiResolutionAttempt}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Messages
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ticket.messages.forEach { msg ->
+                        val bg = when (msg.senderRole) {
+                            "ADMIN" -> colors.primary.copy(alpha = 0.16f)
+                            "AI" -> colors.honeyBg
+                            else -> colors.secondarySurface
+                        }
+                        val roleLabel = when (msg.senderRole) {
+                            "ADMIN" -> "Вы (Админ)"
+                            "AI" -> "ИИ-поддержка"
+                            else -> "Пользователь"
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(PetPulseRadii.Medium))
+                                .background(bg)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = roleLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = formatDateTime(msg.createdAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Text(
+                                text = msg.body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                // Status chips
+                Text(
+                    text = "Статус заявки",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED").forEach { st ->
+                        SelectablePillChip(
+                            label = supportStatusLabel(st),
+                            selected = selectedStatus == st,
+                            onClick = {
+                                if (!busy) {
+                                    selectedStatus = st
+                                    onChangeStatus(st)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // Quick compensate Premium days
+                if (!ticket.userEmail.isNullOrBlank()) {
+                    Text(
+                        text = "Быстрая компенсация дней",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(1, 3, 7, 14).forEach { days ->
+                            SelectablePillChip(
+                                label = "+$days дн.",
+                                selected = false,
+                                onClick = {
+                                    if (!busy) onExtendPremium(days, "Компенсация по заявке: ${ticket.subject}")
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Admin reply
+                GlassInputField(
+                    value = replyText,
+                    onValueChange = { replyText = it },
+                    label = "Ответ пользователю",
+                    placeholder = "Напишите решение или уточнение..."
+                )
+                GlassPrimaryButton(
+                    text = if (busy) "Отправка..." else "Отправить ответ",
+                    enabled = !busy && replyText.isNotBlank(),
+                    onClick = {
+                        onReply(replyText, selectedStatus)
+                        replyText = ""
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) {
+                Text("Закрыть")
+            }
+        }
+    )
+}

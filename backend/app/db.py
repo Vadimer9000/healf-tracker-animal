@@ -204,6 +204,61 @@ CREATE TABLE IF NOT EXISTS ai_trial_ip_usage (
 
 CREATE INDEX IF NOT EXISTS idx_ai_trial_ip_created
     ON ai_trial_ip_usage(ip_hash, created_at);
+
+CREATE TABLE IF NOT EXISTS premium_adjustments (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    actor_user_id TEXT,
+    days_added INTEGER NOT NULL,
+    reason TEXT,
+    previous_until INTEGER,
+    new_until INTEGER,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_premium_adjustments_user_created
+    ON premium_adjustments(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS support_tickets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    household_id TEXT,
+    category TEXT NOT NULL DEFAULT 'QUESTION',
+    subject TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    source TEXT NOT NULL DEFAULT 'MANUAL',
+    ai_summary TEXT,
+    ai_resolution_attempt TEXT,
+    last_message_preview TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    resolved_at INTEGER,
+    resolved_by_user_id TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (resolved_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_tickets_user_updated
+    ON support_tickets(user_id, updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_support_tickets_status_updated
+    ON support_tickets(status, updated_at);
+
+CREATE TABLE IF NOT EXISTS support_messages (
+    id TEXT PRIMARY KEY,
+    ticket_id TEXT NOT NULL,
+    sender_role TEXT NOT NULL,
+    sender_user_id TEXT,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (ticket_id) REFERENCES support_tickets(id) ON DELETE CASCADE,
+    FOREIGN KEY (sender_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_support_messages_ticket_created
+    ON support_messages(ticket_id, created_at);
 """
 
 

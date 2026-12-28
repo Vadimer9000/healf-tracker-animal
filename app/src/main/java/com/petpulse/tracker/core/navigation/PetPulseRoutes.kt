@@ -21,3 +21,8 @@ data class CalendarRoute(
 
 @Serializable
 data object NotificationSettingsRoute
+
+@Serializable
+data class SupportRoute(
+    val openTicketsTab: Boolean = false
+)

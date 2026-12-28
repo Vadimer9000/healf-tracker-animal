@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from app.config import get_settings
 from app.db import init_schema, open_db
 from app.errors import register_exception_handlers
-from app.routers import admin, ai, auth, files, households, sync
+from app.routers import admin, ai, auth, files, households, support, sync
 from app.schemas import HealthResponse
 from app.time_utils import now_ms
 
@@ -67,6 +67,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(admin.router)
+    app.include_router(support.router)
     app.include_router(households.router)
     app.include_router(sync.router)
     app.include_router(files.router)

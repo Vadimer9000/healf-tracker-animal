@@ -18,10 +18,12 @@ from app.ai.prompts import (
     AI_CHAT_VERIFY_SYSTEM_PROMPT,
     ANALYZE_DOCUMENT_SYSTEM_PROMPT,
     ANAMNESIS_SYSTEM_PROMPT,
+    SUPPORT_CHAT_SYSTEM_PROMPT,
     build_analyze_user_text,
     build_anamnesis_user_text,
     build_chat_user_text,
     build_chat_verify_user_text,
+    build_support_chat_user_text,
 )
 from app.ai.schemas import (
     AiChatResult,
@@ -35,6 +37,8 @@ from app.ai.schemas import (
 )
 from app.config import Settings, get_settings
 from app.errors import AppError
+
+from app.schemas import SupportAiChatResponse
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -50,6 +54,7 @@ TEMP_DOCUMENT_OCR = 0.1
 TEMP_CHAT = 0.15
 TEMP_VERIFY = 0.0
 TEMP_ANAMNESIS = 0.2
+TEMP_SUPPORT = 0.25
 
 
 @dataclass(frozen=True)
@@ -264,6 +269,16 @@ class AIProvider(ABC):
 
     @abstractmethod
     async def chat(self, payload: ChatProviderInput) -> AiChatResult:
+        ...
+
+    @abstractmethod
+    async def support_chat(
+        self,
+        *,
+        message: str,
+        history: list[dict[str, str]],
+        user_context: dict[str, str],
+    ) -> SupportAiChatResponse:
         ...
 
 
@@ -609,6 +624,26 @@ class GeminiProvider(_BaseHttpAIProvider):
             logger.warning("Gemini chat verification pass failed (%s); returning draft", exc)
             return _skipped_verification_result(draft, sources)
 
+    async def support_chat(
+        self,
+        *,
+        message: str,
+        history: list[dict[str, str]],
+        user_context: dict[str, str],
+    ) -> SupportAiChatResponse:
+        prompt_text = build_support_chat_user_text(
+            message=message,
+            history=history,
+            user_context=user_context,
+        )
+        return await self._generate_and_parse(
+            SUPPORT_CHAT_SYSTEM_PROMPT,
+            [{"text": prompt_text}],
+            SupportAiChatResponse,
+            temperature=TEMP_SUPPORT,
+            high_media_resolution=False,
+        )
+
 
 class OpenAICompatibleProvider(_BaseHttpAIProvider):
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -823,6 +858,25 @@ class OpenAICompatibleProvider(_BaseHttpAIProvider):
         except Exception as exc:
             logger.warning("OpenAI-compat chat verification pass failed (%s); returning draft", exc)
             return _skipped_verification_result(draft, sources)
+
+    async def support_chat(
+        self,
+        *,
+        message: str,
+        history: list[dict[str, str]],
+        user_context: dict[str, str],
+    ) -> SupportAiChatResponse:
+        prompt_text = build_support_chat_user_text(
+            message=message,
+            history=history,
+            user_context=user_context,
+        )
+        return await self._generate_and_parse(
+            SUPPORT_CHAT_SYSTEM_PROMPT,
+            prompt_text,
+            SupportAiChatResponse,
+            temperature=TEMP_SUPPORT,
+        )
 
 
 def build_ai_provider(settings: Settings) -> AIProvider:
