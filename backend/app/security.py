@@ -58,6 +58,16 @@ class SlidingRateLimiter:
         dq.append(now_mono)
 
 
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
 def get_client_ip(request: Request) -> str:
     """Resolve client IP behind local/private reverse proxies (e.g. Caddy -> Docker bridge)
     without trusting spoofed forwarding headers from direct public connections.
@@ -67,7 +77,7 @@ def get_client_ip(request: Request) -> str:
     if peer_host:
         try:
             addr = ipaddress.ip_address(peer_host)
-            is_trusted_proxy = addr.is_loopback or addr.is_private
+            is_trusted_proxy = any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
         except ValueError:
             is_trusted_proxy = False
 
