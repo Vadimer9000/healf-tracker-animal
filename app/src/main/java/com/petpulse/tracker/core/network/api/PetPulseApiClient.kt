@@ -150,7 +150,9 @@ class PetPulseApiClient @Inject constructor(
         )
         if (result is ApiResult.Success) {
             currentBaseUrlOrNull()?.let { fetchAndCacheEntitlementsKeyIfNeeded(it) }
-            sessionStore.updateUserProfile(result.data)
+            if (sessionStore.current().userId == result.data.id) {
+                sessionStore.updateUserProfile(result.data)
+            }
         }
         result
     }
@@ -208,7 +210,7 @@ class PetPulseApiClient @Inject constructor(
             serializer = UserProfileDto.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).patch(body) }
         )
-        if (result is ApiResult.Success) {
+        if (result is ApiResult.Success && sessionStore.current().userId == result.data.id) {
             sessionStore.updateUserProfile(result.data)
         }
         result
@@ -225,7 +227,7 @@ class PetPulseApiClient @Inject constructor(
             serializer = UserProfileDto.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).patch(body) }
         )
-        if (result is ApiResult.Success) {
+        if (result is ApiResult.Success && sessionStore.current().userId == result.data.id) {
             sessionStore.updateUserProfile(result.data)
         }
         result
@@ -301,7 +303,7 @@ class PetPulseApiClient @Inject constructor(
                 Request.Builder().url(url).post(multipart)
             }
         )
-        if (result is ApiResult.Success) {
+        if (result is ApiResult.Success && sessionStore.current().userId == result.data.id) {
             sessionStore.updateUserProfile(result.data)
         }
         result
@@ -333,14 +335,17 @@ class PetPulseApiClient @Inject constructor(
             serializer = UserProfileDto.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).delete() }
         )
-        if (result is ApiResult.Success) {
+        if (result is ApiResult.Success && sessionStore.current().userId == result.data.id) {
             sessionStore.updateUserProfile(result.data)
             sessionStore.updateLocalAvatarPath(null)
         }
         result
     }
 
-    suspend fun deleteAccount(password: String): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
+    suspend fun deleteAccount(
+        password: String,
+        clearLocalSession: Boolean = true
+    ): ApiResult<StatusResponse> = withContext(Dispatchers.IO) {
         val body = ApiJson.instance.encodeToString(
             DeleteAccountRequest.serializer(),
             DeleteAccountRequest(password = password)
@@ -351,7 +356,7 @@ class PetPulseApiClient @Inject constructor(
             serializer = StatusResponse.serializer(),
             requestBuilder = { url -> Request.Builder().url(url).post(body) }
         )
-        if (result is ApiResult.Success) {
+        if (result is ApiResult.Success && clearLocalSession) {
             sessionStore.clearAuthKeepingServerUrl()
         }
         result
@@ -1062,17 +1067,29 @@ class PetPulseApiClient @Inject constructor(
                 ?: return@withLock invalidUrlError()
             val refreshToken = latestSession.refreshToken
             if (refreshToken.isBlank()) {
-                sessionStore.clearTokensOnly()
+                // If encrypted tokens exist in DataStore, a blank decrypt result indicates a transient
+                // Android Keystore error — do NOT wipe valid persisted tokens.
+                if (!latestSession.hasStoredTokens) {
+                    sessionStore.clearTokensOnly()
+                    return@withLock ApiResult.Error(
+                        401,
+                        ApiErrorCodes.TOKEN_REVOKED,
+                        ApiErrorParser.defaultMessageForCode(ApiErrorCodes.TOKEN_REVOKED, 401)
+                    )
+                }
                 return@withLock ApiResult.Error(
-                    401,
-                    ApiErrorCodes.TOKEN_REVOKED,
-                    ApiErrorParser.defaultMessageForCode(ApiErrorCodes.TOKEN_REVOKED, 401)
+                    httpCode = null,
+                    errorCode = ApiErrorCodes.NETWORK_ERROR,
+                    message = "Временная ошибка чтения ключей сессии. Попробуйте ещё раз."
                 )
             }
 
+            // Persist a stable idempotencyKey for this refreshToken before sending so that if the
+            // HTTP response drops or the app is killed after the server rotates, retrying succeeds.
+            val idempotencyKey = sessionStore.getOrCreatePendingRefreshKey(refreshToken)
             val body = ApiJson.instance.encodeToString(
                 RefreshRequest.serializer(),
-                RefreshRequest(refreshToken = refreshToken)
+                RefreshRequest(refreshToken = refreshToken, idempotencyKey = idempotencyKey)
             ).toRequestBody(JSON_MEDIA_TYPE)
             val request = Request.Builder()
                 .url("$baseUrl/v1/auth/refresh")
@@ -1081,13 +1098,23 @@ class PetPulseApiClient @Inject constructor(
 
             when (val response = executeJson(defaultClient, request, AuthTokensResponse.serializer())) {
                 is ApiResult.Success -> {
+                    val afterSession = sessionStore.current()
+                    // Guard against zombie login if user logged out or switched accounts while refreshing
+                    if (afterSession.refreshToken != refreshToken) {
+                        return@withLock ApiResult.Error(
+                            401,
+                            ApiErrorCodes.UNAUTHORIZED,
+                            "Сессия была изменена"
+                        )
+                    }
                     sessionStore.saveAuthResponse(response.data)
                     ApiResult.Success(response.data.accessToken)
                 }
 
                 is ApiResult.Error -> {
-                    if (response.isTokenRevoked || response.httpCode == 401) {
-                        // Clear tokens only, leaving local Room data intact.
+                    // Only wipe tokens on explicit permanent revocation — never on transient 401/5xx/network errors
+                    val afterSession = sessionStore.current()
+                    if (response.isPermanentlyInvalidRefresh && afterSession.refreshToken == refreshToken) {
                         sessionStore.clearTokensOnly()
                     }
                     response

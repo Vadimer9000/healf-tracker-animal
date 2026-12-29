@@ -40,6 +40,7 @@ from app.security import (
     SlidingRateLimiter,
     create_access_token,
     generate_refresh_token,
+    get_client_ip,
     get_current_user,
     hash_password_async,
     hash_token,
@@ -52,7 +53,7 @@ _auth_limiter = SlidingRateLimiter()
 
 
 def _client_key(request: Request, suffix: str = "") -> str:
-    ip = (request.client.host if request.client else "unknown")[:64]
+    ip = get_client_ip(request)
     return f"{ip}:{suffix}" if suffix else ip
 
 AVATAR_MIME_EXTENSIONS: dict[str, str] = {
@@ -383,6 +384,9 @@ async def login(
     )
 
 
+REFRESH_IDEMPOTENCY_GRACE_MS = 24 * 60 * 60 * 1000
+
+
 @router.post("/refresh", response_model=AuthTokensResponse)
 async def refresh_tokens(
     body: RefreshRequest,
@@ -390,14 +394,20 @@ async def refresh_tokens(
     settings: Settings = Depends(get_settings),
 ) -> AuthTokensResponse:
     token_h = hash_token(body.refreshToken)
+    idem_h = hash_token(body.idempotencyKey) if body.idempotencyKey else None
     ts = now_ms()
     expired_error = False
+    revoked_error = False
     blocked_msg: str | None = None
+    user_row: dict[str, Any] | None = None
+    access = ""
+    refresh = ""
 
     async with db_transaction(db):
         async with db.execute(
             """
             SELECT rt.token_hash, rt.user_id, rt.expires_at, rt.revoked,
+                   rt.rotation_key_hash, rt.replaced_by_hash, rt.rotated_at,
                    u.id, u.email, u.display_name, u.household_id, u.avatar_file_id, u.birth_date,
                    u.is_premium, u.premium_until, u.ai_quota_limit,
                    u.is_admin, u.is_blocked, u.blocked_reason,
@@ -416,48 +426,94 @@ async def refresh_tokens(
                 "INVALID_REFRESH_TOKEN",
                 "Refresh-токен не найден",
             )
-        if int(row["revoked"]) == 1:
-            raise AppError(
-                status.HTTP_401_UNAUTHORIZED,
-                "TOKEN_REVOKED",
-                "Refresh-токен уже отозван или использован ранее",
-            )
+
+        def _row_to_user_dict(r: aiosqlite.Row) -> dict[str, Any]:
+            return {
+                "id": r["id"],
+                "email": r["email"],
+                "display_name": r["display_name"],
+                "household_id": r["household_id"],
+                "avatar_file_id": r["avatar_file_id"],
+                "birth_date": r["birth_date"],
+                "is_premium": r["is_premium"],
+                "premium_until": r["premium_until"],
+                "ai_quota_limit": r["ai_quota_limit"],
+                "is_admin": r["is_admin"] if r["is_admin"] is not None else 0,
+                "is_blocked": r["is_blocked"] if r["is_blocked"] is not None else 0,
+                "blocked_reason": r["blocked_reason"],
+                "token_version": r["token_version"] if r["token_version"] is not None else 1,
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+
         if int(row["is_blocked"] or 0) == 1:
             await db.execute(
-                "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
+                "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE token_hash = ?",
                 (token_h,),
             )
             reason = (row["blocked_reason"] or "").strip()
             blocked_msg = f"Аккаунт заблокирован: {reason}" if reason else "Аккаунт заблокирован администратором"
         elif int(row["expires_at"]) <= ts:
             await db.execute(
-                "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
+                "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE token_hash = ?",
                 (token_h,),
             )
             expired_error = True
+        elif int(row["revoked"]) == 1:
+            # Allow idempotent recovery ONLY when the caller replays the exact same idempotencyKey
+            # from a dropped/timed-out rotation response and the unreceived replacement token has
+            # not been used or explicitly revoked yet.
+            can_recover = False
+            stored_key_h = row["rotation_key_hash"]
+            replaced_h = row["replaced_by_hash"]
+            rotated_at = row["rotated_at"]
+            if (
+                idem_h
+                and stored_key_h
+                and replaced_h
+                and rotated_at is not None
+                and hmac.compare_digest(idem_h, stored_key_h)
+                and (ts - int(rotated_at)) <= REFRESH_IDEMPOTENCY_GRACE_MS
+            ):
+                async with db.execute(
+                    "SELECT revoked, expires_at FROM refresh_tokens WHERE token_hash = ?",
+                    (replaced_h,),
+                ) as cur:
+                    repl_row = await cur.fetchone()
+                if repl_row is not None and int(repl_row["revoked"]) == 0 and int(repl_row["expires_at"]) > ts:
+                    can_recover = True
+
+            if not can_recover:
+                revoked_error = True
+            else:
+                await db.execute(
+                    "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE token_hash = ?",
+                    (replaced_h,),
+                )
+                user_row = _row_to_user_dict(row)
+                access, refresh = await _issue_token_pair(db, user_row, settings)
+                await db.execute(
+                    """
+                    UPDATE refresh_tokens
+                    SET replaced_by_hash = ?, rotated_at = ?
+                    WHERE token_hash = ?
+                    """,
+                    (hash_token(refresh), ts, token_h),
+                )
         else:
-            await db.execute(
-                "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
-                (token_h,),
-            )
-            user_row = {
-                "id": row["id"],
-                "email": row["email"],
-                "display_name": row["display_name"],
-                "household_id": row["household_id"],
-                "avatar_file_id": row["avatar_file_id"],
-                "birth_date": row["birth_date"],
-                "is_premium": row["is_premium"],
-                "premium_until": row["premium_until"],
-                "ai_quota_limit": row["ai_quota_limit"],
-                "is_admin": row["is_admin"] if row["is_admin"] is not None else 0,
-                "is_blocked": row["is_blocked"] if row["is_blocked"] is not None else 0,
-                "blocked_reason": row["blocked_reason"],
-                "token_version": row["token_version"] if row["token_version"] is not None else 1,
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
+            user_row = _row_to_user_dict(row)
             access, refresh = await _issue_token_pair(db, user_row, settings)
+            await db.execute(
+                """
+                UPDATE refresh_tokens
+                SET revoked = 1,
+                    rotation_key_hash = ?,
+                    replaced_by_hash = ?,
+                    rotated_at = ?
+                WHERE token_hash = ?
+                """,
+                (idem_h, hash_token(refresh) if idem_h else None, ts, token_h),
+            )
 
     if blocked_msg is not None:
         raise AppError(status.HTTP_403_FORBIDDEN, "USER_BLOCKED", blocked_msg)
@@ -466,6 +522,12 @@ async def refresh_tokens(
             status.HTTP_401_UNAUTHORIZED,
             "TOKEN_EXPIRED",
             "Срок действия refresh-токена истёк",
+        )
+    if revoked_error or user_row is None:
+        raise AppError(
+            status.HTTP_401_UNAUTHORIZED,
+            "TOKEN_REVOKED",
+            "Refresh-токен уже отозван или использован ранее",
         )
 
     profile = await build_user_profile(db, user_row, include_household=True, settings=settings)
@@ -485,8 +547,12 @@ async def logout(
     token_h = hash_token(body.refreshToken)
     async with db_transaction(db):
         await db.execute(
-            "UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?",
-            (token_h,),
+            """
+            UPDATE refresh_tokens
+            SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL
+            WHERE token_hash = ? OR replaced_by_hash = ?
+            """,
+            (token_h, token_h),
         )
     return {"status": "ok"}
 
@@ -512,6 +578,7 @@ async def update_me(
     body: UpdateProfileRequest,
     user: dict[str, Any] = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> UserProfile:
     ts = now_ms()
     new_display_name = body.displayName if "displayName" in body.model_fields_set and body.displayName is not None else user["display_name"]
@@ -537,7 +604,7 @@ async def update_me(
     updated_user["display_name"] = new_display_name
     updated_user["birth_date"] = new_birth_date
     updated_user["updated_at"] = ts
-    return await build_user_profile(db, updated_user, include_household=True)
+    return await build_user_profile(db, updated_user, include_household=True, settings=settings)
 
 
 @router.post("/change-email", response_model=AuthTokensResponse)
@@ -592,7 +659,7 @@ async def change_email(
             )
             # Rotate refresh tokens and bump token_version so old access JWTs are revoked too
             await db.execute(
-                "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+                "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE user_id = ?",
                 (user["id"],),
             )
             access, refresh = await _issue_token_pair(db, updated_user, settings)
@@ -603,7 +670,7 @@ async def change_email(
             "Этот email уже занят другим аккаунтом",
         ) from exc
 
-    profile = await build_user_profile(db, updated_user, include_household=True)
+    profile = await build_user_profile(db, updated_user, include_household=True, settings=settings)
     return AuthTokensResponse(
         accessToken=access,
         refreshToken=refresh,
@@ -652,12 +719,12 @@ async def change_password(
         )
         # Revoke all existing sessions (access + refresh) and issue a fresh pair for this device
         await db.execute(
-            "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+            "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE user_id = ?",
             (user["id"],),
         )
         access, refresh = await _issue_token_pair(db, updated_user, settings)
 
-    profile = await build_user_profile(db, updated_user, include_household=True)
+    profile = await build_user_profile(db, updated_user, include_household=True, settings=settings)
     return AuthTokensResponse(
         accessToken=access,
         refreshToken=refresh,
@@ -677,7 +744,7 @@ async def logout_all(
             (now_ms(), user["id"]),
         )
         await db.execute(
-            "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+            "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE user_id = ?",
             (user["id"],),
         )
     return {"status": "ok"}
@@ -812,7 +879,7 @@ async def reset_password(
                 (ts, row["id"]),
             )
             await db.execute(
-                "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?",
+                "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE user_id = ?",
                 (row["user_id"],),
             )
 
@@ -887,7 +954,7 @@ async def upload_my_avatar(
     updated_user = dict(user)
     updated_user["avatar_file_id"] = avatar_name
     updated_user["updated_at"] = ts
-    return await build_user_profile(db, updated_user, include_household=True)
+    return await build_user_profile(db, updated_user, include_household=True, settings=settings)
 
 
 def _serve_avatar_file(settings: Settings, avatar_file_id: str | None) -> Response:
@@ -975,7 +1042,7 @@ async def delete_my_avatar(
     updated_user = dict(user)
     updated_user["avatar_file_id"] = None
     updated_user["updated_at"] = ts
-    return await build_user_profile(db, updated_user, include_household=True)
+    return await build_user_profile(db, updated_user, include_household=True, settings=settings)
 
 
 @router.post("/delete-account")
@@ -1001,6 +1068,7 @@ async def delete_account(
     household_id = row["household_id"]
     avatar_file_id = row["avatar_file_id"]
     delete_household_uploads = False
+    ts = now_ms()
 
     async with db_transaction(db):
         async with db.execute(

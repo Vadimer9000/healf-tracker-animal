@@ -409,6 +409,7 @@ class AccountViewModel @Inject constructor(
                 return@launch
             }
             if (cleaned == null) {
+                onDone(false, "Укажите дату рождения")
                 return@launch
             }
             isAuthBusy.value = true
@@ -736,10 +737,11 @@ class AccountViewModel @Inject constructor(
             isAuthBusy.value = true
             clearMessages()
             val targetUserId = sessionStore.current().userId
-            when (val res = apiClient.deleteAccount(password)) {
+            when (val res = apiClient.deleteAccount(password, clearLocalSession = false)) {
                 is ApiResult.Success -> {
                     BackgroundSyncWorker.cancelPeriodicSync(context)
                     accountDataVault.deleteAccountData(targetUserId)
+                    sessionStore.clearAuthKeepingServerUrl()
                     rescheduler.rescheduleAll()
                     household.value = null
                     activeInvite.value = null

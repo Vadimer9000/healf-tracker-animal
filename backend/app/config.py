@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     database_path: str = Field(default="/data/petpulse.db")
     uploads_dir: str = Field(default="/data/uploads")
 
-    access_token_minutes: int = Field(default=60, ge=1)
+    access_token_minutes: int = Field(default=1440, ge=1)
     # Default 100 years so sessions stay active until explicit logout / logout-all / password reset
     refresh_token_days: int = Field(default=36500, ge=0)
 

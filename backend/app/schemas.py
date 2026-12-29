@@ -54,6 +54,7 @@ class LoginRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refreshToken: str = Field(..., min_length=16, max_length=256)
+    idempotencyKey: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class LogoutRequest(BaseModel):

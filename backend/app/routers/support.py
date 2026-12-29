@@ -227,7 +227,7 @@ async def add_my_ticket_message(
         await db.execute(
             """
             UPDATE support_tickets
-            SET status = CASE WHEN status = 'CLOSED' THEN 'OPEN' ELSE status END,
+            SET status = CASE WHEN status IN ('RESOLVED', 'CLOSED') THEN 'OPEN' ELSE status END,
                 last_message_preview = ?,
                 updated_at = ?
             WHERE id = ?

@@ -87,7 +87,8 @@ data class AccountSession(
     val lastSyncServerTs: Long = 0L,
     val lastSyncLocalAt: Long = 0L,
     val isImpersonating: Boolean = false,
-    val adminReturnEmail: String? = null
+    val adminReturnEmail: String? = null,
+    val hasStoredTokens: Boolean = false
 ) {
     val isAuthenticated: Boolean
         get() = accessToken.isNotBlank() && refreshToken.isNotBlank() && userId.isNotBlank()
@@ -154,6 +155,7 @@ class AccountSessionStore @Inject constructor(
         val LAST_SYNC_LOCAL_AT = longPreferencesKey("last_sync_local_at")
         val ADMIN_RETURN_BACKUP_ENC = stringPreferencesKey("admin_return_backup_enc")
         val ADMIN_RETURN_EMAIL = stringPreferencesKey("admin_return_email")
+        val PENDING_REFRESH_KEY = stringPreferencesKey("pending_refresh_key")
     }
 
     val session: Flow<AccountSession> = dataStore.data
@@ -205,10 +207,13 @@ class AccountSessionStore @Inject constructor(
             }
             val effectiveMaxMembers = verifiedPayload?.maxMem ?: (prefs[Keys.MAX_HOUSEHOLD_MEMBERS] ?: 2)
 
+            val accessEnc = prefs[Keys.ACCESS_TOKEN_ENC]
+            val refreshEnc = prefs[Keys.REFRESH_TOKEN_ENC]
+            val hasStoredTokens = !accessEnc.isNullOrBlank() && !refreshEnc.isNullOrBlank()
             AccountSession(
                 serverBaseUrl = storedUrl,
-                accessToken = prefs[Keys.ACCESS_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty(),
-                refreshToken = prefs[Keys.REFRESH_TOKEN_ENC]?.let(tokenCrypto::decrypt).orEmpty(),
+                accessToken = accessEnc?.let(tokenCrypto::decrypt).orEmpty(),
+                refreshToken = refreshEnc?.let(tokenCrypto::decrypt).orEmpty(),
                 userId = userId,
                 email = prefs[Keys.EMAIL].orEmpty(),
                 displayName = prefs[Keys.DISPLAY_NAME].orEmpty(),
@@ -237,7 +242,8 @@ class AccountSessionStore @Inject constructor(
                 lastSyncServerTs = prefs[Keys.LAST_SYNC_SERVER_TS] ?: 0L,
                 lastSyncLocalAt = prefs[Keys.LAST_SYNC_LOCAL_AT] ?: 0L,
                 isImpersonating = !prefs[Keys.ADMIN_RETURN_BACKUP_ENC].isNullOrBlank(),
-                adminReturnEmail = prefs[Keys.ADMIN_RETURN_EMAIL]?.takeIf { it.isNotBlank() }
+                adminReturnEmail = prefs[Keys.ADMIN_RETURN_EMAIL]?.takeIf { it.isNotBlank() },
+                hasStoredTokens = hasStoredTokens
             )
         }
 
@@ -269,6 +275,7 @@ class AccountSessionStore @Inject constructor(
             val previousUserId = prefs[Keys.USER_ID].orEmpty()
             prefs[Keys.ACCESS_TOKEN_ENC] = tokenCrypto.encrypt(response.accessToken)
             prefs[Keys.REFRESH_TOKEN_ENC] = tokenCrypto.encrypt(response.refreshToken)
+            prefs.remove(Keys.PENDING_REFRESH_KEY)
             applyUserProfileToPrefs(prefs, response.user, checkedAt)
             if (overrideLastSyncServerTs != null) {
                 prefs[Keys.LAST_SYNC_SERVER_TS] = overrideLastSyncServerTs.coerceAtLeast(0L)
@@ -402,6 +409,7 @@ class AccountSessionStore @Inject constructor(
             prefs[Keys.LAST_SYNC_LOCAL_AT] = (overrideLastSyncLocalAt ?: backup.lastSyncLocalAt).coerceAtLeast(0L)
             prefs.remove(Keys.ADMIN_RETURN_BACKUP_ENC)
             prefs.remove(Keys.ADMIN_RETURN_EMAIL)
+            prefs.remove(Keys.PENDING_REFRESH_KEY)
         }
         return backup
     }
@@ -467,10 +475,31 @@ class AccountSessionStore @Inject constructor(
         }
     }
 
+    suspend fun getOrCreatePendingRefreshKey(currentRefreshToken: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(currentRefreshToken.toByteArray(Charsets.UTF_8))
+        val tokenPrefix = digest.joinToString("") { "%02x".format(it) }.take(16)
+        var resolved = ""
+        dataStore.edit { prefs ->
+            val existing = prefs[Keys.PENDING_REFRESH_KEY].orEmpty()
+            val expectedPrefix = "$tokenPrefix:"
+            if (existing.startsWith(expectedPrefix) && existing.length > expectedPrefix.length) {
+                resolved = existing.removePrefix(expectedPrefix)
+            } else {
+                val fresh = java.util.UUID.randomUUID().toString()
+                prefs[Keys.PENDING_REFRESH_KEY] = "$expectedPrefix$fresh"
+                resolved = fresh
+            }
+        }
+        return resolved
+    }
+
     suspend fun clearTokensOnly() {
+        tokenCrypto.clearCache()
         dataStore.edit { prefs ->
             prefs.remove(Keys.ACCESS_TOKEN_ENC)
             prefs.remove(Keys.REFRESH_TOKEN_ENC)
+            prefs.remove(Keys.PENDING_REFRESH_KEY)
         }
     }
 
@@ -496,9 +525,11 @@ class AccountSessionStore @Inject constructor(
     }
 
     suspend fun clearAuthKeepingServerUrl() {
+        tokenCrypto.clearCache()
         dataStore.edit { prefs ->
             prefs.remove(Keys.ACCESS_TOKEN_ENC)
             prefs.remove(Keys.REFRESH_TOKEN_ENC)
+            prefs.remove(Keys.PENDING_REFRESH_KEY)
             prefs.remove(Keys.USER_ID)
             prefs.remove(Keys.EMAIL)
             prefs.remove(Keys.DISPLAY_NAME)

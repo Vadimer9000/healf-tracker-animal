@@ -108,4 +108,25 @@ class ApiErrorParserTest {
             ServerUrlNormalizer.normalize(defaultSession.serverBaseUrl)
         )
     }
+
+    @Test
+    fun `distinguishes permanently invalid refresh errors from transient 401`() {
+        val generic401 = ApiErrorParser.parse(401, "Unauthorized")
+        assertEquals(false, generic401.isPermanentlyInvalidRefresh)
+
+        val revoked = ApiErrorParser.parse(401, """{"code":"TOKEN_REVOKED","message":"Отозван"}""")
+        assertTrue(revoked.isPermanentlyInvalidRefresh)
+
+        val invalidRefresh = ApiErrorParser.parse(401, """{"code":"INVALID_REFRESH_TOKEN","message":"Не найден"}""")
+        assertTrue(invalidRefresh.isPermanentlyInvalidRefresh)
+
+        val userNotFound = ApiErrorParser.parse(401, """{"code":"USER_NOT_FOUND","message":"Не найден"}""")
+        assertTrue(userNotFound.isPermanentlyInvalidRefresh)
+
+        val blocked = ApiErrorParser.parse(403, """{"code":"USER_BLOCKED","message":"Заблокирован"}""")
+        assertTrue(blocked.isPermanentlyInvalidRefresh)
+
+        val expired = ApiErrorParser.parse(401, """{"code":"TOKEN_EXPIRED","message":"Истёк"}""")
+        assertTrue(expired.isPermanentlyInvalidRefresh)
+    }
 }

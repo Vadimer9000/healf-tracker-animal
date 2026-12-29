@@ -195,3 +195,36 @@ async def test_free_ai_trial_media_block_and_delete_account_antiabuse(
     assert blocked_alias.json()["code"] == "PREMIUM_REQUIRED"
     assert mock_ai.chat_calls == 2
     assert mock_ai.anamnesis_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_support_reply_reopens_resolved_ticket(client: AsyncClient):
+    from tests.conftest import admin_headers
+
+    user = await register_user(client, "reopen@example.com", display_name="Reopen")
+    u_hdr = auth_headers(user["accessToken"])
+    a_hdr = admin_headers()
+
+    created = await client.post(
+        "/v1/support/tickets",
+        headers=u_hdr,
+        json={"category": "QUESTION", "subject": "Вопрос", "message": "Помогите"},
+    )
+    assert created.status_code == 201
+    tid = created.json()["id"]
+
+    resolved = await client.post(
+        f"/v1/admin/support/tickets/{tid}/status",
+        headers=a_hdr,
+        json={"status": "RESOLVED"},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "RESOLVED"
+
+    follow_up = await client.post(
+        f"/v1/support/tickets/{tid}/messages",
+        headers=u_hdr,
+        json={"body": "Уточнение по вопросу"},
+    )
+    assert follow_up.status_code == 200
+    assert follow_up.json()["status"] == "OPEN"

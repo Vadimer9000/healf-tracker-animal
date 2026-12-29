@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     user_id TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)),
+    rotation_key_hash TEXT,
+    replaced_by_hash TEXT,
+    rotated_at INTEGER,
     created_at INTEGER NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -301,6 +304,15 @@ async def init_schema(
         hh_cols = {row["name"] for row in await cur.fetchall()}
     if "last_member_removed_at" not in hh_cols:
         await conn.execute("ALTER TABLE households ADD COLUMN last_member_removed_at INTEGER")
+
+    async with conn.execute("PRAGMA table_info(refresh_tokens)") as cur:
+        rt_cols = {row["name"] for row in await cur.fetchall()}
+    if "rotation_key_hash" not in rt_cols:
+        await conn.execute("ALTER TABLE refresh_tokens ADD COLUMN rotation_key_hash TEXT")
+    if "replaced_by_hash" not in rt_cols:
+        await conn.execute("ALTER TABLE refresh_tokens ADD COLUMN replaced_by_hash TEXT")
+    if "rotated_at" not in rt_cols:
+        await conn.execute("ALTER TABLE refresh_tokens ADD COLUMN rotated_at INTEGER")
     if admin_emails:
         normalized = sorted({e.strip().lower() for e in admin_emails if e.strip()})
         if normalized:

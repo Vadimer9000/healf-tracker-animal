@@ -32,7 +32,7 @@ from app.entitlements import hash_trial_email, hash_trial_ip
 from app.errors import AppError
 from app.premium import AccessContext, require_ai_access, require_premium, resolve_access_context
 from app.routers.files import read_and_validate_upload
-from app.security import SlidingRateLimiter
+from app.security import SlidingRateLimiter, get_client_ip
 from app.time_utils import now_ms
 
 router = APIRouter(prefix="/v1/ai", tags=["ai"])
@@ -59,7 +59,7 @@ def _check_rate_limit(user_id: str, limit_per_minute: int) -> None:
 
 
 def _client_ip(request: Request) -> str:
-    return (request.client.host if request.client else "unknown")[:64]
+    return get_client_ip(request)
 
 
 def _ensure_quota_and_provider(ctx: AccessContext, provider: AIProvider, *, is_trial: bool = False) -> None:
@@ -872,8 +872,8 @@ async def enqueue_ai_chat_job(
                 (job_id, household_id, user_id, clean_thread_uuid, clean_client_msg_id, ts, ts),
             )
     except aiosqlite.IntegrityError:
-        if trial_reservation is not None:
-            await _refund_trial(db, trial_reservation[0], trial_reservation[1])
+        # db_transaction already rolled back any _reserve_trial_in_tx writes on IntegrityError;
+        # do NOT call _refund_trial here or concurrent duplicates would decrement real usage.
         if clean_client_msg_id is not None:
             async with db.execute(
                 "SELECT * FROM ai_jobs WHERE user_id = ? AND client_message_id = ? LIMIT 1",

@@ -34,6 +34,13 @@ sealed interface ApiResult<out T> {
         val isTokenRevoked: Boolean
             get() = errorCode == ApiErrorCodes.TOKEN_REVOKED
 
+        val isPermanentlyInvalidRefresh: Boolean
+            get() = errorCode == ApiErrorCodes.TOKEN_REVOKED ||
+                errorCode == ApiErrorCodes.INVALID_REFRESH_TOKEN ||
+                errorCode == ApiErrorCodes.USER_NOT_FOUND ||
+                errorCode == ApiErrorCodes.USER_BLOCKED ||
+                (httpCode == 401 && errorCode == ApiErrorCodes.TOKEN_EXPIRED)
+
         val isUnauthorized: Boolean
             get() = httpCode == 401
 
@@ -50,6 +57,8 @@ object ApiErrorCodes {
     const val AI_TIMEOUT = "AI_TIMEOUT"
     const val AI_PROVIDER_ERROR = "AI_PROVIDER_ERROR"
     const val TOKEN_REVOKED = "TOKEN_REVOKED"
+    const val INVALID_REFRESH_TOKEN = "INVALID_REFRESH_TOKEN"
+    const val USER_NOT_FOUND = "USER_NOT_FOUND"
     const val USER_BLOCKED = "USER_BLOCKED"
     const val ADMIN_REQUIRED = "ADMIN_REQUIRED"
     const val UNAUTHORIZED = "UNAUTHORIZED"
@@ -114,6 +123,8 @@ object ApiErrorParser {
         ApiErrorCodes.AI_TIMEOUT -> "ИИ-сервис не успел ответить. Попробуйте ещё раз."
         ApiErrorCodes.AI_PROVIDER_ERROR -> "Ошибка обращения к ИИ-сервису. Попробуйте позже."
         ApiErrorCodes.TOKEN_REVOKED -> "Сессия истекла. Войдите снова."
+        ApiErrorCodes.INVALID_REFRESH_TOKEN -> "Сессия не найдена. Войдите снова."
+        ApiErrorCodes.USER_NOT_FOUND -> "Пользователь не найден. Войдите снова."
         ApiErrorCodes.USER_BLOCKED -> "Аккаунт заблокирован администратором"
         ApiErrorCodes.ADMIN_REQUIRED -> "Доступно только администратору"
         ApiErrorCodes.INVALID_CREDENTIALS -> "Неверный email или пароль"
@@ -193,7 +204,8 @@ data class LoginRequest(
 
 @Serializable
 data class RefreshRequest(
-    val refreshToken: String
+    val refreshToken: String,
+    val idempotencyKey: String? = null
 )
 
 @Serializable

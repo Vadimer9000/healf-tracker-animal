@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import time
 from collections import deque
@@ -11,7 +12,7 @@ from typing import Any
 
 import aiosqlite
 import jwt
-from fastapi import Depends, Header, status
+from fastapi import Depends, Header, Request, status
 
 from app.config import INVITE_CODE_ALPHABET, INVITE_CODE_LENGTH, Settings, get_settings
 from app.db import get_db
@@ -55,6 +56,32 @@ class SlidingRateLimiter:
         if len(dq) >= limit:
             raise AppError(status.HTTP_429_TOO_MANY_REQUESTS, error_code, message)
         dq.append(now_mono)
+
+
+def get_client_ip(request: Request) -> str:
+    """Resolve client IP behind local/private reverse proxies (e.g. Caddy -> Docker bridge)
+    without trusting spoofed forwarding headers from direct public connections.
+    """
+    peer_host = (request.client.host if request.client else "").strip()
+    is_trusted_proxy = False
+    if peer_host:
+        try:
+            addr = ipaddress.ip_address(peer_host)
+            is_trusted_proxy = addr.is_loopback or addr.is_private
+        except ValueError:
+            is_trusted_proxy = False
+
+    if is_trusted_proxy:
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip[:64]
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                return parts[-1][:64]
+
+    return (peer_host or "unknown")[:64]
 
 
 def hash_password(password: str) -> str:

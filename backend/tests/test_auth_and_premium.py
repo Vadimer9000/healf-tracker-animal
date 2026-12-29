@@ -352,3 +352,102 @@ async def test_update_profile_birth_date(client: AsyncClient):
     same = await client.patch("/v1/auth/me", json={"birthDate": "1995-12-26"}, headers=headers)
     assert same.status_code == 200
     assert same.json()["birthDate"] == "1995-12-26"
+
+
+@pytest.mark.asyncio
+async def test_idempotent_refresh_rotation_and_logout_invalidation(client: AsyncClient):
+    reg = await register_user(client, "idem@example.com", display_name="Idem")
+    old_refresh = reg["refreshToken"]
+    idem_key = "retry-key-1234567890"
+
+    # First rotation with idempotencyKey succeeds
+    r1 = await client.post(
+        "/v1/auth/refresh",
+        json={"refreshToken": old_refresh, "idempotencyKey": idem_key},
+    )
+    assert r1.status_code == 200, r1.text
+    first_new_refresh = r1.json()["refreshToken"]
+    assert first_new_refresh != old_refresh
+
+    # Replay WITHOUT key or WITH wrong key MUST still fail with TOKEN_REVOKED
+    no_key = await client.post("/v1/auth/refresh", json={"refreshToken": old_refresh})
+    assert no_key.status_code == 401
+    assert no_key.json()["code"] == "TOKEN_REVOKED"
+
+    wrong_key = await client.post(
+        "/v1/auth/refresh",
+        json={"refreshToken": old_refresh, "idempotencyKey": "different-key-999999"},
+    )
+    assert wrong_key.status_code == 401
+    assert wrong_key.json()["code"] == "TOKEN_REVOKED"
+
+    # Retry WITH the exact same idempotencyKey recovers (simulating dropped HTTP response)
+    r2 = await client.post(
+        "/v1/auth/refresh",
+        json={"refreshToken": old_refresh, "idempotencyKey": idem_key},
+    )
+    assert r2.status_code == 200, r2.text
+    recovered_refresh = r2.json()["refreshToken"]
+    assert recovered_refresh != first_new_refresh
+
+    # Unreceived intermediate token is now revoked
+    inter = await client.post("/v1/auth/refresh", json={"refreshToken": first_new_refresh})
+    assert inter.status_code == 401
+    assert inter.json()["code"] == "TOKEN_REVOKED"
+
+    # After explicit logout of recovered token, idempotent retry MUST be rejected
+    out = await client.post("/v1/auth/logout", json={"refreshToken": recovered_refresh})
+    assert out.status_code == 200
+    after_logout = await client.post(
+        "/v1/auth/refresh",
+        json={"refreshToken": old_refresh, "idempotencyKey": idem_key},
+    )
+    assert after_logout.status_code == 401
+    assert after_logout.json()["code"] == "TOKEN_REVOKED"
+
+
+@pytest.mark.asyncio
+async def test_delete_account_in_multi_member_household(client: AsyncClient, app_instance):
+    owner = await register_user(client, "hhdel_owner@example.com", display_name="Owner")
+    member = await register_user(client, "hhdel_member@example.com", display_name="Member")
+    await grant_premium_for_email(app_instance.state.db, "hhdel_owner@example.com", days=30)
+
+    owner_h = auth_headers(owner["accessToken"])
+    member_h = auth_headers(member["accessToken"])
+
+    inv = await client.post("/v1/households/invite", headers=owner_h)
+    assert inv.status_code == 201
+    join = await client.post("/v1/households/join", json={"code": inv.json()["code"]}, headers=member_h)
+    assert join.status_code == 200
+
+    # Deleting second member must succeed (regression test for missing ts = now_ms())
+    del_resp = await client.post("/v1/auth/delete-account", json={"password": "StrongPass123"}, headers=member_h)
+    assert del_resp.status_code == 200, del_resp.text
+
+    # Owner's household now has cooldown active (replacement protection)
+    inv_after = await client.post("/v1/households/invite", headers=owner_h)
+    assert inv_after.status_code == 409
+    assert inv_after.json()["code"] == "HOUSEHOLD_COOLDOWN_ACTIVE"
+
+
+def test_get_client_ip_respects_trusted_proxy_only():
+    from types import SimpleNamespace
+    from app.security import get_client_ip
+
+    proxied = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.1"),
+        headers={"x-forwarded-for": "203.0.113.10, 198.51.100.25"},
+    )
+    assert get_client_ip(proxied) == "198.51.100.25"
+
+    real_ip_req = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-real-ip": "203.0.113.77", "x-forwarded-for": "1.2.3.4"},
+    )
+    assert get_client_ip(real_ip_req) == "203.0.113.77"
+
+    direct_public = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.42"),
+        headers={"x-forwarded-for": "1.2.3.4", "x-real-ip": "5.6.7.8"},
+    )
+    assert get_client_ip(direct_public) == "198.51.100.42"

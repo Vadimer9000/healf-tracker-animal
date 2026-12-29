@@ -114,7 +114,7 @@ async def _to_admin_item(db: aiosqlite.Connection, user: dict[str, Any], ts: int
 
 async def _revoke_all_user_sessions(db: aiosqlite.Connection, user_id: str, ts: int) -> None:
     await db.execute(
-        "UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0",
+        "UPDATE refresh_tokens SET revoked = 1, rotation_key_hash = NULL, replaced_by_hash = NULL WHERE user_id = ?",
         (user_id,),
     )
     await db.execute(
@@ -410,7 +410,7 @@ async def admin_impersonate_user(
         )
     async with db_transaction(db):
         access, refresh = await _issue_token_pair(db, target, settings)
-    profile = await build_user_profile(db, target, include_household=True)
+    profile = await build_user_profile(db, target, include_household=True, settings=settings)
     return AuthTokensResponse(
         accessToken=access,
         refreshToken=refresh,
